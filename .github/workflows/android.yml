@@ -22,7 +22,11 @@ jobs:
         env:
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
-          base64 --decode assets/icon-only.png.b64 > assets/icon-only.png
+          for asset in icon-only icon-foreground icon-background splash splash-dark; do
+            if [ -f "assets/$asset.png.b64" ]; then
+              base64 --decode "assets/$asset.png.b64" > "assets/$asset.png"
+            fi
+          done
           if [ -n "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
             mkdir -p ~/.android
             printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
@@ -31,20 +35,203 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx cap add android
-      - name: Imposta versione Sedici 2.1.1
+      - name: Imposta versione 2.2.0, branding e plugin nativi offline
         run: |
-          sed -i 's/versionCode 1/versionCode 5/' android/app/build.gradle
-          sed -i 's/versionName "1.0"/versionName "2.1.1"/' android/app/build.gradle
+          sed -i 's/versionCode 1/versionCode 6/' android/app/build.gradle
+          sed -i 's/versionName "1.0"/versionName "2.2.0"/' android/app/build.gradle
           grep -E 'versionCode|versionName|applicationId' android/app/build.gradle
           python3 - <<'PY'
           from pathlib import Path
+          import re
           manifest = Path('android/app/src/main/AndroidManifest.xml')
           text = manifest.read_text()
           for permission in ('android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS'):
               if permission not in text:
                   text = text.replace('<application', f'<uses-permission android:name="{permission}" />\n    <application', 1)
+          # Share intent audio (WhatsApp/Telegram/File): SEND e SEND_MULTIPLE
+          # su MainActivity, che deve restare exported e a istanza singola
+          # (singleTop, o singleTask del template Capacitor) cosi' gli share
+          # a caldo arrivano in onNewIntent invece di aprire una seconda copia.
+          activity = re.search(r'<activity\b[^>]*android:name="\.MainActivity"[^>]*>.*?</activity>', text, re.S)
+          if not activity:
+              raise SystemExit('MainActivity non trovata nel manifest')
+          block = activity.group(0)
+          opening = re.match(r'<activity\b[^>]*>', block, re.S).group(0)
+          if opening.rstrip().endswith('/>'):
+              raise SystemExit('MainActivity auto-chiusa nel manifest: intent-filter non inseribile')
+          if 'android:exported="true"' not in opening:
+              raise SystemExit('MainActivity non exported: share intent non riceverebbe niente')
+          launch = re.search(r'android:launchMode="([^"]+)"', opening)
+          if launch is None:
+              new_opening = opening[:-1].rstrip() + '\n            android:launchMode="singleTop">'
+              block = new_opening + block[len(opening):]
+          elif launch.group(1) not in ('singleTop', 'singleTask'):
+              block = block.replace(f'android:launchMode="{launch.group(1)}"',
+                  'android:launchMode="singleTop"', 1)
+          if 'android.intent.action.SEND' not in block:
+              share_filter = (
+                  '            <intent-filter android:label="@string/app_name">\n'
+                  '                <action android:name="android.intent.action.SEND" />\n'
+                  '                <action android:name="android.intent.action.SEND_MULTIPLE" />\n'
+                  '                <category android:name="android.intent.category.DEFAULT" />\n'
+                  '                <data android:mimeType="audio/*" />\n'
+                  '            </intent-filter>\n'
+              )
+              block = block.replace('</activity>', share_filter + '        </activity>', 1)
+          text = text[:activity.start()] + block + text[activity.end():]
+          for marker in ('android.intent.action.SEND"', 'android.intent.action.SEND_MULTIPLE',
+                  'android.intent.category.DEFAULT', 'android:mimeType="audio/*"'):
+              if marker not in text:
+                  raise SystemExit(f'Manifest share incompleto: manca {marker}')
+          if not re.search(r'android:launchMode="(singleTop|singleTask)"', text):
+              raise SystemExit('Manifest share incompleto: launchMode non a istanza singola')
           manifest.write_text(text)
           print(manifest.read_text())
+          # Nome visibile Android da src/branding.ts; package/dati invariati.
+          import re
+          branding = Path('src/branding.ts').read_text()
+          app_name = re.search(r"APP_NAME = '([^']+)'", branding).group(1)
+          strings = Path('android/app/src/main/res/values/strings.xml')
+          if strings.exists():
+              xml = strings.read_text()
+              xml = re.sub(r'(<string name="app_name">).*?(</string>)', r'\g<1>' + app_name + r'\g<2>', xml)
+              xml = re.sub(r'(<string name="title_activity_main">).*?(</string>)', r'\g<1>' + app_name + r'\g<2>', xml)
+              strings.write_text(xml)
+              print(strings.read_text())
+          PY
+      - name: Plugin nativi, modelli offline verificati e dipendenze Android
+        run: |
+          mkdir -p android/app/src/main/java/app/sedici/rap
+          cp native/android/app/src/main/java/app/sedici/rap/SediciAlignmentPlugin.java android/app/src/main/java/app/sedici/rap/
+          cp native/android/app/src/main/java/app/sedici/rap/SediciSeparationPlugin.java android/app/src/main/java/app/sedici/rap/
+          cp native/android/app/src/main/java/app/sedici/rap/SediciSharePlugin.java android/app/src/main/java/app/sedici/rap/
+          curl -fL --retry 3 -o /tmp/vosk-model-small-it-0.22.zip https://alphacephei.com/vosk/models/vosk-model-small-it-0.22.zip
+          echo "9ec65e75861d1c6c2e457cccd932705340dcdf233f5b239f00733b4de0bf3267  /tmp/vosk-model-small-it-0.22.zip" | sha256sum -c -
+          mkdir -p android/app/src/main/assets/model-it android/app/src/main/assets/separation
+          unzip -q /tmp/vosk-model-small-it-0.22.zip -d /tmp/vosk-model
+          cp -a /tmp/vosk-model/vosk-model-small-it-0.22/. android/app/src/main/assets/model-it/
+          curl -fL --retry 3 -o android/app/src/main/assets/separation/UVR-MDX-NET-Voc_FT.onnx https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx
+          echo "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111  android/app/src/main/assets/separation/UVR-MDX-NET-Voc_FT.onnx" | sha256sum -c -
+          test "$(stat -c%s android/app/src/main/assets/separation/UVR-MDX-NET-Voc_FT.onnx)" = "66762490"
+          du -sh android/app/src/main/assets/model-it android/app/src/main/assets/separation
+          python3 - <<'PY'
+          from pathlib import Path
+          gradle = Path('android/app/build.gradle')
+          text = gradle.read_text()
+          deps = """    implementation 'com.alphacephei:vosk-android:0.3.75'
+              implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.24.3'
+          """
+          if 'vosk-android' not in text:
+              text = text.replace('dependencies {', 'dependencies {\n' + deps, 1)
+          if 'abiFilters' not in text:
+              text = text.replace('versionName "2.2.0"', 'versionName "2.2.0"\n        ndk { abiFilters "arm64-v8a", "x86_64" }', 1)
+          if 'noCompress' not in text:
+              text = text.replace('buildTypes {', 'androidResources { noCompress "onnx", "mdl", "fst" }\n    buildTypes {', 1)
+          gradle.write_text(text)
+          print(gradle.read_text())
+
+          import re
+          candidates = sorted(Path('android/app/src/main/java').rglob('MainActivity.*'))
+          if not candidates:
+              raise SystemExit('MainActivity non trovata')
+          main = candidates[0]
+          code = main.read_text()
+          package_match = re.search(r'^\s*package\s+([\w.]+)\s*;?', code, re.M)
+          package = package_match.group(1) if package_match else 'app.sedici.rap'
+          # Rigenera MainActivity solo se e' il template Capacitor o una
+          # nostra patch precedente (righe note): con codice personalizzato
+          # si ferma invece di cancellarlo in silenzio.
+          known = re.compile(
+              r'^\s*(package\s+[\w.]+;?|import\s+[\w.*]+;?|@Override|'
+              r'(public\s+)?(class|final\s+class)\s+MainActivity\b.*|'
+              r'class\s+MainActivity\s*:\s*BridgeActivity\(\)\s*\{?\}?|'
+              r'(public|protected)?\s*(void|fun)\s+(onCreate|onNewIntent)\b.*|'
+              r'override\s+fun\s+(onCreate|onNewIntent)\b.*|'
+              r'registerPlugin\(.*|super\.(onCreate|onNewIntent)\(.*|'
+              r'SediciSharePlugin\.handleShareIntent\(.*|setIntent\(.*|'
+              r'(private\s+)?(boolean|var)\s+bridgeReady\b.*|bridgeReady\s*=.*|'
+              r'//.*|\{|\})\s*$')
+          unknown = [line for line in code.splitlines()
+              if line.strip() and not known.match(line)]
+          if unknown:
+              raise SystemExit('MainActivity con codice non riconosciuto, '
+                  'integrare a mano registrazione plugin e share intent: '
+                  + ' | '.join(unknown[:5]))
+          if main.suffix == '.kt':
+              generated = f'''package {package}
+
+          import android.content.Intent
+          import android.os.Bundle
+          import com.getcapacitor.BridgeActivity
+
+          class MainActivity : BridgeActivity() {{
+              private var bridgeReady = false
+
+              override fun onCreate(savedInstanceState: Bundle?) {{
+                  registerPlugin(SediciAlignmentPlugin::class.java)
+                  registerPlugin(SediciSeparationPlugin::class.java)
+                  registerPlugin(SediciSharePlugin::class.java)
+                  super.onCreate(savedInstanceState)
+                  // BridgeActivity.load() chiama gia' onNewIntent(getIntent())
+                  // a freddo; questo inoltro e' deduplicato nel plugin.
+                  SediciSharePlugin.handleShareIntent(this, intent, false)
+                  setIntent(Intent())
+                  bridgeReady = true
+              }}
+
+              override fun onNewIntent(intent: Intent) {{
+                  super.onNewIntent(intent)
+                  // A freddo bridgeReady e' false: il plugin applica la
+                  // deduplicazione anti-riconsegna dello stesso share.
+                  SediciSharePlugin.handleShareIntent(this, intent, bridgeReady)
+                  setIntent(Intent())
+              }}
+          }}
+          '''
+          elif main.suffix == '.java':
+              generated = f'''package {package};
+
+          import android.content.Intent;
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {{
+              private boolean bridgeReady = false;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {{
+                  registerPlugin(SediciAlignmentPlugin.class);
+                  registerPlugin(SediciSeparationPlugin.class);
+                  registerPlugin(SediciSharePlugin.class);
+                  super.onCreate(savedInstanceState);
+                  // BridgeActivity.load() chiama gia' onNewIntent(getIntent())
+                  // a freddo; questo inoltro e' deduplicato nel plugin.
+                  SediciSharePlugin.handleShareIntent(this, getIntent(), false);
+                  setIntent(new Intent());
+                  bridgeReady = true;
+              }}
+
+              @Override
+              protected void onNewIntent(Intent intent) {{
+                  super.onNewIntent(intent);
+                  // A freddo bridgeReady e' false: il plugin applica la
+                  // deduplicazione anti-riconsegna dello stesso share.
+                  SediciSharePlugin.handleShareIntent(this, intent, bridgeReady);
+                  setIntent(new Intent());
+              }}
+          }}
+          '''
+          else:
+              raise SystemExit(f'MainActivity con estensione non gestita: {main}')
+          for marker in ('SediciAlignmentPlugin', 'SediciSeparationPlugin',
+                  'SediciSharePlugin', 'onNewIntent', 'bridgeReady'):
+              if marker not in generated:
+                  raise SystemExit(f'MainActivity generata incompleta: manca {marker}')
+          if generated.count('handleShareIntent') < 2:
+              raise SystemExit('MainActivity generata incompleta: inoltro share mancante')
+          main.write_text(generated)
+          print(main)
+          print(main.read_text())
           PY
       - name: Genera icone Android
         run: npx --yes @capacitor/assets@3.0.5 generate --android
@@ -55,19 +242,40 @@ jobs:
       - name: Verifica APK
         run: |
           test -s android/app/build/outputs/apk/debug/app-debug.apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk sedici.apk
-          sha256sum sedici.apk | tee sedici.apk.sha256
-          ls -lh sedici.apk
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E 'assets/model-it/am/final.mdl|assets/separation/UVR-MDX-NET-Voc_FT.onnx|lib/arm64-v8a/'
+          # Share intent: plugin compilato nel dex e intent-filter audio nel
+          # manifest unito dell'APK (non solo in quello sorgente).
+          share_in_dex=0
+          for dex in $(unzip -Z1 android/app/build/outputs/apk/debug/app-debug.apk 'classes*.dex'); do
+            if unzip -p android/app/build/outputs/apk/debug/app-debug.apk "$dex" | grep -a -q 'SediciSharePlugin'; then
+              share_in_dex=1
+            fi
+          done
+          test "$share_in_dex" = 1
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          AAPT2=$(ls "$SDK_ROOT"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+          test -n "$AAPT2"
+          "$AAPT2" dump xmltree android/app/build/outputs/apk/debug/app-debug.apk --file AndroidManifest.xml > /tmp/merged-manifest.txt
+          grep -q '"android.intent.action.SEND"' /tmp/merged-manifest.txt
+          grep -q '"android.intent.action.SEND_MULTIPLE"' /tmp/merged-manifest.txt
+          grep -q '"android.intent.category.DEFAULT"' /tmp/merged-manifest.txt
+          grep -q '"audio/\*"' /tmp/merged-manifest.txt
+          grep -Eq 'android:launchMode\(0x[0-9a-f]+\)=\(type 0x10\)0x[12]' /tmp/merged-manifest.txt
+          echo "Share intent audio presente nell'APK"
+          cp android/app/build/outputs/apk/debug/app-debug.apk zeno.apk
+          sha256sum zeno.apk | tee zeno.apk.sha256
+          ls -lh zeno.apk
       - name: Pubblica APK nella release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v2.1.1 >/dev/null 2>&1 || gh release create v2.1.1 --title "Sedici 2.1.1" --notes "Attacchi reali: Sedici riconosce primo 1/drop, prima voce, strofe e ritornelli dopo intro, pause e pickup, con confidenza e correzione manuale sempre disponibile. Audit completo: dati corrotti, backup, microfono, export, cache e mobile rafforzati. Auto-Tune resta dove decidi tu."
-          gh release upload v2.1.1 sedici.apk sedici.apk.sha256 --clobber
+          APP_NAME=$(python3 -c "import re; print(re.search(r\"APP_NAME = '([^']+)'\", open('src/branding.ts').read()).group(1))")
+          gh release view v2.2.0 >/dev/null 2>&1 || gh release create v2.2.0 --title "$APP_NAME 2.2.0" --notes "Testo e voce offline: scegli prima sezione/barre, registra e ZENO collega ogni barra con Vosk italiano vincolato al testo, gate anti-errore e allenamento personale locale. Nuova Traccia pronta / Remix automatico: separa beat e voce con UVR-MDX-NET offline, effetti automatici, Auto-Tune solo sulla voce, mix/master e traccia completa WAV/MP3. APK più grande per i modelli inclusi; fai backup prima di installare."
+          gh release upload v2.2.0 zeno.apk zeno.apk.sha256 --clobber
       - uses: actions/upload-artifact@v4
         with:
-          name: sedici-v2.1.1-apk
+          name: zeno-v2.2.0-apk
           path: |
-            sedici.apk
-            sedici.apk.sha256
+            zeno.apk
+            zeno.apk.sha256
           if-no-files-found: error
