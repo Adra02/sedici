@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AttackAnchor, AudioSource, AutotuneScope, Beat, Clip, Material, Project, RecordTarget, RhymeEntry, STUDIO_PRESETS, StudioPreset, StudioScale,
+  AttackAnchor, AudioSource, AutotuneScope, Beat, BeatEdit, Clip, Material, Project, RecordTarget, RhymeEntry, STUDIO_PRESETS, StudioPreset, StudioScale, defaultBeatEdit, normalizeBeatEdit,
   TRACK_KINDS, Track, TrackKind, assistantSuggestions, attackKey, barSeconds, defaultStudioSettings,
   autotuneActiveAt, groupAtLine, lastWord, makeBackup, makeTrack, normalizeProject, parseLyrics, peaks,
   replaceLastWordOnLine, searchRhymes, splitClip, syllables, toText, trimClip, uid,
@@ -26,11 +26,16 @@ import { deliverFile, deliverFiles, safeName } from './files';
 import * as db from './db';
 import { APP_NAME, APP_SLUG } from './branding';
 import { playbackPosition, shouldSwitchToStudioRender, transportStartMode } from './transport';
+import {
+  analyzeFinalExport, analyzeTakePcm, chooseTakeInProject, editedBeatDuration, editedBeatPeaks,
+  groupComparableTakes, isBeatEditActive, mixVersionCacheDiscriminator, mixVersionSettings,
+  renderEditedBeatPcm, transformTimeForBeatEditChange, type FinalExportAnalysis,
+} from './enhancements';
 
 type Tab = 'beat' | 'scrivi' | 'registra' | 'strumenti';
 type WriteView = 'testo' | 'struttura' | 'focus';
 type Tool = 'attacchi' | 'voce' | 'studio' | 'rimario' | 'assistente' | 'materiale' | 'importa' | 'versioni';
-type Version = { id: string; projectId: string; at: number; data: Project };
+type Version = { id: string; projectId: string; at: number; data: Project; kind?: 'manuale' | 'automatico'; bytes?: number };
 type LoopRange = { start: number; end: number; label: string };
 const fmt = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
 const fmtMs = (s: number) => `${fmt(s)}.${Math.floor((Math.max(0, s) % 1) * 10)}`;
@@ -87,6 +92,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>({});
   const [trainingWord, setTrainingWord] = useState('');
   const [trainingHeard, setTrainingHeard] = useState('');
+  const [beatDraft, setBeatDraft] = useState<BeatEdit>(() => normalizeBeatEdit(initial.beatEdit, beat.duration));
+  const [comparePreviewId, setComparePreviewId] = useState<string>();
+  const [compareMetrics, setCompareMetrics] = useState<Record<string, ReturnType<typeof analyzeTakePcm>>>({});
+  const [mixPreviewPreset, setMixPreviewPreset] = useState<StudioPreset>();
+  const [finalCheck, setFinalCheck] = useState<FinalExportAnalysis>();
+  const [finalCheckBusy, setFinalCheckBusy] = useState(false);
   const parsed = useMemo(() => parseLyrics(p.text), [p.text]);
   const timeline = useMemo(() => buildTimeline(parsed, p.bpm, p.attacks, p.offset, activeAlignmentBars(p)), [parsed, p.bpm, p.attacks, p.offset, p.tracks]);
   const currentGroup = groupAtLine(parsed, cursorLine);
@@ -95,7 +106,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const track = p.tracks.find(t => t.id === selectedTrack) ?? p.tracks[0];
   const clip = track?.clips.find(c => c.id === selectedClip);
   const alignmentClip = clip ?? [...(track?.clips ?? [])].reverse().find(c => c.alignment || c.target);
-  const duration = Math.max(beat.duration, ...p.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1);
+  const beatEdit = normalizeBeatEdit(p.beatEdit, beat.duration);
+  const effectiveBeatDuration = editedBeatDuration(beatEdit, beat.duration);
+  const duration = Math.max(effectiveBeatDuration, ...p.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1);
+  const effectiveBeatPeaks = useMemo(() => editedBeatPeaks(beat.peaks, beatEdit, beat.duration, 240),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [beat.peaks, beat.duration, JSON.stringify(beatEdit)]);
   const firstSave = useRef(true);
   const ctxRef = useRef<AudioContext>();
   const beatBufRef = useRef<AudioBuffer>();
@@ -126,13 +142,18 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const metroUntilRef = useRef(0);
   const masterGainRef = useRef<GainNode>();
   const beatPcmRef = useRef<Pcm>();
+  const editedBeatRef = useRef<{ signature: string; pcm: Pcm; buffer?: AudioBuffer }>();
+  const comparePreviewRef = useRef<string>(); comparePreviewRef.current = comparePreviewId;
+  const mixPreviewRef = useRef<StudioPreset>(); mixPreviewRef.current = mixPreviewPreset;
+  const playbackProjectRef = useRef<Project>();
+  const draftPreviewRef = useRef<Project>();
   const sourcePcmRef = useRef(new Map<string, Pcm>());
   const decodePromiseRef = useRef<Promise<void>>();
   const playingRef = useRef(false);
   const setPlayingNow = (v: boolean) => { playingRef.current = v; setPlaying(v); };
 
   useEffect(() => {
-    db.all<Version>('versions').then(v => setVersions(v.filter(x => x.projectId === p.id).sort((a, b) => b.at - a.at))).catch(fail);
+    db.all<Version>('versions').then(v => setVersions(v.filter(x => x.projectId === p.id && x.kind !== 'automatico').sort((a, b) => b.at - a.at))).catch(fail);
     db.all<AudioSource>('recordings').then(s => setSources(s.filter(x => x.projectId === p.id))).catch(fail);
     const profile = loadVoiceTrainingLocal();
     setVoiceTraining(profile); voiceTrainingRef.current = profile;
@@ -230,6 +251,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         catch { throw new Error(`Il beat «${beat.name}» è corrotto o in un formato non leggibile da questa WebView.`); }
         beatPcmRef.current = bufferToPcm(beatBufRef.current);
       }
+      getEditedBeatPcm();
       // Voci in parallelo, non una dopo l'altra al click Play.
       await Promise.all(sources.filter(src => !sourceBufRef.current.has(src.id)).map(async src => {
         try {
@@ -241,6 +263,26 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     })();
     decodePromiseRef.current = job;
     try { await job; } finally { if (decodePromiseRef.current === job) decodePromiseRef.current = undefined; }
+  }
+  function getEditedBeatPcm(proj = pRef.current): Pcm {
+    if (!beatPcmRef.current) throw new Error('Beat non ancora decodificato.');
+    const edit = normalizeBeatEdit(proj.beatEdit, beat.duration);
+    const signature = JSON.stringify([beat.id, edit]);
+    if (editedBeatRef.current?.signature !== signature) {
+      editedBeatRef.current = {
+        signature,
+        pcm: isBeatEditActive(edit, beat.duration) ? renderEditedBeatPcm(beatPcmRef.current, edit) : beatPcmRef.current,
+      };
+    }
+    return editedBeatRef.current.pcm;
+  }
+  function getEditedBeatBuffer(ctx: AudioContext, proj = pRef.current): AudioBuffer | undefined {
+    if (!beatBufRef.current) return undefined;
+    const edit = normalizeBeatEdit(proj.beatEdit, beat.duration);
+    if (!isBeatEditActive(edit, beat.duration)) return beatBufRef.current;
+    const pcm = getEditedBeatPcm(proj);
+    editedBeatRef.current!.buffer ??= pcmToBuffer(ctx, pcm);
+    return editedBeatRef.current!.buffer;
   }
   async function ensureCtx() {
     const ctx = getCtx();
@@ -296,7 +338,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     try {
       const result = await renderStudioMix({
         project: proj, beat: beatPcm, sources: sourcePcm,
-        duration: Math.max(beat.duration, ...proj.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1), mode, onlyTrackId,
+        duration: Math.max(editedBeatDuration(normalizeBeatEdit(proj.beatEdit, beat.duration), beat.duration), ...proj.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1), mode, onlyTrackId,
         signal: controller.signal,
         onProgress: progress => setRenderProgress(progress),
       });
@@ -308,7 +350,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       const cacheBytes = () => [...studioCacheRef.current.values()]
         .reduce((n, e) => n + e.pcm.channels.reduce((m, c) => m + c.byteLength, 0), 0);
       while (studioCacheRef.current.size > 1
-        && (studioCacheRef.current.size > 4 || cacheBytes() > 96 * 1024 * 1024))
+        && (studioCacheRef.current.size > 6 || cacheBytes() > 128 * 1024 * 1024))
         studioCacheRef.current.delete(studioCacheRef.current.keys().next().value!);
       setStudioInfo(info);
       return entry;
@@ -326,7 +368,17 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const token = ++scheduleTokenRef.current;
     // Stato immediato al click: il pulsante diventa Pausa subito.
     setPlayingNow(true); setPreparing(true);
-    const proj = stateRef.current.p;
+    let proj = draftPreviewRef.current ?? stateRef.current.p;
+    if (!draftPreviewRef.current && comparePreviewRef.current) {
+      // Anteprima confronto: solo take scelta temporaneamente, progetto vero intatto.
+      const group = groupComparableTakes(proj).find(g => g.clips.some(c => c.id === comparePreviewRef.current));
+      if (group) proj = chooseTakeInProject(structuredClone(proj), group.trackId, group.clips.map(c => c.id), comparePreviewRef.current);
+    } else if (!draftPreviewRef.current && mixPreviewRef.current) {
+      proj = structuredClone(proj);
+      proj.studio = mixVersionSettings(proj.studio, mixPreviewRef.current);
+      void mixVersionCacheDiscriminator(proj.studio, mixPreviewRef.current);
+    }
+    playbackProjectRef.current = proj;
     const safeFrom = clampTime(from);
     setPlayhead(safeFrom); playheadRef.current = safeFrom;
     let ctx: AudioContext;
@@ -386,7 +438,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     if (token !== scheduleTokenRef.current) return;
     stopNodes(true);
     if (masterGainRef.current) masterGainRef.current.gain.value = 1;
-    const proj = stateRef.current.p;
+    const proj = playbackProjectRef.current ?? stateRef.current.p;
     const projParsed = parseLyrics(proj.text);
     const projTimeline = buildTimeline(projParsed, proj.bpm, proj.attacks, proj.offset, activeAlignmentBars(proj));
     from = clampTime(from);
@@ -411,8 +463,10 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       rendered.buffer ??= pcmToBuffer(ctx, rendered.pcm);
       addBuffer(rendered.buffer, from, from, Math.min(rendered.buffer.duration, end) - from, 1, 0);
     } else {
-      if (beatBufRef.current && from < beat.duration)
-        addBuffer(beatBufRef.current, from, from, Math.min(beat.duration, end) - from, proj.beatVolume, proj.beatPan);
+      const editedBuffer = getEditedBeatBuffer(ctx, proj);
+      const editedDuration = editedBeatDuration(normalizeBeatEdit(proj.beatEdit, beat.duration), beat.duration);
+      if (editedBuffer && from < editedDuration)
+        addBuffer(editedBuffer, from, from, Math.min(editedDuration, end) - from, proj.beatVolume, proj.beatPan);
       const anySolo = proj.tracks.some(t => t.solo);
       for (const tr of proj.tracks) {
         if (tr.muted || (anySolo && !tr.solo)) continue;
@@ -456,7 +510,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     cancelAnimationFrame(rafRef.current);
     setPlayingNow(false); setPreparing(false);
     setPlayhead(pos); playheadRef.current = pos;
-    stopNodes(); playRef.current = undefined;
+    stopNodes(); playRef.current = undefined; draftPreviewRef.current = undefined;
   }
   const seek = (t: number) => { if (recording) return; const pos = Math.max(0, Math.min(duration, t)); setPlayhead(pos); playheadRef.current = pos; if (playing) void schedule(pos, loop); };
   const playGroup = (index: number) => {
@@ -618,7 +672,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       sourcePcm.set(id, pcm);
     }
     beatPcmRef.current ??= bufferToPcm(beatBufRef.current!);
-    return { beatPcm: beatPcmRef.current, sourcePcm };
+    return { beatPcm: getEditedBeatPcm(proj), sourcePcm };
   }
   async function analyzeAttacks(manual = true) {
     if (attackBusy) return;
@@ -730,6 +784,111 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     await saveVoiceTraining(learnFromConfirmedAlignment(voiceTrainingRef.current, before, after));
     notice('Allineamento confermato e salvato. Ho aggiornato il tuo profilo voce sul telefono, senza inviare audio online.');
   }
+
+  function previewBeatDraft() {
+    const proj = structuredClone(pRef.current);
+    proj.beatEdit = normalizeBeatEdit(beatDraft, beat.duration);
+    draftPreviewRef.current = proj;
+    setComparePreviewId(undefined); setMixPreviewPreset(undefined);
+    void schedule(0, undefined);
+    notice('Anteprima beat sistemato: originale intatto, applica solo se ti piace.');
+  }
+  function applyBeatEdit() {
+    const oldEdit = normalizeBeatEdit(pRef.current.beatEdit, beat.duration);
+    const newEdit = normalizeBeatEdit(beatDraft, beat.duration);
+    let removedClips = 0;
+    change(d => {
+      const transform = (time: number) => transformTimeForBeatEditChange(oldEdit, newEdit, beat.duration, time);
+      d.attacks = d.attacks.flatMap(anchor => {
+        const time = transform(anchor.time);
+        return time === null ? [] : [{ ...anchor, time, candidates: (anchor.candidates ?? [])
+          .map(c => transform(c)).filter((t): t is number => t !== null) }];
+      });
+      d.offset = d.attacks.find(a => a.kind === 'beat')?.time ?? transform(d.offset) ?? 0;
+      for (const track of d.tracks) {
+        track.clips = track.clips.flatMap(clip => {
+          const start = transform(clip.start);
+          const end = transform(clip.start + clip.duration);
+          if (start === null) { removedClips++; return []; }
+          const next = { ...clip, start };
+          if (end !== null && end > start) next.duration = Math.max(0.05, end - start);
+          if (next.alignment) {
+            next.alignment = { ...next.alignment, bars: next.alignment.bars.flatMap(bar => {
+              const bs = transform(bar.start); const be = transform(bar.end);
+              return bs === null || be === null ? [] : [{ ...bar, start: bs, end: be }];
+            }) };
+            if (!next.alignment.bars.length) next.alignment = undefined;
+          }
+          return [next];
+        });
+      }
+      d.beatEdit = newEdit;
+    });
+    editedBeatRef.current = undefined;
+    setBeatDraft(newEdit);
+    setLoop(undefined); setPlayhead(0); playheadRef.current = 0;
+    notice(removedClips
+      ? `Beat sistemato. ${removedClips} clip cadevano nella parte tagliata e sono state tolte dal montaggio: originali e backup restano recuperabili. Controlla attacchi e allineamento.`
+      : 'Beat sistemato salvato nel progetto e nel backup. Attacchi e clip sono stati spostati con la nuova struttura; controllali a orecchio.');
+    setTimeout(() => { void analyzeAttacks(false).catch(() => {}); }, 500);
+  }
+  async function runFinalCheck() {
+    if (finalCheckBusy) return;
+    setFinalCheckBusy(true);
+    try {
+      const missing = [...new Set(p.tracks.flatMap(t => t.clips.map(c => c.sourceId)))]
+        .filter(id => !sources.some(s => s.id === id)).length;
+      const mix = await ensureStudioRender('mix');
+      const voices = p.tracks.some(t => t.clips.some(c => c.active !== false))
+        ? await ensureStudioRender('voices') : undefined;
+      const { beatPcm } = await decodeAll(pRef.current);
+      const beatOnly: Pcm = { sampleRate: beatPcm.sampleRate, channels: beatPcm.channels.map(c => {
+        const out = new Float32Array(Math.round(duration * beatPcm.sampleRate));
+        out.set(c.subarray(0, Math.min(c.length, out.length)).map(v => v * p.beatVolume));
+        return out;
+      }) };
+      setFinalCheck(analyzeFinalExport({
+        mix: mix.pcm, voices: voices?.pcm, beat: beatOnly,
+        missingSources: missing, expectedDuration: duration,
+      }));
+    } finally { setFinalCheckBusy(false); }
+  }
+  async function previewMixVersion(preset: StudioPreset) {
+    setMixPreviewPreset(preset); setComparePreviewId(undefined); draftPreviewRef.current = undefined;
+    const proj = structuredClone(pRef.current);
+    proj.studio = mixVersionSettings(proj.studio, preset);
+    // Cache separata per preset: riascoltare A/B/C non rifà render già pronti.
+    await ensureStudioRender('mix', undefined, proj);
+    await schedule(loop?.start ?? playheadRef.current, loop);
+  }
+  function applyMixVersion(preset: StudioPreset) {
+    change(d => { d.studio = mixVersionSettings(d.studio, preset); });
+    setMixPreviewPreset(undefined);
+    notice(`Versione ${preset === 'trap' ? 'Trap forte' : preset} scelta per ascolto ed export. Zone Auto-Tune invariate.`);
+  }
+  async function previewTake(trackId: string, clipId: string) {
+    const group = groupComparableTakes(pRef.current).find(g => g.trackId === trackId && g.clips.some(c => c.id === clipId));
+    const clip = group?.clips.find(c => c.id === clipId);
+    if (!group || !clip) return;
+    setComparePreviewId(clipId); setMixPreviewPreset(undefined); draftPreviewRef.current = undefined;
+    const start = Math.max(0, Math.min(...group.clips.map(c => c.start)));
+    const end = Math.max(...group.clips.map(c => c.start + c.duration));
+    const range = { start, end, label: `Confronto take · ${group.label}` };
+    setLoop(range);
+    await schedule(start, range);
+  }
+  function chooseComparedTake(trackId: string, clipIds: string[], chosenId: string) {
+    change(d => {
+      const next = chooseTakeInProject(d, trackId, clipIds, chosenId);
+      d.tracks = next.tracks;
+      const chosen = d.tracks.find(t => t.id === trackId)?.clips.find(c => c.id === chosenId);
+      if (chosen?.alignment && chosen.alignment.status !== 'da-confermare')
+        d.attacks = applyAlignmentToAttacks(d.attacks, parseLyrics(d.text), chosen.alignment);
+    });
+    setComparePreviewId(undefined);
+    notice('Take scelta attiva: allineamento, Auto-Tune ed export useranno questa. Le altre restano salvate.');
+  }
+
   async function exportAudio(kind: 'mix-wav' | 'mix-mp3' | 'voices-wav' | 'voices-mp3' | 'stems') {
     if (busy) return;
     setBusy(p.studio.enabled || p.studio.autotuneEnabled ? 'Studio automatico: preparo export processato…' : 'Preparo export grezzo (bypass)…');
@@ -769,6 +928,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const usedIds = new Set(p.tracks.flatMap(t => t.clips.map(c => c.sourceId)));
     const backup = await makeBackup(p, beat, sources.filter(s => usedIds.has(s.id)));
     await deliverFile(`${safeName(p.title)}.${APP_SLUG}.json`, new Blob([JSON.stringify(backup)], { type: 'application/json' }));
+    localStorage.setItem('zeno-last-full-backup-at', String(Date.now()));
+    localStorage.setItem(`zeno-last-full-backup-at:${p.id}`, String(Date.now()));
     notice('Backup completo pronto: beat, testo, attacchi, tracce e registrazioni usate.');
     } finally { setBusy(''); }
   }
@@ -798,8 +959,26 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     rhymeIndex ? searchRhymes(rhymeIndex, selectedLine, { includeEnglish: true, limit: 12 }).exact.map(e => e.word) : []),
   [p, selectedLine, rhymeIndex]);
   const importParsed = useMemo(() => importText.trim() ? parseLyrics(importText) : null, [importText]);
+  const comparableGroups = useMemo(() => groupComparableTakes(p), [p]);
+  useEffect(() => {
+    if (tab !== 'registra' || !comparableGroups.length) return;
+    let alive = true;
+    const id = setTimeout(() => {
+      void decodeAll(pRef.current).then(({ sourcePcm }) => {
+        if (!alive) return;
+        const metrics: Record<string, ReturnType<typeof analyzeTakePcm>> = {};
+        for (const group of comparableGroups) for (const clip of group.clips) {
+          const pcm = sourcePcm.get(clip.sourceId);
+          if (pcm) metrics[clip.id] = analyzeTakePcm(pcm, clip);
+        }
+        setCompareMetrics(metrics);
+      }).catch(() => {});
+    }, 250);
+    return () => { alive = false; clearTimeout(id); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, comparableGroups.map(g => g.clips.map(c => c.id).join(',')).join('|')]);
 
-  const mixSignature = JSON.stringify([p.bpm, p.offset, p.attacks, p.beatVolume, p.beatPan, p.studio, p.key, p.text, metro, metroVol,
+  const mixSignature = JSON.stringify([p.bpm, p.offset, p.attacks, p.beatEdit, p.beatVolume, p.beatPan, p.studio, p.key, p.text, metro, metroVol,
     p.tracks.map(t => [t.volume, t.pan, t.muted, t.solo, t.clips.map(c => [c.start, c.duration, c.sourceStart, c.fadeIn, c.fadeOut, c.active])])]);
   const firstMix = useRef(true);
   useEffect(() => {
@@ -1217,6 +1396,96 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       <small>{hint}</small>
     </label>
   );
+
+  const beatEditorPanel = <section className="tool-panel beat-editor" aria-label="Taglia e sistema il beat">
+    <div className="row spread"><div><p className="eyebrow">Beat</p><h3>Taglia e sistema</h3></div>
+      <span className="badge">{fmt(effectiveBeatDuration)} finali</span></div>
+    <small>Originale intoccabile. Anteprima immediata; quando applichi, attacchi e clip si spostano con la nuova struttura.</small>
+    <div className="settings-grid">
+      <label>Taglia intro da (s)<input type="number" min="0" max={beat.duration} step="0.1" value={beatDraft.trimStart}
+        onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, trimStart: Number(e.target.value) }, beat.duration))} /></label>
+      <label>Taglia outro a (s)<input type="number" min="0" max={beat.duration} step="0.1" value={beatDraft.trimEnd ?? beat.duration}
+        onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, trimEnd: Number(e.target.value) }, beat.duration))} /></label>
+      <label>Ripeti da (s)<input type="number" min="0" max={beat.duration} step="0.1" value={beatDraft.repeatStart ?? ''}
+        placeholder="—" onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, repeatStart: e.target.value === '' ? undefined : Number(e.target.value), repeatCount: beatDraft.repeatCount || 1 }, beat.duration))} /></label>
+      <label>Ripeti fino a (s)<input type="number" min="0" max={beat.duration} step="0.1" value={beatDraft.repeatEnd ?? ''}
+        placeholder="—" onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, repeatEnd: e.target.value === '' ? undefined : Number(e.target.value) }, beat.duration))} /></label>
+      <label>Copie extra<input type="number" min="0" max="16" step="1" value={beatDraft.repeatCount}
+        onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, repeatCount: Number(e.target.value) }, beat.duration))} /></label>
+      <label>Fade in (s)<input type="number" min="0" max="30" step="0.1" value={beatDraft.fadeIn}
+        onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, fadeIn: Number(e.target.value) }, beat.duration))} /></label>
+      <label>Fade out (s)<input type="number" min="0" max="30" step="0.1" value={beatDraft.fadeOut}
+        onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, fadeOut: Number(e.target.value) }, beat.duration))} /></label>
+    </div>
+    <div className="row wrap-row">
+      <button onClick={() => setBeatDraft(d => normalizeBeatEdit({ ...d, trimStart: playhead }, beat.duration))}>Intro finisce qui {fmtMs(playhead)}</button>
+      <button onClick={() => setBeatDraft(d => normalizeBeatEdit({ ...d, trimEnd: playhead }, beat.duration))}>Outro da qui</button>
+      <button onClick={() => setBeatDraft(d => normalizeBeatEdit({ ...d, repeatStart: loop?.start ?? playhead, repeatEnd: loop?.end ?? Math.min(beat.duration, playhead + barSeconds(p.bpm) * 4), repeatCount: d.repeatCount || 1 }, beat.duration))}>Ripeti loop/4 barre</button>
+    </div>
+    <div className="row wrap-row">
+      <button className="primary" onClick={previewBeatDraft}>▶ Anteprima</button>
+      <button className="primary" onClick={applyBeatEdit}>Applica al progetto</button>
+      <button onClick={() => setBeatDraft(defaultBeatEdit())}>Beat intero</button>
+    </div>
+    <small>Durata anteprima: {fmt(editedBeatDuration(beatDraft, beat.duration))}. BPM e testo non cambiano; se tagli una parte con clip, ZENO te lo dice.</small>
+  </section>;
+
+  const takeComparePanel = !!comparableGroups.length && <section className="tool-panel take-compare" aria-label="Confronta take">
+    <div className="row spread"><div><p className="eyebrow">Take</p><h3>Confronta e scegli tu</h3></div><span className="badge">loop A/B/C</span></div>
+    <small>Ascolta in loop, guarda clipping/livello/ritardo. ZENO non decide al posto tuo.</small>
+    {comparableGroups.map(group => <div className="compare-group" key={`${group.trackId}-${group.key}`}>
+      <strong>{group.trackName} · {group.label}</strong>
+      <div className="compare-stack">
+        {group.clips.map((clip, index) => {
+          const metric = compareMetrics[clip.id];
+          const source = sources.find(x => x.id === clip.sourceId);
+          const expected = clip.alignment?.bars[0]?.start;
+          const delay = expected !== undefined ? clip.start - expected : undefined;
+          return <article className={`compare-take ${comparePreviewId === clip.id ? 'previewing' : ''} ${clip.active !== false ? 'chosen' : ''}`} key={clip.id}>
+            <div className="row spread"><strong>{String.fromCharCode(65 + index)} · {clip.name}</strong>
+              {clip.active !== false && <span className="badge">attiva</span>}</div>
+            <svg className="mini-wave" viewBox="0 0 240 36" preserveAspectRatio="none" aria-hidden="true">
+              {(source?.peaks ?? []).map((v, i) => <rect key={i} x={i * 240 / Math.max(1, source?.peaks.length ?? 1)} y={18 - v * 16} width="1.2" height={Math.max(1, v * 32)} />)}
+            </svg>
+            <div className="project-meta">
+              <span>{metric ? `Picco ${Number.isFinite(metric.peakDb) ? metric.peakDb.toFixed(1) : '−∞'} dB` : 'Livello…'}</span>
+              <span>{metric ? `Media ${Number.isFinite(metric.rmsDb) ? metric.rmsDb.toFixed(1) : '−∞'} dB` : ''}</span>
+              <span className={metric?.clippingSamples ? 'metric-bad' : ''}>{metric?.clippingSamples ? `Clipping ${metric.clippingSamples}` : 'Niente clipping'}</span>
+              <span>{metric?.firstVoiceOffset !== undefined ? `Voce dopo ${metric.firstVoiceOffset.toFixed(2)} s` : 'Voce non rilevata'}</span>
+              <span>{clip.alignment ? `Allineamento ${clip.alignment.status} ${Math.round(clip.alignment.confidence * 100)}%` : 'Allineamento —'}</span>
+              {delay !== undefined && <span>Ritardo {Math.round(delay * 1000)} ms</span>}
+            </div>
+            <div className="row">
+              <button className="grow" onClick={() => previewTake(group.trackId, clip.id).catch(fail)}>▶ Ascolta {String.fromCharCode(65 + index)}</button>
+              <button className="primary grow" disabled={clip.active !== false}
+                onClick={() => chooseComparedTake(group.trackId, group.clips.map(c => c.id), clip.id)}>Usa questa</button>
+            </div>
+          </article>;
+        })}
+      </div>
+    </div>)}
+  </section>;
+
+  const finalCheckPanel = <section className="tool-panel final-check" aria-label="Controllo finale export">
+    <div className="row spread"><div><p className="eyebrow">Prima di esportare</p><h3>Controllo finale</h3></div>
+      <button disabled={finalCheckBusy} onClick={() => runFinalCheck().catch(fail)}>{finalCheckBusy ? 'Controllo…' : 'Controlla'}</button></div>
+    {!finalCheck && <small>Volume, clipping, silenzi, voce contro beat e sorgenti mancanti. Gli avvisi non bloccano l’export.</small>}
+    {finalCheck && <>
+      <div className="project-meta">
+        <span>{Number.isFinite(finalCheck.lufs) ? `${finalCheck.lufs.toFixed(1)} LUFS` : 'LUFS —'}</span>
+        <span>{finalCheck.truePeakDb.toFixed(1)} dBTP</span>
+        <span>Picco {finalCheck.samplePeakDb.toFixed(1)} dB</span>
+        <span>Silenzio inizio {finalCheck.leadingSilence.toFixed(1)} s</span>
+        <span>Silenzio fine {finalCheck.trailingSilence.toFixed(1)} s</span>
+        {finalCheck.voiceBeatRatioDb !== undefined && <span>Voce/beat {finalCheck.voiceBeatRatioDb > 0 ? '+' : ''}{finalCheck.voiceBeatRatioDb.toFixed(1)} dB</span>}
+      </div>
+      {finalCheck.issues.map(issue => <p key={issue.code} className={`final-issue ${issue.level}`}>
+        <strong>{issue.level === 'ok' ? '✓' : issue.level === 'avviso' ? '!' : '×'} {issue.title}</strong>
+        <span>{issue.detail}</span>{issue.action && <small>{issue.action}</small>}
+      </p>)}
+    </>}
+  </section>;
+
   const studioPanel = (
     <section className={p.studio.enabled ? 'studio-plugin on' : 'studio-plugin'} aria-label="Studio automatico">
       <div className="studio-plugin-head">
@@ -1246,6 +1515,17 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           change(d => { d.studio.enabled = false; d.studio.autotuneEnabled = false; });
           if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
         }}>B · Tutto grezzo</button>
+      </div>
+      <div className="mix-versions" aria-label="Tre versioni del mix">
+        <div className="row spread"><strong>Tre versioni A/B/C</strong><small>Zone Auto-Tune invariate · cache separata</small></div>
+        <div className="mix-version-grid">
+          {([['naturale', 'A · Naturale'], ['professionale', 'B · Professionale'], ['trap', 'C · Trap forte']] as [StudioPreset, string][]).map(([preset, label]) =>
+            <div className={`mix-version ${mixPreviewPreset === preset ? 'previewing' : ''} ${p.studio.preset === preset && !mixPreviewPreset ? 'chosen' : ''}`} key={preset}>
+              <strong>{label}</strong>
+              <button onClick={() => previewMixVersion(preset).catch(fail)}>▶ Ascolta</button>
+              <button className="primary" onClick={() => applyMixVersion(preset)}>Usa per export</button>
+            </div>)}
+        </div>
       </div>
       <div className="studio-presets" role="group" aria-label="Preset Studio automatico">
         {([['naturale', 'Naturale', 'Correzione dolce'], ['professionale', 'Professionale', 'Consigliato'], ['trap', 'Trap forte', 'Auto-Tune evidente']] as [StudioPreset, string, string][]).map(([preset, label, hint]) =>
@@ -1416,6 +1696,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       </div>
       <label className="range-row">Volume click<input type="range" min="0" max="1" step="0.01" value={metroVol} onChange={e => setMetroVol(+e.target.value)} /></label>
       {attackPanel}
+      {beatEditorPanel}
       <p className="hint">Flusso semplice: beat → attacchi → testo libero → registrazione → Studio automatico. Nessun account, nessun costo, dati solo sul telefono.</p>
     </section>}
 
@@ -1481,8 +1762,10 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       <div className="screen-title"><div><p className="eyebrow">03 · Registra</p><h2>Registra + Studio automatico</h2></div>
         <span className="raw-pill">{p.studio.autotuneEnabled ? 'AUTO-TUNE: DECIDI TU DOVE' : 'AUTO-TUNE OFF'}</span></div>
       <p className="headphone">🎧 Usa le cuffie: così il beat non rientra nella voce. Registri l’originale intoccabile; Tu decidi dove applicare l’Auto-Tune; mix e master automatici sono separati.</p>
-      {alignmentPanel}
-      {attackPanel}
+      {takeComparePanel}
+      <details className="advanced-panel" open><summary>Barre da registrare, allineamento e attacchi</summary>
+        {alignmentPanel}{attackPanel}
+      </details>
       {studioPanel}
       <div className="record-panel">
         <div className="meter" aria-label="Livello microfono"><span style={{ width: `${micLevel * 100}%` }} className={clipping ? 'over' : ''} /></div>
@@ -1637,6 +1920,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           </div>
         </div> : <p className="hint">Tocca una clip per tagliarla, dividerla, duplicarla o darle fade. Trascinala per spostarla.</p>}
       </div>}
+      {finalCheckPanel}
       <div className="export-box">
         <h3>{p.studio.enabled || p.studio.autotuneEnabled ? 'Esporta come hai scelto tu' : 'Esporta grezzo (bypass)'}</h3>
         <div className="row">

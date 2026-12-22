@@ -36,9 +36,9 @@ const mono = (pcm: Pcm) => {
   return out;
 };
 
-export default function Remix({ fail, notice, onOpenProject }: {
+export default function Remix({ fail, notice, onOpenProject, initialFile }: {
   fail: (e: unknown) => void; notice: (s: string) => void;
-  onOpenProject: (id: string) => Promise<void>;
+  onOpenProject: (id: string) => Promise<void>; initialFile?: File;
 }) {
   const [loaded, setLoaded] = useState<LoadedTrack>();
   const [settings, setSettings] = useState<RemixSettings>(defaultRemixSettings);
@@ -49,6 +49,7 @@ export default function Remix({ fail, notice, onOpenProject }: {
   const [busy, setBusy] = useState(false);
   const [training, setTraining] = useState<VoiceTrainingProfile>(emptyVoiceTraining());
   const abortRef = useRef<AbortController>();
+  const initialLoadedRef = useRef<File>();
   const parsed = useMemo(() => parseLyrics(lyrics), [lyrics]);
 
   useEffect(() => {
@@ -78,6 +79,13 @@ export default function Remix({ fail, notice, onOpenProject }: {
       throw new Error('Formato non leggibile da questa WebView: prova WAV, MP3, M4A o FLAC supportato dal telefono.');
     } finally { await ctx.close().catch(() => {}); }
   }
+
+  useEffect(() => {
+    if (!initialFile || initialLoadedRef.current === initialFile) return;
+    initialLoadedRef.current = initialFile;
+    loadFile(initialFile).catch(fail);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFile]);
 
   async function renderFromSeparation(separation: SeparationResult, confirmedAlignment?: TakeAlignment) {
     if (!loaded) throw new Error('Carica prima una traccia.');
@@ -218,7 +226,7 @@ export default function Remix({ fail, notice, onOpenProject }: {
     <div className="remix-hero">
       <p className="eyebrow">Traccia pronta · Remix automatico</p>
       <h2>Metti la traccia. {APP_NAME} separa beat e voce e la rimette insieme meglio.</h2>
-      <p>Separazione UVR-MDX-NET, pulizia, gate, de-esser, EQ, compressione, saturazione, presenza, delay e riverbero a tempo, ducking, Auto-Tune solo sulla voce e master circa −14 LUFS. Tutto offline sul telefono: la traccia non viene inviata online.</p>
+      <p>Separazione, effetti automatici, Auto-Tune solo sulla voce, mix e master. Tutto offline sul telefono.</p>
       <div className="remix-badges"><span>{separationAvailable() ? 'OFFLINE SUL TELEFONO' : 'APP ANDROID'}</span><span>Modello 66,8 MB incluso</span><span>Originale intoccabile</span></div>
     </div>
 

@@ -2,6 +2,14 @@
 
 ZENO 2.2.0 (nome visibile scelto da Alessandro; package/dati legacy Sedici invariati) è pronta in `~/workspace/projects/sedici`, partendo dalla 2.1.1. **Non è stata pubblicata su GitHub da questo lavoro**: caricamento, Actions, APK e verifica release restano all'agente principale.
 
+## Aggiornamento 10 punti approvati (sopra 2.2.0, stessa versione)
+
+Implementati in locale senza pubblicare GitHub: home semplice con ultimo progetto; player compatto con spazio riservato; Registra pulita con avanzate richiudibili; lazy Studio/Remix e analisi background; confronta take A/B/C con metriche reali e scelta manuale; controllo finale export non bloccante; mix Naturale/Professionale/Trap forte A/B/C con cache separata e scope Auto-Tune invariato; share intent Android SEND/SEND_MULTIPLE audio con plugin `SediciShare`, copia cache privata, scelta Beat/Traccia pronta, dedup/limiti/errori; backup automatici locali rotanti con ripristino come copia e promemoria backup completo; beat editor trim/repeat/fade con anteprima e trasformazione attacchi/clip/allineamento.
+
+File nuovi: `src/enhancements.ts`, `src/enhancements.test.ts`, `src/shareImport.ts`, `src/shareImport.test.ts`, `native/android/app/src/main/java/app/sedici/rap/SediciSharePlugin.java`. Modificati: `src/App.tsx`, `src/Studio.tsx`, `src/Remix.tsx`, `src/core.ts` (BeatEdit), `src/style.css`, workflow Android (share manifest/MainActivity/verifiche APK), README/CONSEGNA. Versione resta 2.2.0/versionCode 6.
+
+Limiti: share intent, microfono, Vosk/MDX e prestazioni reali richiedono APK su telefono vero; share dichiarati solo `application/octet-stream` possono non mostrare ZENO nel menu; ri-condivisione a freddo dello stesso file entro 10 minuti dopo import+clear viene saltata dalla dedup anti-riconsegna; file condivisi grandi vengono assemblati in RAM nel WebView; backup automatico è locale, non cloud; beat editor che taglia clip avvisa e toglie dal montaggio solo le clip nella parte rimossa, originali intatti.
+
 ## 2.2.0 — Architettura scelta e perché
 
 - **Forced alignment**: Vosk italiano small nativo Android, grammatica vincolata al testo target + dizionario personale, timestamp/confidenza parola, DP monotono e fusione con onset/pause/BPM/griglia/sillabe. Scelto perché offline, Apache-2.0, vocabolario riconfigurabile e più adatto a non inventare barre rispetto a trascrizione libera Whisper. Gate anti-errore: conflitti/copertura/confidenza insufficienti bloccano l'applicazione e chiedono conferma con candidati/ascolto.

@@ -162,10 +162,37 @@ export function normalizeAttacks(input: unknown, offset = 0): AttackAnchor[] {
   }
   return [...byKey.values()].sort((a, b) => a.time - b.time || attackKey(a).localeCompare(attackKey(b)));
 }
+const finite = (v: unknown, fallback: number) => Number.isFinite(Number(v)) ? Number(v) : fallback;
+export type BeatEdit = {
+  trimStart: number; trimEnd?: number;
+  repeatStart?: number; repeatEnd?: number; repeatCount: number;
+  fadeIn: number; fadeOut: number;
+};
+export const defaultBeatEdit = (): BeatEdit => ({ trimStart: 0, repeatCount: 0, fadeIn: 0, fadeOut: 0 });
+export function normalizeBeatEdit(input: unknown, beatDuration = 3600): BeatEdit {
+  const d = defaultBeatEdit();
+  if (!input || typeof input !== 'object') return d;
+  const e = input as Partial<BeatEdit>;
+  const dur = Math.max(0.1, Math.min(3600, finite(beatDuration, 3600)));
+  const trimStart = Math.min(dur - 0.05, Math.max(0, finite(e.trimStart, 0)));
+  const trimEndRaw = e.trimEnd === undefined ? undefined : finite(e.trimEnd, dur);
+  const trimEnd = trimEndRaw === undefined ? undefined : Math.min(dur, Math.max(trimStart + 0.05, trimEndRaw));
+  const repeatStartRaw = e.repeatStart === undefined ? undefined : finite(e.repeatStart, trimStart);
+  const repeatEndRaw = e.repeatEnd === undefined ? undefined : finite(e.repeatEnd, trimEnd ?? dur);
+  const repeatStart = repeatStartRaw === undefined ? undefined : Math.min(dur - 0.05, Math.max(0, repeatStartRaw));
+  const repeatEnd = repeatStart === undefined || repeatEndRaw === undefined ? undefined
+    : Math.min(dur, Math.max(repeatStart + 0.05, repeatEndRaw));
+  return {
+    trimStart, trimEnd, repeatStart, repeatEnd,
+    repeatCount: repeatStart === undefined ? 0 : Math.min(16, Math.max(0, Math.round(finite(e.repeatCount, 0)))),
+    fadeIn: Math.min(30, Math.max(0, finite(e.fadeIn, 0))),
+    fadeOut: Math.min(30, Math.max(0, finite(e.fadeOut, 0))),
+  };
+}
 export type Project = {
   id: string; title: string; beatId: string; bpm: number; offset: number; key: string;
   text: string; material: Material; tracks: Track[]; beatVolume: number; beatPan: number;
-  studio: StudioSettings; attacks: AttackAnchor[];
+  studio: StudioSettings; attacks: AttackAnchor[]; beatEdit?: BeatEdit;
   createdAt: number; updatedAt: number;
 };
 export type Beat = {
@@ -208,7 +235,6 @@ function legacyText(sections?: LegacySection[]): string {
     return `[${name}]${groups.length ? `\n${groups.join('\n\n')}` : '\n'}`;
   }).join('\n\n') || '[Strofa]\n';
 }
-const finite = (v: unknown, fallback: number) => Number.isFinite(Number(v)) ? Number(v) : fallback;
 function normalizeRecordTarget(input: unknown): RecordTarget | undefined {
   if (!input || typeof input !== 'object') return undefined;
   const t = input as Partial<RecordTarget>;
@@ -312,7 +338,7 @@ export function normalizeProject(input: LegacyProject): Project {
     beatVolume: Math.min(1.5, Math.max(0, finite(input.beatVolume, 0.9))),
     beatPan: Math.min(1, Math.max(-1, finite(input.beatPan, 0))),
     studio: normalizeStudioSettings(input.studio),
-    attacks, createdAt, updatedAt,
+    attacks, beatEdit: normalizeBeatEdit(input.beatEdit), createdAt, updatedAt,
   };
 }
 export function normalizeBeat(b: Beat): Beat {

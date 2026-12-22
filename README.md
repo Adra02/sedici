@@ -22,6 +22,20 @@ App Android Capacitor personale e mobile-first. Flusso semplice: **prima il beat
 - Risultato principale: **traccia completa beat+voce**, A/B originale/finale, ascolto stem, export WAV+MP3, stem voce/beat e salvataggio come progetto ZENO.
 - Qualità onesta: bleed/artefatti possibili, soprattutto con voce già effettata/compressa; metriche e avvisi segnalano separazioni deboli o sospette. Gli stem non sono quelli originali dello studio.
 
+
+## 2.2.0 — I 10 punti approvati da Alessandro
+
+1. **Home semplice**: logo ZENO, ultimo progetto da riprendere, Beat/Progetti/Traccia pronta; meno titoli e spiegazioni.
+2. **Player compatto**: neon lime leggero, spazio riservato in fondo così non copre contenuto/pulsanti/testo; con tastiera aperta player e navigazione si nascondono.
+3. **Registra pulita**: waveform, barra corrente, grande pulsante registra, take e Studio in primo piano; allineamento/attacchi avanzati richiudibili.
+4. **Velocità**: Studio e Traccia pronta caricati lazy, analisi pesanti in background con progresso/annulla, Play/Pausa immediati mantenuti.
+5. **Confronta take**: stessa sezione/barre/target, take impilate con waveform, ascolto in loop A/B/C, clipping/livello/ritardo/allineamento reali; la scelta è manuale e attiva clip/allineamento/Auto-Tune/export coerenti.
+6. **Controllo finale export**: LUFS, true peak, picco, clipping, silenzio inizio/fine, voce contro beat, sorgenti mancanti; problemi in parole semplici con azioni sicure, avvisi non bloccanti.
+7. **Tre versioni mix A/B/C**: Naturale/Professionale/Trap forte sullo stesso pezzo, cache separata per preset, scelta applicata all’export; zone Auto-Tune di Alessandro invariate.
+8. **Condividi in ZENO**: da WhatsApp/File/Telegram tramite share intent Android audio singolo/multiplo; scelta Beat o Traccia pronta, copia locale privata, dedup, limiti 20 file/250 MB, errori chiari. Da provare su telefono vero.
+9. **Backup automatico locale**: snapshot rotanti sul telefono (max 5 per progetto, limite totale), ripristino come copia senza sovrascrivere, promemoria sobrio se il backup completo è vecchio o mai fatto. Non è backup cloud.
+10. **Taglia/sistema beat**: trim intro/outro, ripeti sezione con copie extra, fade in/out, anteprima immediata, originale intoccabile; attacchi/clip/allineamento trasformati con la nuova struttura e salvati in progetto/backup/export.
+
 ## Modelli, dimensioni, privacy e prestazioni 2.2.0
 
 - Vosk `vosk-model-small-it-0.22`: zip ufficiale 48 MB circa, SHA-256 `9ec65e75861d1c6c2e457cccd932705340dcdf233f5b239f00733b4de0bf3267`, Apache-2.0; scompattato circa 91,3 MB negli asset APK. Runtime Android `com.alphacephei:vosk-android:0.3.75`.
