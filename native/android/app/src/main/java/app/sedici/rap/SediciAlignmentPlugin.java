@@ -8,7 +8,10 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -40,6 +43,7 @@ public class SediciAlignmentPlugin extends Plugin {
     private Future<?> currentJob;
     private Model model;
     private File modelDir;
+    private Set<String> lexicon;
 
     private void progress(double ratio, String phase) {
         JSObject event = new JSObject();
@@ -125,6 +129,31 @@ public class SediciAlignmentPlugin extends Plugin {
         });
     }
 
+    private synchronized Set<String> ensureLexicon() {
+        if (lexicon != null) return lexicon;
+        Set<String> words = new HashSet<>();
+        try {
+            File wordsFile = new File(ensureModelFiles(), "graph/words.txt");
+            if (wordsFile.isFile()) {
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(new FileInputStream(wordsFile), "UTF-8"))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        String trimmed = line.trim();
+                        if (trimmed.length() == 0) continue;
+                        words.add(trimmed.split("\\s+")[0]);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Senza lessico leggibile non inventiamo parole sconosciute:
+            // l'allineamento TypeScript usa comunque copertura/confidenza.
+            words.clear();
+        }
+        lexicon = words;
+        return lexicon;
+    }
+
     private long folderBytes(File file) {
         if (file == null || !file.exists()) return 0;
         if (!file.isDirectory()) return file.length();
@@ -154,6 +183,7 @@ public class SediciAlignmentPlugin extends Plugin {
                     return;
                 }
                 Model loadedModel = ensureModel();
+                Set<String> modelWords = ensureLexicon();
                 List<String> grammar = new ArrayList<>();
                 Set<String> unknown = new HashSet<>();
                 for (int i = 0; i < grammarArray.length(); i++) {
@@ -162,11 +192,8 @@ public class SediciAlignmentPlugin extends Plugin {
                     grammar.add(phrase);
                     if (!"[unk]".equals(phrase)) {
                         for (String word : phrase.split("\\s+")) {
-                            try {
-                                if (loadedModel.findWord(word) < 0) unknown.add(word);
-                            } catch (Throwable ignored) {
-                                // Versioni Vosk diverse: l'assenza di findWord
-                                // non deve bloccare l'allineamento.
+                            if (!modelWords.isEmpty() && !modelWords.contains(word)) {
+                                unknown.add(word);
                             }
                         }
                     }
