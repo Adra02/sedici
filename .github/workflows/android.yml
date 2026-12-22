@@ -31,10 +31,10 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx cap add android
-      - name: Imposta versione Sedici 2.0.0
+      - name: Imposta versione Sedici 2.0.1
         run: |
-          sed -i 's/versionCode 1/versionCode 2/' android/app/build.gradle
-          sed -i 's/versionName "1.0"/versionName "2.0.0"/' android/app/build.gradle
+          sed -i 's/versionCode 1/versionCode 3/' android/app/build.gradle
+          sed -i 's/versionName "1.0"/versionName "2.0.1"/' android/app/build.gradle
           grep -E 'versionCode|versionName|applicationId' android/app/build.gradle
           python3 - <<'PY'
           from pathlib import Path
@@ -62,8 +62,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v2.0.0 >/dev/null 2>&1 || gh release create v2.0.0 --title "Sedici 2.0.0" --notes "Editor blocco note con gruppi liberi, redesign completo e Registra multitraccia grezza senza plugin."
-          gh release upload v2.0.0 sedici.apk sedici.apk.sha256 --clobber
+          gh release view v2.0.1 >/dev/null 2>&1 || gh release create v2.0.1 --title "Sedici 2.0.1" --notes "Riconoscimento automatico del ritornello dalla parte ripetuta del testo."
+          gh release upload v2.0.1 sedici.apk sedici.apk.sha256 --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: sedici-v2-apk
