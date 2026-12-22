@@ -46,7 +46,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
           git status --short
-          sed -i "s/versionCode='12'/versionCode='13'/; s|app.sedici.rap/12/2.2.7|app.sedici.rap/13/2.2.7|" .github/workflows/android.yml; git add -A; git commit -m 'ZENO 2.2.7 HTTP nativo abilitato'
+          git diff --cached -- .github/workflows/android.yml; git checkout HEAD -- .github/workflows/android.yml; git add -A; git commit -m 'ZENO 2.2.7 HTTP nativo abilitato'
           git push origin HEAD:main
           git tag v2.2.7
           git push origin v2.2.7
