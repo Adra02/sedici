@@ -31,9 +31,11 @@ jobs:
               base64 --decode "assets/$asset.png.b64" > "assets/$asset.png"
             fi
           done
+          mkdir -p ~/.android
           if [ -n "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
             printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+          elif [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
       - run: npm ci
       - run: npm test
@@ -138,9 +140,18 @@ jobs:
           if 'abiFilters' not in text:
               text = text.replace('versionName "2.2.1"', 'versionName "2.2.1"\n        ndk { abiFilters "arm64-v8a" }', 1)
           if 'noCompress' not in text:
-              text = text.replace('buildTypes {', 'androidResources { noCompress "onnx", "mdl", "fst" }\n    signingConfigs {\n        release {\n            storeFile file(System.getProperty("user.home") + "/.android/debug.keystore")\n            storePassword "android"\n            keyAlias "androiddebugkey"\n            keyPassword "android"\n        }\n    }\n    buildTypes {', 1)
+              text = text.replace('buildTypes {', 'androidResources { noCompress "onnx", "mdl", "fst" }\n    buildTypes {', 1)
+          import re as _re
+          if 'signingConfigs' in text:
+              text = _re.sub(r'storeFile\s+file\([^)]*\)', 'storeFile file(System.getProperty("user.home") + "/.android/debug.keystore")', text, count=1)
+              text = _re.sub(r'storePassword\s+"[^"]*"', 'storePassword "android"', text, count=1)
+              text = _re.sub(r'keyAlias\s+"[^"]*"', 'keyAlias "androiddebugkey"', text, count=1)
+              text = _re.sub(r'keyPassword\s+"[^"]*"', 'keyPassword "android"', text, count=1)
+          else:
+              text = text.replace('buildTypes {', 'signingConfigs {\n        release {\n            storeFile file(System.getProperty("user.home") + "/.android/debug.keystore")\n            storePassword "android"\n            keyAlias "androiddebugkey"\n            keyPassword "android"\n        }\n    }\n    buildTypes {', 1)
           if 'signingConfig signingConfigs.release' not in text:
-              text = text.replace('release {', 'release {\n            signingConfig signingConfigs.release\n            debuggable false\n            minifyEnabled false\n            shrinkResources false', 1)
+              text, n = _re.subn(r'(buildTypes\s*\{\s*release\s*\{)', r'\1\n            signingConfig signingConfigs.release\n            debuggable false\n            minifyEnabled false\n            shrinkResources false', text, count=1)
+              if n != 1: raise SystemExit('buildTypes.release non trovato in build.gradle')
           for marker in ('vosk-android','onnxruntime-android','abiFilters "arm64-v8a"','noCompress','signingConfig signingConfigs.release','debuggable false'):
               if marker not in text: raise SystemExit(f'Patch Gradle incompleta: manca {marker}')
           if 'x86_64' in text: raise SystemExit('ABI x86_64 non deve entrare nell APK telefono')
