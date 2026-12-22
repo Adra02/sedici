@@ -1,6 +1,7 @@
 import type { Pcm } from './audio';
 import type { ProductionSettings, SporcheAmount, TakeAlignment } from './core';
 import { autotunePcm, type DetectedKey } from './studioFx';
+import { calibrateLayer, placementGate, scaleGate } from './qualityGate';
 
 export type ProductionEvent = { start: number; end: number; sourceStart: number; sourceEnd: number; label: string; pan: number };
 export type ProductionLayers = {
@@ -57,10 +58,10 @@ export function makeDoubles(vocal: Pcm, amount: number, width: number, chorusRan
   const sr = vocal.sampleRate; const n = framesOf(vocal); const out = blank(sr, n);
   if (amount <= 0 || !n) return out;
   const m = mono(vocal);
-  const left = delayed(filtered(m, sr, 95, 7800), sr, 0.011, 0.31, 1.6);
-  const right = delayed(filtered(m, sr, 125, 6800), sr, 0.019, 0.43, 2.2);
+  const left = delayed(filtered(m, sr, 160, 7200), sr, 0.011, 0.31, 0.8);
+  const right = delayed(filtered(m, sr, 185, 6400), sr, 0.017, 0.43, 1.0);
   const base = 0.16 + 0.5 * clamp(amount, 0, 1);
-  const side = 0.45 + 0.55 * clamp(width, 0, 1);
+  const side = 0.28 + 0.42 * clamp(width, 0, 1); // mono-safe: centro sempre dominante
   for (let i = 0; i < n; i++) {
     const t = i / sr;
     const chorus = chorusRanges.some(r => t >= r.start && t <= r.end);
@@ -69,7 +70,7 @@ export function makeDoubles(vocal: Pcm, amount: number, width: number, chorusRan
     out.channels[0][i] = gain * (common + side * (left[i] - common));
     out.channels[1][i] = gain * (common + side * (right[i] - common));
   }
-  return out;
+  return calibrateLayer(vocal, out, 'doppie');
 }
 
 /** Armonie in scala: terza e quinta diatoniche dalla voce, mai note inventate fuori tonalità. */
@@ -78,14 +79,16 @@ export function makeHarmonies(vocal: Pcm, key: DetectedKey, amount: number): Pcm
   if (amount <= 0 || !n) return out;
   const gain = 0.08 + 0.34 * clamp(amount, 0, 1);
   // Una armonia alla volta: mai terza+quinta complete insieme in RAM.
-  for (const [steps, gl, gr] of [[2, 0.82, 0.34], [4, 0.34, 0.82]] as const) {
+  const uncertain = scaleGate(key).uncertain;
+  const voices = uncertain ? [[7, 0.72, 0.72]] as const : [[2, 0.82, 0.34], [-3, 0.34, 0.82]] as const;
+  for (const [steps, gl, gr] of voices) {
     const harmony = autotunePcm(vocal, { key, amount: 1, speed: 0.72, harmonySteps: steps }).pcm;
     for (let i = 0; i < n; i++) {
       const v = (harmony.channels[0][i] + (harmony.channels[1]?.[i] ?? harmony.channels[0][i])) / 2;
       out.channels[0][i] += gain * v * gl; out.channels[1][i] += gain * v * gr;
     }
   }
-  return out;
+  return calibrateLayer(vocal, out, 'armonie');
 }
 
 type Phrase = { start: number; end: number; peak: number };
@@ -115,6 +118,23 @@ export function vocalPhrases(vocal: Pcm): Phrase[] {
       start = -1; phrasePeak = 0;
     }
   }
+  // Frasi lunghe (demo mischiata o rap continuo): spezza ai minimi locali
+  // circa ogni 2 secondi, così fine quartina/sporche non spariscono.
+  const split: Phrase[] = [];
+  for (const phrase of phrases) {
+    let cursor = phrase.start;
+    while (phrase.end - cursor > 4) {
+      const from = Math.floor((cursor + 1.6) / 0.02);
+      const to = Math.min(rms.length - 1, Math.ceil((cursor + 2.8) / 0.02));
+      let valley = from;
+      for (let i = from; i <= to; i++) if (rms[i] < rms[valley]) valley = i;
+      const cut = valley * 0.02;
+      split.push({ start: cursor, end: cut, peak: phrase.peak });
+      cursor = cut;
+    }
+    split.push({ start: cursor, end: phrase.end, peak: phrase.peak });
+  }
+  phrases.length = 0; phrases.push(...split);
   if (!phrases.length && peak > 0.004) {
     const idx = rms.indexOf(peak);
     phrases.push({ start: Math.max(0, idx * hop / sr - 0.25), end: Math.min(m.length / sr, idx * hop / sr + 0.45), peak });
@@ -145,7 +165,7 @@ function addFragment(out: Pcm, source: Float32Array, event: ProductionEvent, gai
       out.channels[0][d] += lpL;
       out.channels[1][d] += lpR;
       // Eco breve a tempo musicale: due ripetizioni più piano, non copre la principale.
-      const echo = Math.round(sr * 0.16);
+      const echo = Math.round(sr * 0.24);
       if (d + echo < out.channels[0].length) { out.channels[0][d + echo] += lpL * 0.22; out.channels[1][d + echo] += lpR * 0.18; }
     }
   }
@@ -195,7 +215,7 @@ export function makeSporche(args: {
     events.push({
       start, end: Math.min(n / sr, start + Math.max(0.16, available)),
       sourceStart: c.fragEnd - fragLen, sourceEnd: c.fragEnd,
-      label: c.label, pan: idx % 2 ? 0.62 : -0.62,
+      label: placementGate({ phraseEnd: c.phraseEnd, nextPhraseStart: nextStart, duration: n / sr, chorus }).sporcaAllowed ? c.label : `${c.label} · pannata prudente`, pan: idx % 2 ? 0.72 : -0.72,
     });
     if (args.amount === 'tante' && (chorus || idx % 2 === 0)) {
       const secondStart = start + Math.max(0.18, available * 0.72);
@@ -211,7 +231,7 @@ export function makeSporche(args: {
     if (!p) throw new Error('Hai scelto “Crea le sporche”, ma non trovo frasi vocali utilizzabili: non consegno un risultato senza sporche.');
     events.push({ start: Math.min(n / sr - 0.2, p.end + 0.05), end: Math.min(n / sr, p.end + 0.55), sourceStart: Math.max(p.start, p.end - 0.5), sourceEnd: p.end, label: 'finale frase', pan: -0.55 });
   }
-  const source = filtered(m, sr, 130, 7600);
+  const source = filtered(m, sr, 250, 6500);
   const normalize = clamp(0.32 / Math.max(0.001, pcmPeak(args.vocal)), 0.45, 8);
   events.forEach((event, i) => addFragment(out, source, event, 0.52 * normalize, i % 2 ? 1.035 : 0.972));
   if (pcmPeak(out) === 0 && phrases.length) {
@@ -228,7 +248,9 @@ export function makeSporche(args: {
   const peak0=pcmPeak(out); if(peak0>0 && (peak0<0.16 || pcmRms(out)<0.004)){const g=0.18/Math.max(peak0,0.0001); out.channels.forEach(c=>{for(let i=0;i<c.length;i++)c[i]=Math.max(-0.92,Math.min(0.92,c[i]*g));});}
   if (!events.length || pcmPeak(out) < 0.03)
     throw new Error('Hai scelto “Crea le sporche”, ma le sporche create risultano troppo deboli: mi fermo invece di consegnare senza.');
-  return { pcm: out, events };
+  const calibrated = calibrateLayer(args.vocal, out, 'sporche');
+  if (pcmPeak(calibrated) < 0.03) throw new Error('Hai scelto “Crea le sporche”, ma dopo il controllo audibilità risultano troppo deboli: mi fermo invece di consegnare senza.');
+  return { pcm: calibrated, events };
 }
 
 export function generateProductionLayers(args: {

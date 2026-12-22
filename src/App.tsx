@@ -10,6 +10,8 @@ const Studio = lazy(() => import('./Studio'));
 const Remix = lazy(() => import('./Remix'));
 import { APP_NAME, APP_TAGLINE } from './branding';
 import * as db from './db';
+import { installSessionFlush, loadSession, patchAppSession } from './session';
+import { consumeNotificationTarget, onNotificationTarget } from './background';
 import './style.css';
 
 type Version = { id: string; projectId: string; at: number; data: Project; kind?: 'manuale' | 'automatico'; bytes?: number };
@@ -17,16 +19,17 @@ type SharedChoice = { meta: SharedAudioMeta; destination: 'beat' | 'remix' | 'ig
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 function App() {
+  const restored = loadSession();
   const [beats, setBeats] = useState<Beat[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [openId, setOpen] = useState<string>();
+  const [openId, setOpen] = useState<string | undefined>(restored.app.openProjectId);
   const [msg, setMsg] = useState('');
   const [ok, setOk] = useState('');
-  const [tab, setTab] = useState<'beat' | 'progetti' | 'remix'>(() => new URLSearchParams(location.search).get('tab') === 'remix' ? 'remix' : 'beat');
-  const [beatQuery, setBeatQuery] = useState('');
-  const [folder, setFolder] = useState('Tutte');
-  const [onlyFav, setOnlyFav] = useState(false);
-  const [projectQuery, setProjectQuery] = useState('');
+  const [tab, setTab] = useState<'beat' | 'progetti' | 'remix'>(() => new URLSearchParams(location.search).get('tab') === 'remix' ? 'remix' : restored.app.tab);
+  const [beatQuery, setBeatQuery] = useState(restored.app.beatQuery);
+  const [folder, setFolder] = useState(restored.app.folder);
+  const [onlyFav, setOnlyFav] = useState(restored.app.onlyFav);
+  const [projectQuery, setProjectQuery] = useState(restored.app.projectQuery);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [busyAction, setBusyAction] = useState('');
@@ -35,6 +38,7 @@ function App() {
   const [shared, setShared] = useState<SharedChoice[]>([]);
   const [sharedBusy, setSharedBusy] = useState(false);
   const [remixSharedFile, setRemixSharedFile] = useState<File>();
+  const [remixMounted, setRemixMounted] = useState(restored.app.tab === 'remix' || !!restored.remix.job || !!restored.remix.demoName);
   const autoBackupDone = useRef(false); const uploadBusy = useRef(false);
   const fail = (e: unknown) => setMsg((e as Error)?.name === 'QuotaExceededError'
     ? 'Spazio esaurito sul dispositivo: esporta backup e testi, poi libera memoria.'
@@ -57,13 +61,57 @@ function App() {
       setTimeout(() => { void makeAutoBackups(loadedProjects, versions).catch(() => {}); }, 900);
     }
   };
+  useEffect(() => { if (tab === 'remix' || remixSharedFile) setRemixMounted(true); }, [tab, remixSharedFile]);
   useEffect(() => { navigator.storage?.persist?.().catch(() => {}); load().catch(e => { setLoading(false); setLoadError((e as Error)?.message ?? String(e)); fail(e); }); }, []);
   useEffect(() => {
     const onVis = () => document.body.classList.toggle('app-hidden', document.hidden);
     document.addEventListener('visibilitychange', onVis); onVis();
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
-  useEffect(() => { window.scrollTo({ top: 0 }); }, [openId, tab]);
+  const sessionRef = useRef({ tab, openId, beatQuery, folder, onlyFav, projectQuery });
+  sessionRef.current = { tab, openId, beatQuery, folder, onlyFav, projectQuery };
+  useEffect(() => {
+    const save = () => patchAppSession({
+      tab: sessionRef.current.tab, openProjectId: sessionRef.current.openId,
+      beatQuery: sessionRef.current.beatQuery, folder: sessionRef.current.folder,
+      onlyFav: sessionRef.current.onlyFav, projectQuery: sessionRef.current.projectQuery,
+      scrollY: window.scrollY,
+    });
+    save();
+    const id = setTimeout(save, 250);
+    const onScroll = () => { /* salvataggio leggero durante scroll */ };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    const offFlush = installSessionFlush(save);
+    const interval = setInterval(save, 5000);
+    return () => { clearTimeout(id); clearInterval(interval); window.removeEventListener('scroll', onScroll); offFlush(); save(); };
+  }, [tab, openId, beatQuery, folder, onlyFav, projectQuery]);
+  useEffect(() => {
+    if (loading) return;
+    const y = loadSession().app.scrollY;
+    if (y > 0 && !openId) requestAnimationFrame(() => window.scrollTo({ top: y }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading]);
+  useEffect(() => {
+    const applyTarget = (target?: { tab?: string; projectId?: string }) => {
+      if (!target) return;
+      if (target.projectId) setOpen(target.projectId);
+      else if (target.tab === 'beat' || target.tab === 'progetti' || target.tab === 'remix') { setOpen(undefined); setTab(target.tab); }
+    };
+    consumeNotificationTarget().then(applyTarget).catch(() => {});
+    return onNotificationTarget(applyTarget);
+  }, []);
+  useEffect(() => {
+    // Tasto Indietro Android: torna dentro ZENO invece di chiudere da capo.
+    history.replaceState({ zeno: true }, '');
+    history.pushState({ zeno: true }, '');
+    const onPop = () => {
+      history.pushState({ zeno: true }, '');
+      if (sessionRef.current.openId) setOpen(undefined);
+      else if (sessionRef.current.tab !== 'beat') setTab('beat');
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
   useEffect(() => { if (!ok) return; const id=setTimeout(()=>setOk(''),6000); return ()=>clearTimeout(id); }, [ok]);
   // Gli errori restano finché Alessandro li chiude: niente sparizioni dopo 9 secondi.
   useEffect(() => {
@@ -298,7 +346,9 @@ function App() {
       {msg && <p className="alert" role="alert"><span>{msg}</span><button aria-label="Chiudi avviso" onClick={()=>setMsg('')}>✕</button></p>}
       {ok && <p className="notice" role="status"><span>{ok}</span><button aria-label="Chiudi avviso" onClick={()=>setOk('')}>✕</button></p>}
     </div>
-    {current && beat
+    {openId && loading
+      ? <p className="empty">Riapro esattamente il tuo progetto…</p>
+      : current && beat
       ? <Suspense fallback={<p className="empty">Apro il progetto…</p>}><Studio key={current.id} initial={current} beat={beat} fail={fail} notice={notice}
           back={() => { setOpen(undefined); load().catch(fail); }} /></Suspense>
       : <>
@@ -341,20 +391,11 @@ function App() {
           <button aria-pressed={tab === 'progetti'} className={tab === 'progetti' ? 'on' : ''} onClick={() => setTab('progetti')}><span aria-hidden="true">✎</span> Progetti</button>
           <button aria-pressed={tab === 'remix'} className={tab === 'remix' ? 'on' : ''} onClick={() => setTab('remix')}><span aria-hidden="true">✦</span> Demo pronta</button>
         </nav>
-        {loading && <p className="empty">Carico la tua libreria locale…</p>}
+        {loading && <p className="empty">{openId ? 'Riapro esattamente il tuo progetto…' : tab === 'remix' ? 'Riapro Demo pronta dove eri…' : 'Carico la tua libreria locale…'}</p>}
         {!loading && loadError && <div className="empty" role="alert"><strong>Non riesco a leggere la libreria locale.</strong>
           <p>{loadError}</p><button className="primary" onClick={() => { setLoading(true); load().catch(e => { setLoading(false); setLoadError((e as Error)?.message ?? String(e)); fail(e); }); }}>Riprova</button></div>}
         <div id="home-content" />
-        {!loading && tab === 'remix' && <Suspense fallback={<p className="empty">Apro Demo pronta…</p>}><Remix fail={fail} notice={notice} initialFile={remixSharedFile}
-          onProjectSaved={async () => {
-            if (remixSharedId) {
-              await clearSharedAudio(remixSharedId).catch(() => {});
-              setShared(list => list.filter(x => x.meta.id !== remixSharedId));
-              setRemixSharedId(undefined); setRemixSharedFile(undefined);
-            }
-            await load().catch(() => {});
-          }}
-          onOpenProject={async id => { await load(); setOpen(id); }} /></Suspense>}
+
         {!loading && tab === 'beat' && <>
           <label className="upload"><span>+ Carica i tuoi beat</span>
             <small>Puoi sceglierne più di uno. Restano sul dispositivo, mai online.</small>
@@ -450,8 +491,20 @@ function App() {
             </article>;
           })}</div>
         </>}
-        <footer className="hint center">Locale · offline · originali intoccabili</footer>
+        <footer className="hint center">Attiva in background · stato sempre salvato · audio mai online</footer>
       </>}
+    {remixMounted && <div hidden={!!openId || tab !== 'remix'} aria-hidden={!!openId || tab !== 'remix'}>
+      <Suspense fallback={<p className="empty">Apro Demo pronta…</p>}><Remix fail={fail} notice={notice} initialFile={remixSharedFile}
+        onProjectSaved={async () => {
+          if (remixSharedId) {
+            await clearSharedAudio(remixSharedId).catch(() => {});
+            setShared(list => list.filter(x => x.meta.id !== remixSharedId));
+            setRemixSharedId(undefined); setRemixSharedFile(undefined);
+          }
+          await load().catch(() => {});
+        }}
+        onOpenProject={async id => { await load(); setOpen(id); }} /></Suspense>
+    </div>}
   </main>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

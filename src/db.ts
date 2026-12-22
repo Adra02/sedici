@@ -1,9 +1,9 @@
 const open = () => new Promise<IDBDatabase>((ok, ko) => {
-  const r = indexedDB.open('sedici', 4);
+  const r = indexedDB.open('sedici', 5);
   r.onupgradeneeded = () => {
     const db = r.result;
     // Non eliminare mai store legacy con possibili take utente: resta leggibile/migrabile.
-    ['beats', 'projects', 'versions', 'recordings'].forEach(n => db.objectStoreNames.contains(n) || db.createObjectStore(n, { keyPath: 'id' }));
+    ['beats', 'projects', 'versions', 'recordings', 'jobs'].forEach(n => db.objectStoreNames.contains(n) || db.createObjectStore(n, { keyPath: 'id' }));
   };
   r.onsuccess = () => {
     const db = r.result;
@@ -29,7 +29,7 @@ async function runNow<T>(store: string, mode: IDBTransactionMode, op: (s: IDBObj
     t.onerror = () => { db.close(); ko(t.error ?? new Error('Salvataggio locale non riuscito.')); };
   });
 }
-export type Store = 'beats' | 'projects' | 'versions' | 'recordings';
+export type Store = 'beats' | 'projects' | 'versions' | 'recordings' | 'jobs';
 export const all = <T>(s: Store) => run<T[]>(s, 'readonly', o => o.getAll());
 export const get = <T>(s: Store, id: string) => run<T | undefined>(s, 'readonly', o => o.get(id));
 export const putIn = (s: Store, v: object) => run(s, 'readwrite', o => o.put(v));

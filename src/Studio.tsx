@@ -29,6 +29,8 @@ import { deliverFile, deliverFiles, safeName } from './files';
 import * as db from './db';
 import { APP_NAME, APP_SLUG } from './branding';
 import { playbackPosition, shouldSwitchToStudioRender, transportStartMode } from './transport';
+import { installSessionFlush, loadSession, patchStudioSession } from './session';
+import { notifyJobProblem, notifyTrackReady, onBackgroundCancel, startBackgroundJob, stopBackgroundJob, updateBackgroundJob } from './background';
 import {
   analyzeFinalExport, analyzeTakePcm, chooseTakeInProject, editedBeatDuration, editedBeatPeaks,
   groupComparableTakes, isBeatEditActive, mixVersionCacheDiscriminator, mixVersionSettings,
@@ -67,53 +69,54 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   initial: Project; beat: Beat; back: () => void; fail: (e: unknown) => void; notice: (s: string) => void;
 }) {
   const [p, setP] = useState<Project>(() => normalizeProject(initial));
-  const [tab, setTab] = useState<Tab>('scrivi');
-  const [writeView, setWriteView] = useState<WriteView>('testo');
-  const [tool, setTool] = useState<Tool>('attacchi');
+  const restoredStudio = loadSession().studio[initial.id] ?? {};
+  const [tab, setTab] = useState<Tab>((restoredStudio.tab as Tab) || 'scrivi');
+  const [writeView, setWriteView] = useState<WriteView>((restoredStudio.writeView as WriteView) || 'testo');
+  const [tool, setTool] = useState<Tool>((restoredStudio.tool as Tool) || 'attacchi');
   const [past, setPast] = useState<Project[]>([]);
   const [future, setFuture] = useState<Project[]>([]);
   const [versions, setVersions] = useState<Version[]>([]);
   const [sources, setSources] = useState<AudioSource[]>([]);
   const [saveState, setSaveState] = useState('Salvato');
-  const [cursorLine, setCursorLine] = useState(0);
-  const [focusGroup, setFocusGroup] = useState(0);
-  const [playhead, setPlayhead] = useState(0);
+  const [cursorLine, setCursorLine] = useState(restoredStudio.cursorLine ?? 0);
+  const [focusGroup, setFocusGroup] = useState(restoredStudio.focusGroup ?? 0);
+  const [playhead, setPlayhead] = useState(restoredStudio.playhead ?? 0);
   const [playing, setPlaying] = useState(false);
   const [preparing, setPreparing] = useState(false);
-  const [loop, setLoop] = useState<LoopRange>();
-  const [metro, setMetro] = useState(false);
-  const [metroVol, setMetroVol] = useState(0.3);
-  const [countdown, setCountdown] = useState(true);
-  const [selectedTrack, setSelectedTrack] = useState<string | undefined>(p.tracks[0]?.id);
-  const [selectedClip, setSelectedClip] = useState<string>();
-  const [zoom, setZoom] = useState(18);
-  const [showAllTracks, setShowAllTracks] = useState(false);
-  const [snapOn, setSnapOn] = useState(true);
-  const [punchIn, setPunchIn] = useState<number>();
-  const [punchOut, setPunchOut] = useState<number>();
+  const [loop, setLoop] = useState<LoopRange | undefined>(restoredStudio.loop);
+  const [metro, setMetro] = useState(restoredStudio.metro ?? false);
+  const [metroVol, setMetroVol] = useState(restoredStudio.metroVol ?? 0.3);
+  const [countdown, setCountdown] = useState(restoredStudio.countdown ?? true);
+  const [selectedTrack, setSelectedTrack] = useState<string | undefined>(restoredStudio.selectedTrack ?? p.tracks[0]?.id);
+  const [selectedClip, setSelectedClip] = useState<string | undefined>(restoredStudio.selectedClip);
+  const [zoom, setZoom] = useState(restoredStudio.zoom ?? 18);
+  const [showAllTracks, setShowAllTracks] = useState(restoredStudio.showAllTracks ?? false);
+  const [snapOn, setSnapOn] = useState(restoredStudio.snapOn ?? true);
+  const [punchIn, setPunchIn] = useState<number | undefined>(restoredStudio.punchIn);
+  const [punchOut, setPunchOut] = useState<number | undefined>(restoredStudio.punchOut);
   const [recording, setRecording] = useState(false);
   const [count, setCount] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [clipping, setClipping] = useState(false);
-  const [monitor, setMonitor] = useState(false);
+  const [monitor, setMonitor] = useState(restoredStudio.monitor ?? false);
   const [latencyMs, setLatencyMs] = useState(() => { const v = Number(localStorage.getItem('sedici-latency-ms') ?? 0); return Number.isFinite(v) ? Math.max(-500, Math.min(500, v)) : 0; });
-  const [importText, setImportText] = useState('');
+  const [importText, setImportText] = useState(restoredStudio.importText ?? '');
   const [rhymeIndex, setRhymeIndex] = useState<RhymeEntry[] | null>(null);
-  const [rhymeQuery, setRhymeQuery] = useState('');
-  const [includeEnglish, setIncludeEnglish] = useState(true);
-  const [rhymeSyllables, setRhymeSyllables] = useState(0);
+  const [rhymeQuery, setRhymeQuery] = useState(restoredStudio.rhymeQuery ?? '');
+  const [includeEnglish, setIncludeEnglish] = useState(restoredStudio.includeEnglish ?? true);
+  const [rhymeSyllables, setRhymeSyllables] = useState(restoredStudio.rhymeSyllables ?? 0);
   const [busy, setBusy] = useState('');
   const [renderProgress, setRenderProgress] = useState<{ phase: string; ratio: number } | null>(null);
   const [studioInfo, setStudioInfo] = useState<{ analysis: StudioAnalysis; lufs: number; truePeakDb: number } | null>(null);
-  const [selectedAttack, setSelectedAttack] = useState('gruppo:0');
-  const [shiftFollowing, setShiftFollowing] = useState(false);
-  const [attackZoom, setAttackZoom] = useState(() => Math.max(6, Math.min(22, 340 / Math.max(1, beat.duration))));
+  const [selectedAttack, setSelectedAttack] = useState(restoredStudio.selectedAttack ?? 'gruppo:0');
+  const [shiftFollowing, setShiftFollowing] = useState(restoredStudio.shiftFollowing ?? false);
+  const [attackZoom, setAttackZoom] = useState(restoredStudio.attackZoom ?? Math.max(6, Math.min(22, 340 / Math.max(1, beat.duration))));
   const [attackBusy, setAttackBusy] = useState(false);
   const [attackNotes, setAttackNotes] = useState<string[]>([]);
-  const [recordTarget, setRecordTarget] = useState<RecordTarget>();
+  const [recordTarget, setRecordTarget] = useState<RecordTarget | undefined>(restoredStudio.recordTarget as RecordTarget | undefined);
   const [voiceTraining, setVoiceTraining] = useState<VoiceTrainingProfile>(() => emptyVoiceTraining());
   const [alignmentProgress, setAlignmentProgress] = useState<{ ratio: number; phase: string } | null>(null);
-  const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>({});
+  const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>(restoredStudio.alignmentCorrections ?? {});
   const [trainingWord, setTrainingWord] = useState('');
   const [trainingHeard, setTrainingHeard] = useState('');
   const [beatDraft, setBeatDraft] = useState<BeatEdit>(() => normalizeBeatEdit(initial.beatEdit, beat.duration));
@@ -122,7 +125,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const [mixPreviewPreset, setMixPreviewPreset] = useState<StudioPreset>();
   const [finalCheck, setFinalCheck] = useState<FinalExportAnalysis>();
   const [finalCheckBusy, setFinalCheckBusy] = useState(false);
-  const [abMode, setAbMode] = useState<'scelto' | 'grezzo' | 'originale'>('scelto');
+  const [partialTake, setPartialTake] = useState<any>();
+  const [abMode, setAbMode] = useState<'scelto' | 'grezzo' | 'originale'>((restoredStudio.abMode as any) || 'scelto');
   const parsed = useMemo(() => parseLyrics(p.text), [p.text]);
   const timeline = useMemo(() => buildTimeline(parsed, p.bpm, p.attacks, p.offset, activeAlignmentBars(p)), [parsed, p.bpm, p.attacks, p.offset, p.tracks]);
   const currentGroup = groupAtLine(parsed, cursorLine);
@@ -158,7 +162,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const pRef = useRef(p); pRef.current = p;
   const startingRef = useRef(false);
   const scheduleTokenRef = useRef(0);
-  const playheadRef = useRef(0);
+  const playheadRef = useRef(restoredStudio.playhead ?? 0);
   const lyricsRef = useRef<HTMLTextAreaElement>(null);
   const studioCacheRef = useRef(new Map<string, { pcm: Pcm; buffer?: AudioBuffer; info: { analysis: StudioAnalysis; lufs: number; truePeakDb: number } }>());
   const renderAbortRef = useRef<AbortController>();
@@ -170,8 +174,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const lastSnapRef = useRef('');
   const sourceSigRef = useRef(new Map<string,string>());
   const beatSigRef = useRef('');
-  const scrollByTabRef = useRef<Record<string, number>>({});
-  const previousTabRef = useRef<Tab>('scrivi');
+  const scrollByTabRef = useRef<Record<string, number>>(restoredStudio.scrollByTab ?? {});
+  const previousTabRef = useRef<Tab>((restoredStudio.tab as Tab) || 'scrivi');
   const attackAutoRef = useRef(false);
   const metroUntilRef = useRef(0);
   const masterGainRef = useRef<GainNode>();
@@ -272,6 +276,45 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   };
   useEffect(() => { const flush=()=>{ void db.put(pRef.current).catch(()=>{}); }; const vis=()=>{ if(document.hidden) flush(); }; window.addEventListener('pagehide',flush); document.addEventListener('visibilitychange',vis); return ()=>{window.removeEventListener('pagehide',flush);document.removeEventListener('visibilitychange',vis);}; }, []);
   useEffect(() => {
+    const save = () => {
+      void db.put(pRef.current).catch(() => {});
+      const ta = lyricsRef.current;
+      patchStudioSession(pRef.current.id, {
+        tab, writeView, tool, cursorLine, focusGroup,
+        selectionStart: ta?.selectionStart, selectionEnd: ta?.selectionEnd,
+        textareaScrollTop: ta?.scrollTop,
+        playhead: playbackPosition(playRef.current, ctxRef.current?.currentTime ?? 0, playheadRef.current, duration),
+        wasPlaying: playingRef.current, loop, metro, metroVol, countdown,
+        selectedTrack, selectedClip, zoom, showAllTracks, snapOn, punchIn, punchOut,
+        monitor, importText, rhymeQuery, includeEnglish, rhymeSyllables,
+        selectedAttack, shiftFollowing, attackZoom, abMode,
+        scrollY: window.scrollY, scrollByTab: scrollByTabRef.current,
+        recordTarget, alignmentCorrections,
+      });
+    };
+    const id = setTimeout(save, 250);
+    const off = installSessionFlush(save);
+    const interval = setInterval(save, 4000);
+    const onVisible = () => {
+      if (!document.hidden && ctxRef.current?.state === 'suspended') void ctxRef.current.resume().catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearTimeout(id); clearInterval(interval); off(); document.removeEventListener('visibilitychange', onVisible); save(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, writeView, tool, cursorLine, focusGroup, loop, metro, metroVol, countdown, selectedTrack, selectedClip, zoom, showAllTracks, snapOn, punchIn, punchOut, monitor, importText, rhymeQuery, includeEnglish, rhymeSyllables, selectedAttack, shiftFollowing, attackZoom, abMode, recordTarget, alignmentCorrections, p]);
+  useEffect(() => {
+    // Rientro esatto: scroll, cursore/selezione testo e posizione player.
+    const y = restoredStudio.scrollByTab?.[tab] ?? restoredStudio.scrollY;
+    if (y) requestAnimationFrame(() => window.scrollTo({ top: y }));
+    const ta = lyricsRef.current;
+    if (ta && restoredStudio.selectionStart !== undefined) {
+      ta.scrollTop = restoredStudio.textareaScrollTop ?? 0;
+      try { ta.setSelectionRange(restoredStudio.selectionStart, restoredStudio.selectionEnd ?? restoredStudio.selectionStart); } catch {}
+    }
+    db.get<any>('jobs', `partial-take:${initial.id}`).then(rec => { if (rec?.blob?.size) setPartialTake(rec); }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
     const previous = previousTabRef.current;
     if (previous !== tab) {
       scrollByTabRef.current[previous] = window.scrollY;
@@ -280,7 +323,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     }
     if (tab !== 'registra' && !recording) stopMic();
   }, [tab, recording]);
-  useEffect(() => { window.scrollTo({ top: 0 }); }, [writeView, tool]);
+  const firstViewRef = useRef(true); useEffect(() => { if (firstViewRef.current) { firstViewRef.current = false; return; } window.scrollTo({ top: 0 }); }, [writeView, tool]);
   useEffect(() => {
     if (attackAutoRef.current) return;
     const hasGroup = p.attacks.some(a => a.kind === 'gruppo' || a.kind === 'barra');
@@ -453,12 +496,17 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     renderControllersRef.current.set(key, controller);
     renderAbortRef.current = controller;
     setRenderProgress({ phase: 'Analisi automatica sul telefono', ratio: 0 });
+    const bgJobId = `studio-${pRef.current.id}`;
+    const bgTimer = setTimeout(() => {
+      void startBackgroundJob(bgJobId, `ZENO produce ${pRef.current.title}`, 'Studio automatico in corso', 0, { projectId: pRef.current.id });
+    }, 2500);
+    const offBgCancel = onBackgroundCancel(bgJobId, () => controller.abort());
     const job = (async () => {
       const result = await renderStudioMix({
         project: proj, beat: beatPcm, sources: sourcePcm,
         duration: Math.max(editedBeatDuration(normalizeBeatEdit(proj.beatEdit, beat.duration), beat.duration), ...proj.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1), mode, onlyTrackId,
         signal: controller.signal,
-        onProgress: progress => setRenderProgress(progress),
+        onProgress: progress => { setRenderProgress(progress); void updateBackgroundJob(bgJobId, progress.phase, progress.ratio, `ZENO produce ${pRef.current.title}`); },
       });
       const info = { analysis: result.analysis, lufs: result.loudness.after.lufs, truePeakDb: result.loudness.after.truePeakDb };
       const entry: { pcm: Pcm; buffer?: AudioBuffer; info: typeof info } = { pcm: result.pcm, info };
@@ -478,6 +526,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     renderPromiseRef.current.set(key, job);
     try { return await job; }
     finally {
+      clearTimeout(bgTimer); offBgCancel(); void stopBackgroundJob(bgJobId);
       renderPromiseRef.current.delete(key);
       renderControllersRef.current.delete(key);
       if (renderAbortRef.current === controller) renderAbortRef.current = undefined;
@@ -736,10 +785,21 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const chunks: Blob[] = []; info.seq = ++takeSeqRef.current;
     const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find(m => MediaRecorder.isTypeSupported(m));
     const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-    recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    void startBackgroundJob(`record-${pRef.current.id}`, `ZENO registra ${pRef.current.title}`, 'Registrazione in corso: take protetta', 0, { projectId: pRef.current.id });
+    recorder.ondataavailable = e => {
+      if (!e.data.size) return;
+      chunks.push(e.data);
+      // Take parziale su disco ogni chunk: se Android uccide il processo,
+      // al rientro ZENO la propone per il recupero invece di perderla.
+      const partial = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+      void db.putIn('jobs', { id: `partial-take:${pRef.current.id}`, projectId: pRef.current.id, blob: partial, info, at: Date.now() }).catch(() => {});
+    };
     recorder.onstop = () => {
+      void stopBackgroundJob(`record-${pRef.current.id}`);
       const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-      if (blob.size) saveTake(blob, info, pRef.current.tracks.find(t => t.id === info.trackId)?.name ?? 'Voce').catch(fail);
+      if (blob.size) saveTake(blob, info, pRef.current.tracks.find(t => t.id === info.trackId)?.name ?? 'Voce')
+        .then(() => db.remove('jobs', `partial-take:${pRef.current.id}`).catch(() => {}))
+        .catch(fail);
     };
     recorder.onerror = () => { fail(new Error('Registrazione interrotta dal dispositivo: la take parziale verrà salvata se disponibile.')); stopRecording(); };
     recorderRef.current = recorder; recRef.current = info; recorder.start(250);
@@ -865,6 +925,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const controller = new AbortController();
     alignmentAbortRef.current = controller;
     setAlignmentProgress({ ratio: 0.02, phase: 'Preparo la take' });
+    const bgJobId = `align-${proj.id}`;
+    void startBackgroundJob(bgJobId, `ZENO collega il testo · ${proj.title}`, 'Allineamento voce/testo', 0.02, { projectId: proj.id });
     try {
       const { sourcePcm } = await decodeAll(proj);
       const full = sourcePcm.get(cl.sourceId);
@@ -879,7 +941,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       const grammar = grammarForTarget(projParsed, cl.target, voiceTrainingRef.current);
       const recognized = await recognizeTargetWords({
         pcm: voicePcm, grammar, signal: controller.signal,
-        onProgress: (ratio, phase) => setAlignmentProgress({ ratio, phase }),
+        onProgress: (ratio, phase) => { setAlignmentProgress({ ratio, phase }); void updateBackgroundJob(bgJobId, phase, ratio); },
       });
       setAlignmentProgress({ ratio: 0.94, phase: 'Controllo che nessuna barra sia assegnata male' });
       const alignment = forcedAlignTake({
@@ -905,10 +967,13 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       notice(alignment.status === 'pronta'
         ? `Testo collegato alla take: ${alignment.recognizedWords}/${alignment.expectedWords} parole agganciate, barre applicate alla timeline.`
         : 'Mi fermo prima di assegnare male una barra: controlla le barre evidenziate, ascolta i candidati e conferma tu.');
+      if (alignment.status === 'da-confermare')
+        void notifyJobProblem('conferma', 'ZENO ha bisogno di te', `Controlla le barre di ${proj.title} e conferma: non assegno niente a caso.`, { projectId: proj.id });
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') notice('Analisi allineamento annullata. Take originale intatta.');
-      else throw e;
+      else { void notifyJobProblem('errore', 'Allineamento ZENO interrotto', 'Riapri il progetto: take, testo e scelte sono salvati.', { projectId: proj.id }); throw e; }
     } finally {
+      void stopBackgroundJob(bgJobId);
       if (alignmentAbortRef.current === controller) { alignmentAbortRef.current = undefined; setAlignmentProgress(null); }
     }
   }
@@ -1041,6 +1106,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const proj = pRef.current;
     const processing = studioProcessingActive(proj.studio);
     setBusy(processing ? 'Studio automatico: preparo export secondo le tue spunte…' : 'Preparo export grezzo (bypass)…');
+    const bgJobId = `export-${proj.id}`;
+    void startBackgroundJob(bgJobId, `ZENO produce ${proj.title}`, 'Preparazione traccia', 0.05, { projectId: proj.id });
     try {
       const name = safeName(proj.title);
       const suffix = processing ? 'studio' : 'grezzo';
@@ -1070,6 +1137,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         }
         const delivered = await deliverFiles(files);
         if (delivered === 'cancelled') { notice('Export stem annullato.'); return; }
+        void notifyTrackReady(proj.title, { projectId: proj.id });
         notice(`${files.length} stem WAV pronti: beat, tracce${processing ? ' secondo le tue spunte Studio' : ' grezze'}${proj.tracks.some(t => t.manual?.generatedKind === 'originale') ? ', Originale demo intatto senza effetti' : ''}.`);
       } else {
         const voicesOnly = kind.startsWith('voices');
@@ -1078,6 +1146,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         const delivered = await deliverFile(`${name}-${voicesOnly ? 'sole-voci' : 'mix'}-${suffix}.${mp3 ? 'mp3' : 'wav'}`,
           mp3 ? await encodeMp3(rendered.pcm) : encodeWav(rendered.pcm));
         if (delivered === 'cancelled') { notice('Export annullato.'); return; }
+        void notifyTrackReady(proj.title, { projectId: proj.id });
         notice(processing
           ? `${mp3 ? 'MP3' : 'WAV'} pronto secondo le tue spunte: ${[
               proj.studio.production.clean && 'pulizia',
@@ -1095,8 +1164,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       }
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') notice('Export annullato. Originali intatti.');
-      else throw e;
-    } finally { setBusy(''); }
+      else { void notifyJobProblem('errore', 'Produzione ZENO interrotta', 'Riapri il progetto: stato e scelte sono salvati.', { projectId: proj.id }); throw e; }
+    } finally { void stopBackgroundJob(bgJobId); setBusy(''); }
   }
   async function exportBackup() {
     if (busy) return;
@@ -1982,6 +2051,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       <button className="icon-btn" onClick={redo} disabled={!future.length || recording} aria-label="Ripeti">↪</button>
     </header>
     {busy && <p className="notice" role="status">{busy}</p>}
+      {partialTake && !recording && <div className="alert" role="alert"><strong>Take parziale recuperata.</strong> Android aveva interrotto ZENO durante la registrazione: l’audio salvato non è perso.
+        <div className="row"><button className="primary" onClick={() => { const rec = partialTake; setPartialTake(undefined); saveTake(rec.blob, rec.info, 'Voce recuperata').then(() => db.remove('jobs', `partial-take:${p.id}`)).catch(fail); }}>Recupera take parziale</button>
+        <button onClick={() => { setPartialTake(undefined); void db.remove('jobs', `partial-take:${p.id}`); }}>Scarta</button></div></div>}
 
     {tab === 'beat' && <section className="screen">
       <p className="eyebrow">01 · Il beat</p><h2>La base del progetto</h2>

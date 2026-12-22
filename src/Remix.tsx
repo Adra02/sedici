@@ -24,6 +24,9 @@ import { analyzeFinalExport, type FinalExportAnalysis } from './enhancements';
 import { deliverFile, deliverFiles, safeName } from './files';
 import * as db from './db';
 import { APP_NAME, APP_SLUG } from './branding';
+import { installSessionFlush, jobProgress, loadSession, patchRemixSession, shouldResumeJob, type ProductionJob } from './session';
+import { notifyJobProblem, notifyTrackReady, onBackgroundCancel, startBackgroundJob, stopBackgroundJob, updateBackgroundJob } from './background';
+import { scaleGate, stemRoute } from './qualityGate';
 
 type LoadedTrack = { file: File; pcm: Pcm; duration: number; url: string };
 type RemixResult = {
@@ -65,19 +68,32 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
   initialFile?: File;
 }) {
   const [loaded, setLoaded] = useState<LoadedTrack>();
-  const [settings, setSettings] = useState<RemixSettings>(defaultRemixSettings);
-  const [lyrics, setLyrics] = useState('');
-  const [keyText, setKeyText] = useState('');
+  const restoredRemix = loadSession().remix;
+  const [settings, setSettings] = useState<RemixSettings>(() => ({ ...defaultRemixSettings(), ...((restoredRemix.settings as Partial<RemixSettings> | undefined) ?? {}), production: { ...defaultRemixSettings().production, ...(((restoredRemix.settings as any)?.production) ?? {}) } }));
+  const [lyrics, setLyrics] = useState(restoredRemix.lyrics ?? '');
+  const [keyText, setKeyText] = useState(restoredRemix.keyText ?? '');
   const [progress, setProgress] = useState<{ ratio: number; phase: string }>();
   const [result, setResult] = useState<RemixResult>();
   const [busy, setBusy] = useState(false);
   const [savingProject, setSavingProject] = useState(false);
-  const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>({});
+  const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>(restoredRemix.alignmentCorrections ?? {});
   const [training, setTraining] = useState<VoiceTrainingProfile>(emptyVoiceTraining());
   const [checkpoint, setCheckpoint] = useState<string>();
+  const [restoredResultUrl, setRestoredResultUrl] = useState<string>();
+  const audioTimesRef = useRef<Record<string, number>>(restoredRemix.audioTimes ?? {});
+  const jobRef = useRef<ProductionJob | undefined>(restoredRemix.job);
+  const resumeAttemptedRef = useRef(false);
   const abortRef = useRef<AbortController>();
   const initialLoadedRef = useRef<File>(); const loadTokenRef=useRef(0); const loadedRef=useRef<LoadedTrack>(); loadedRef.current=loaded; const resultRef=useRef<RemixResult>(); resultRef.current=result; const savingPromiseRef=useRef<Promise<string | undefined>>(); const layerSourcesRef=useRef(new Map<string,Map<string,Pcm>>());
   const parsed = useMemo(() => parseLyrics(lyrics), [lyrics]);
+  const reportProgress = (next: { ratio: number; phase: string }) => {
+    setProgress(next);
+    if (jobRef.current) {
+      jobRef.current = jobProgress(jobRef.current, next.phase, next.ratio);
+      patchRemixSession({ job: jobRef.current });
+      void updateBackgroundJob(jobRef.current.id, next.phase, next.ratio, jobRef.current.title);
+    }
+  };
   const resultSettingsRef = useRef<string>();
   useEffect(() => {
     if (result && resultSettingsRef.current && resultSettingsRef.current !== JSON.stringify([settings,lyrics,keyText]))
@@ -90,18 +106,50 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
   }, [result?.alignment]);
 
   useEffect(() => {
+    const save = () => patchRemixSession({
+      settings, lyrics, keyText, alignmentCorrections, scrollY: window.scrollY,
+      demoName: loadedRef.current?.file.name ?? restoredRemix.demoName,
+      demoDuration: loadedRef.current?.duration ?? restoredRemix.demoDuration,
+      job: jobRef.current, audioTimes: audioTimesRef.current,
+    });
+    save();
+    const id = setTimeout(save, 250);
+    const off = installSessionFlush(save);
+    const interval = setInterval(save, 5000);
+    return () => { clearTimeout(id); clearInterval(interval); off(); save(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings, lyrics, keyText, alignmentCorrections, loaded?.file.name]);
+  useEffect(() => {
     setTraining(loadVoiceTrainingLocal());
     try { const c=localStorage.getItem('zeno-demo-checkpoint'); if(c) setCheckpoint(c); } catch {}
-    return () => {
-      abortRef.current?.abort();
-      if (loadedRef.current) URL.revokeObjectURL(loadedRef.current.url);
-      const r=resultRef.current; if (r) [r.finalUrl,r.vocalsUrl,r.beatUrl,...Object.values(r.layerUrls??{}),...(r.versions?.map(v=>v.url)??[])].forEach(u=>{if(u!==loadedRef.current?.url)URL.revokeObjectURL(u)});
-    };
+    // Ripristino dopo cambio app/processo ucciso: demo, risultato e job
+    // sono in IndexedDB; niente ricarica manuale e niente ripartenza da capo.
+    void (async () => {
+      const [demo, final] = await Promise.all([
+        db.get<any>('jobs', 'demo-current').catch(() => undefined),
+        db.get<any>('jobs', 'demo-result').catch(() => undefined),
+      ]);
+      if (final?.blob instanceof Blob) setRestoredResultUrl(URL.createObjectURL(final.blob));
+      if (demo?.blob instanceof Blob && !loadedRef.current && !initialFile) {
+        const file = new File([demo.blob], demo.name || restoredRemix.demoName || 'demo.audio', { type: demo.blob.type || 'audio/*' });
+        await loadFile(file, true);
+        const y = loadSession().remix.scrollY;
+        if (y) requestAnimationFrame(() => window.scrollTo({ top: y }));
+        if (shouldResumeJob(jobRef.current) && !resumeAttemptedRef.current) {
+          resumeAttemptedRef.current = true;
+          notice('Produzione ripresa automaticamente dal punto salvato: non riparti da capo.');
+          setTimeout(() => { void process(true).catch(fail); }, 350);
+        }
+      }
+    })().catch(() => {});
+    // Mai abort/revoke per cambio schermata: produzione e risultato
+    // continuano in background e rientrando sono esattamente qui.
+    return () => {};
     // URL correnti gestiti anche nei cambi file/risultato.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function loadFile(file: File) {
+  async function loadFile(file: File, restoring = false) {
     const token=++loadTokenRef.current; validateRemixFile(file);
     const ctx = new AudioContext();
     try {
@@ -109,9 +157,13 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       validateRemixFile(file, buffer.duration);
       if (loadedRef.current) URL.revokeObjectURL(loadedRef.current.url);
       const r=resultRef.current; if (r) [r.finalUrl,r.vocalsUrl,r.beatUrl,...Object.values(r.layerUrls??{}),...(r.versions?.map(v=>v.url)??[])].forEach(u=>{if(u!==loadedRef.current?.url)URL.revokeObjectURL(u)});
-      setResult(undefined);
+      if (!restoring) { setResult(undefined); setRestoredResultUrl(undefined); jobRef.current = undefined; }
       setLoaded({ file, pcm: bufferToPcm(buffer), duration: buffer.duration, url: URL.createObjectURL(file) });
-      notice(`Traccia pronta: ${file.name} · ${fmt(buffer.duration)}. L’originale resta intoccabile.`);
+      // Copia persistente locale: se Android uccide ZENO, la demo si
+      // ricarica da sola con scelte/testo/job, senza chiedere il file.
+      void db.putIn('jobs', { id: 'demo-current', name: file.name, blob: file, duration: buffer.duration, at: Date.now() }).catch(() => {});
+      patchRemixSession({ demoName: file.name, demoDuration: buffer.duration, ...(restoring ? {} : { job: undefined, result: undefined }) });
+      if (!restoring) notice(`Traccia pronta: ${file.name} · ${fmt(buffer.duration)}. L’originale resta intoccabile.`);
     } catch (e) {
       if ((e as Error)?.message?.includes('Traccia') || (e as Error)?.message?.includes('Formato')) throw e;
       throw new Error('Formato non leggibile da questa WebView: prova WAV, MP3, M4A o FLAC supportato dal telefono.');
@@ -160,10 +212,10 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         || activeSettings.production.doubles || activeSettings.production.sporche
         || activeSettings.production.harmonies);
     if (needsAlignment && alignmentEngineAvailable()) {
-      setProgress({ ratio: 0.9, phase: 'Collego il testo alla voce separata, barra per barra' });
+      reportProgress({ ratio: 0.9, phase: 'Collego il testo alla voce separata, barra per barra' });
       const recognized = await recognizeTargetWords({
         pcm: separation.vocals, grammar: grammarForTarget(parsed, target, training), signal,
-        onProgress: (ratio, phase) => setProgress({ ratio: 0.88 + ratio * 0.05, phase }),
+        onProgress: (ratio, phase) => reportProgress({ ratio: 0.88 + ratio * 0.05, phase }),
       });
       alignment = forcedAlignTake({
         parsed, target, asrWords: recognized.words, clipStart: 0, clipDuration: duration,
@@ -189,6 +241,12 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         selectedPreset: activeSettings.preset,
       });
       resultSettingsRef.current = snapshot.settingsKey;
+      if (jobRef.current) {
+        jobRef.current = { ...jobRef.current, status: 'da-confermare', phase: 'Serve la tua conferma sulle barre', ratio: 0.9, updatedAt: Date.now() };
+        patchRemixSession({ job: jobRef.current });
+        void stopBackgroundJob(jobRef.current.id);
+        void notifyJobProblem('conferma', 'ZENO ha bisogno di te', 'Controlla le barre della demo e conferma: la produzione riprende da lì.', { tab: 'remix' });
+      }
       return;
     }
     if (alignment) {
@@ -200,8 +258,20 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       });
     }
     if (!snapshot.separated) project.tracks = [];
-    setProgress({ ratio: 0.92, phase: snapshot.separated ? 'Creo doppie, sporche e armonie dalla tua voce' : 'Master sulla demo originale' });
+    reportProgress({ ratio: 0.92, phase: snapshot.separated ? 'Creo doppie, sporche e armonie dalla tua voce' : 'Master sulla demo originale' });
     const key = detectKey({ beat: separation.beat, voices: snapshot.separated ? [separation.vocals] : [], keyText, settings: project.studio });
+    if (snapshot.separated) {
+      const route = stemRoute(separation.metrics);
+      notes.push(route.reason);
+      const blocked = [
+        activeSettings.production.doubles && route.blocked.some(x => x.includes('doppie')) ? 'doppie' : '',
+        activeSettings.production.harmonies && route.blocked.some(x => x.includes('armonie')) ? 'armonie' : '',
+        activeSettings.production.sporche && route.route === 'bleed-severo' ? 'sporche' : '',
+      ].filter(Boolean);
+      if (blocked.length) throw new Error(`${route.reason} Non creo ${blocked.join(', ')} su uno stem così: spegni quelle spunte oppure usa una demo più pulita. Non consegno un pasticcio in silenzio.`);
+      const scale = scaleGate(key);
+      if (scale.uncertain && activeSettings.autotuneEnabled) notes.push(scale.message);
+    }
     const groupAnchors = project.attacks.filter(a => a.kind === 'gruppo')
       .sort((a, b) => (a.groupIndex ?? 0) - (b.groupIndex ?? 0));
     const chorusRanges = parsed.groups.filter(g => /^ritornello/i.test(g.section)).map(g => {
@@ -233,11 +303,11 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       project.tracks.push(originalTrack);
     }
     layerSourcesRef.current.set(project.id, layerSources);
-    setProgress({ ratio: 0.94, phase: 'Effetti, Auto-Tune solo voce, mix e master' });
+    reportProgress({ ratio: 0.94, phase: 'Effetti, Auto-Tune solo voce, mix e master' });
     const rendered = await renderStudioMix({
       project, beat: separation.beat, sources: layerSources,
       duration, mode: 'mix', signal,
-      onProgress: p => setProgress({ ratio: 0.94 + p.ratio * 0.04, phase: `Produzione · ${p.phase}` }),
+      onProgress: p => reportProgress({ ratio: 0.94 + p.ratio * 0.04, phase: `Produzione · ${p.phase}` }),
     });
     // Una sola versione in RAM: le altre si creano on-demand quando
     // Alessandro le chiede, sostituendo l'alternativa precedente.
@@ -268,16 +338,19 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       layerUrls: {}, safeMode: currentMemoryPlan(duration, separation.vocals.sampleRate).safe,
     });
     resultSettingsRef.current = snapshot.settingsKey;
+    // Risultato persistente: rientrando trovi audio/progetto, non una pagina vuota.
+    void db.putIn('jobs', { id: 'demo-result', name: `${loaded.file.name.replace(/\.[^.]+$/, '')}-zeno.wav`, blob: encodeWav(rendered.pcm), projectId: project.id, at: Date.now() }).catch(() => {});
+    patchRemixSession({ result: { projectId: project.id, title: project.title, selectedPreset: activeSettings.preset, at: Date.now() } });
     notice(snapshot.separated
       ? 'Demo pronta: ascolta A/B, scegli la versione ed esporta. Il progetto non si apre da solo.'
       : 'Demo originale masterizzata senza separazione. Originale intatto.');
   }
 
-  async function process() {
+  async function process(resuming = false) {
     if (!loaded || busy) return;
-    const activeSettings = structuredClone(settings);
+    const activeSettings = structuredClone((resuming && jobRef.current?.settings ? jobRef.current.settings : settings) as RemixSettings);
     const snapshot = {
-      lyrics, keyText, separated: activeSettings.production.separate,
+      lyrics: resuming && jobRef.current?.lyrics !== undefined ? jobRef.current.lyrics : lyrics, keyText: resuming && jobRef.current?.keyText !== undefined ? jobRef.current.keyText : keyText, separated: activeSettings.production.separate,
       settingsKey: JSON.stringify([settings, lyrics, keyText]),
     };
     if (snapshot.separated && !separationAvailable())
@@ -290,6 +363,16 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       throw new Error('Per Auto-Tune solo su strofe/ritornello serve il riconoscimento testo offline dell’app Android.');
     setBusy(true);
     abortRef.current = new AbortController();
+    const title = loaded.file.name.replace(/\.[^.]+$/, '');
+    if (!resuming || !jobRef.current) jobRef.current = {
+      id: uid(), kind: 'demo', title, status: 'in-corso', phase: 'Produzione avviata', ratio: 0,
+      startedAt: Date.now(), updatedAt: Date.now(), demoName: loaded.file.name,
+      settings: activeSettings, lyrics: snapshot.lyrics, keyText: snapshot.keyText,
+    };
+    else jobRef.current = { ...jobRef.current, status: 'in-corso', phase: 'Produzione ripresa dal punto salvato', updatedAt: Date.now(), error: undefined };
+    patchRemixSession({ settings: activeSettings, lyrics: snapshot.lyrics, keyText: snapshot.keyText, job: jobRef.current, demoName: loaded.file.name, demoDuration: loaded.duration });
+    const offCancel = onBackgroundCancel(jobRef.current.id, () => abortRef.current?.abort());
+    void startBackgroundJob(jobRef.current.id, `ZENO produce ${title}`, jobRef.current.phase, jobRef.current.ratio, { tab: 'remix' });
     const plan = currentMemoryPlan(loaded.duration, loaded.pcm.sampleRate || 44100);
     try { localStorage.setItem('zeno-demo-checkpoint', JSON.stringify({ file: loaded.file.name, duration: loaded.duration, at: Date.now(), safe: plan.safe })); } catch {}
     if (plan.safe) notice(`Modalità sicura memoria attiva (${plan.reason}): una versione alla volta, stem creati solo quando li ascolti/esporti. Qualità e spunte restano le tue.`);
@@ -297,7 +380,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       if (!loaded.pcm.channels[0]?.length) await loadFile(loaded.file);
       const loadedNow = loadedRef.current!;
       if (!snapshot.separated) {
-        setProgress({ ratio: 0.05, phase: 'Preparo master sulla demo originale' });
+        reportProgress({ ratio: 0.05, phase: 'Preparo master sulla demo originale' });
         const silent: Pcm = { sampleRate: loadedNow.pcm.sampleRate, channels: [new Float32Array(0), new Float32Array(0)] };
         const separation: SeparationResult = {
           vocals: silent, beat: loadedNow.pcm, original441: loadedNow.pcm, cacheKey: 'no-separation', chunks: 0, reusedChunks: 0, engine: 'Nessuna separazione scelta',
@@ -312,13 +395,12 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
           },
         };
         await renderFromSeparation(separation, undefined, safeSettings, snapshot);
-        return;
-      }
-      setProgress({ ratio: 0.01, phase: 'Preparo i modelli offline sul telefono' });
+      } else {
+      reportProgress({ ratio: 0.01, phase: 'Preparo i modelli offline sul telefono' });
       await prepareSeparationModel();
       const separation = await separateTrack({
         pcm: loadedNow.pcm, quality: activeSettings.quality, signal: abortRef.current.signal,
-        onProgress: (ratio, phase) => setProgress({ ratio: ratio * 0.88, phase }),
+        onProgress: (ratio, phase) => reportProgress({ ratio: ratio * 0.88, phase }),
       });
       // Libera la copia caricata: separati/originale441 bastano; se rifai,
       // ZENO ricarica dal file invece di tenere due demo complete in RAM.
@@ -326,17 +408,39 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       await yieldToUi();
       await renderFromSeparation(separation, undefined, activeSettings, snapshot);
       try { localStorage.removeItem('zeno-demo-checkpoint'); setCheckpoint(undefined); } catch {}
+      }
+      const currentResult = resultRef.current;
+      if (jobRef.current && currentResult?.alignment?.status !== 'da-confermare') {
+        jobRef.current = { ...jobRef.current, status: 'pronta', phase: 'Traccia pronta', ratio: 1, updatedAt: Date.now(), resultProjectId: currentResult?.project.id, notifiedAt: Date.now() };
+        patchRemixSession({ job: jobRef.current });
+        void notifyTrackReady(title, { tab: 'remix' });
+      }
     } catch (e) {
-      if ((e as Error)?.name === 'AbortError') notice('Elaborazione annullata. Originale intatto; i blocchi separati restano in cache per riprendere più veloce.');
+      const aborted = (e as Error)?.name === 'AbortError';
+      if (jobRef.current) {
+        jobRef.current = { ...jobRef.current, status: aborted ? 'annullata' : 'errore', phase: aborted ? 'Produzione annullata' : 'Produzione interrotta: ripresa salvata', error: (e as Error)?.message ?? String(e), updatedAt: Date.now() };
+        patchRemixSession({ job: jobRef.current });
+        if (!aborted) void notifyJobProblem('errore', 'Produzione ZENO interrotta', 'Ho salvato il punto di ripresa: riapri ZENO e continua senza ricominciare da capo.', { tab: 'remix' });
+      }
+      if (aborted) notice('Elaborazione annullata. Originale intatto; i blocchi separati restano in cache per riprendere più veloce.');
       else if (isMemoryError(e)) throw new Error('Memoria del telefono esaurita durante la produzione. Ho salvato il punto di ripresa: chiudi altre app, riapri ZENO e riprova; userò la modalità sicura con una versione alla volta e stem solo su richiesta. Originale intatto.');
       else throw e;
-    } finally { setBusy(false); setProgress(undefined); }
+    } finally {
+      offCancel();
+      if (jobRef.current) void stopBackgroundJob(jobRef.current.id);
+      setBusy(false); setProgress(undefined);
+    }
   }
 
   async function confirmAndRender() {
     const current = resultRef.current;
     if (!current?.alignment || !loaded || busy) return;
     setBusy(true); abortRef.current = new AbortController();
+    if (jobRef.current) {
+      jobRef.current = { ...jobRef.current, status: 'in-corso', phase: 'Conferma ricevuta: completo la produzione', updatedAt: Date.now() };
+      patchRemixSession({ job: jobRef.current, alignmentCorrections });
+      void startBackgroundJob(jobRef.current.id, `ZENO produce ${jobRef.current.title}`, jobRef.current.phase, jobRef.current.ratio, { tab: 'remix' });
+    }
     try {
       const confirmed = confirmAlignment(current.alignment, alignmentCorrections);
       const learned = learnFromConfirmedAlignment(training, current.alignment, confirmed);
@@ -346,7 +450,19 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         lyrics: current.lyrics, keyText: current.keyText, separated: current.separated,
         settingsKey: resultSettingsRef.current ?? JSON.stringify([settings, lyrics, keyText]),
       });
-    } finally { setBusy(false); setProgress(undefined); }
+      if (jobRef.current) {
+        jobRef.current = { ...jobRef.current, status: 'pronta', phase: 'Traccia pronta', ratio: 1, updatedAt: Date.now(), notifiedAt: Date.now() };
+        patchRemixSession({ job: jobRef.current });
+        void notifyTrackReady(jobRef.current.title, { tab: 'remix' });
+      }
+    } catch (e) {
+      if (jobRef.current) {
+        jobRef.current = { ...jobRef.current, status: 'errore', phase: 'Produzione interrotta: ripresa salvata', error: (e as Error)?.message ?? String(e), updatedAt: Date.now() };
+        patchRemixSession({ job: jobRef.current });
+        void notifyJobProblem('errore', 'Produzione ZENO interrotta', 'Ho salvato il punto di ripresa: riapri ZENO e continua da lì.', { tab: 'remix' });
+      }
+      throw e;
+    } finally { if (jobRef.current) void stopBackgroundJob(jobRef.current.id); setBusy(false); setProgress(undefined); }
   }
 
   async function chooseVersion(preset: StudioPreset) {
@@ -356,14 +472,14 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     if (!version) {
       setBusy(true); abortRef.current = new AbortController();
       try {
-        setProgress({ ratio: 0.1, phase: `Preparo solo la versione ${preset === 'trap' ? 'Trap forte' : preset}` });
+        reportProgress({ ratio: 0.1, phase: `Preparo solo la versione ${preset === 'trap' ? 'Trap forte' : preset}` });
         const altProject = structuredClone(current.project);
         altProject.studio = { ...altProject.studio, preset, ...STUDIO_PRESETS[preset], production: current.settings.production };
         const sources = layerSourcesRef.current.get(current.project.id) ?? new Map();
         const alt = await renderStudioMix({
           project: altProject, beat: current.separation.beat, sources,
           duration: pcmDuration(current.separation.beat), mode: 'mix', signal: abortRef.current.signal,
-          onProgress: p => setProgress({ ratio: 0.1 + p.ratio * 0.85, phase: `Versione ${preset} · ${p.phase}` }),
+          onProgress: p => reportProgress({ ratio: 0.1 + p.ratio * 0.85, phase: `Versione ${preset} · ${p.phase}` }),
         });
         version = { preset, label: preset === 'trap' ? 'Trap forte' : preset[0].toUpperCase()+preset.slice(1), pcm: alt.pcm, url: URL.createObjectURL(encodeWav(alt.pcm)) };
         // Tieni scelta precedente + nuova alternativa: mai tre mix completi.
@@ -388,6 +504,8 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         }) : undefined,
       };
     });
+    void db.putIn('jobs', { id: 'demo-result', name: `${baseName}-zeno.wav`, blob: encodeWav(chosen.pcm), projectId: current.project.id, at: Date.now() }).catch(() => {});
+    patchRemixSession({ result: { projectId: current.project.id, savedProjectId: current.savedProjectId, title: current.project.title, selectedPreset: preset, at: Date.now() } });
     notice(`Versione ${preset === 'trap' ? 'Trap forte' : preset} scelta per export e progetto modificabile.`);
   }
   function lazyAudioUrl(kind: 'vocals'|'beat'|'doppie'|'sporche'|'armonie') {
@@ -483,6 +601,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         notice(auto
           ? 'Progetto modificabile salvato in background. Resta qui: ascolta A/B ed esporta quando vuoi.'
           : 'Progetto modificabile salvato: ogni traccia si può sistemare a mano.');
+        patchRemixSession({ result: { projectId: current.project.id, savedProjectId: project.id, title: project.title, selectedPreset: current.selectedPreset, at: Date.now() } });
         await onProjectSaved?.(project.id);
         return project.id;
       } finally { setSavingProject(false); }
@@ -508,6 +627,11 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result?.project.id, result?.selectedPreset, result?.savedProjectId, result?.stale]);
+  const audioProps = (key: string) => ({
+    onLoadedMetadata: (e: any) => { const t = audioTimesRef.current[key]; if (t && Math.abs(e.currentTarget.currentTime - t) > .5) e.currentTarget.currentTime = Math.min(t, e.currentTarget.duration || t); },
+    onTimeUpdate: (e: any) => { audioTimesRef.current[key] = e.currentTarget.currentTime; },
+    onPause: (e: any) => { audioTimesRef.current[key] = e.currentTarget.currentTime; patchRemixSession({ audioTimes: audioTimesRef.current }); },
+  });
   const baseName = safeName(loaded?.file.name.replace(/\.[^.]+$/, '') ?? 'traccia-pronta');
   return <section className="remix-section">
     <div className="remix-hero">
@@ -522,8 +646,9 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       <input type="file" accept="audio/*,.wav,.mp3,.m4a,.flac" disabled={busy}
         onChange={e => { const f = e.target.files?.[0]; if (f) loadFile(f).catch(fail); e.target.value = ''; }} />
     </label>
-    {checkpoint && !result && <p className="alert">Produzione precedente interrotta: ricarica la stessa demo e premi Produci tutto. I blocchi separati in cache verranno ripresi, senza ricominciare da zero.</p>}
-    {loaded && <div className="remix-original"><strong>Originale</strong><span>{fmt(loaded.duration)} · {loaded.pcm.sampleRate} Hz</span><audio controls src={loaded.url} /></div>}
+    {checkpoint && !result && !loaded && <p className="alert">Produzione precedente salvata: sto ricaricando la demo e riprendo dal punto salvato, senza ricominciare da zero.</p>}
+    {restoredResultUrl && !result && <div className="remix-result"><h3>Traccia pronta salvata</h3><p>Ultimo risultato ritrovato esattamente dove eri.</p><audio controls src={restoredResultUrl} {...audioProps('finale')} />{restoredRemix.result?.savedProjectId && <button className="primary" onClick={() => onOpenProject(restoredRemix.result!.savedProjectId!)}>Apri progetto modificabile</button>}</div>}
+    {loaded && <div className="remix-original"><strong>Originale</strong><span>{fmt(loaded.duration)} · {loaded.pcm.sampleRate} Hz</span><audio controls src={loaded.url} {...audioProps('originale')} /></div>}
 
     <ProductionChoices value={settings.production} autotune={settings.autotuneEnabled}
       disabled={busy} context="demo" separateAvailable={separationAvailable()}
@@ -611,8 +736,8 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
           </button>}
       </div>}
       <div className="ab-grid">
-        <label>A · Originale<audio controls src={loaded?.url} /></label>
-        <label>B · Traccia completa {APP_NAME}<audio controls src={result.finalUrl} /></label>
+        <label>A · Originale<audio controls src={loaded?.url} {...audioProps('originale')} /></label>
+        <label>B · Traccia completa {APP_NAME}<audio controls src={result.finalUrl} {...audioProps('finale')} /></label>
         {result.separated && <label>Voce separata{result.vocalsUrl ? <audio controls src={result.vocalsUrl} /> : <button onClick={() => lazyAudioUrl('vocals')}>Prepara ascolto voce</button>}</label>}
         {result.separated && <label>Beat separato{result.beatUrl ? <audio controls src={result.beatUrl} /> : <button onClick={() => lazyAudioUrl('beat')}>Prepara ascolto beat</button>}</label>}
         {result.settings.production.doubles && <label>Doppie L/R{result.layerUrls?.doppie ? <audio controls src={result.layerUrls.doppie} /> : <button onClick={() => lazyAudioUrl('doppie')}>Prepara ascolto doppie</button>}</label>}

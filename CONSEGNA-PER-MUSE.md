@@ -1,13 +1,13 @@
-## ZENO 2.2.2 — crash memoria + UX cliccabile (2026-12-22)
+## ZENO 2.2.3 — crash memoria + UX cliccabile (2026-12-22)
 
 - Causa crash 2.2.1: tre versioni PCM/WAV, stem/layer URL codificati subito, clone progetto che copiava anche le sorgenti PCM, cache Studio 128 MB e render/loudness con copie complete. Su demo 3:15 il picco logico superava circa 1 GB.
 - Correzione: una versione alla volta, alternative on-demand, stem/layer lazy, sorgenti fuori dal progetto clonato, PCM caricato liberato dopo separazione, layer spenti vuoti, armonie sequenziali, cache adattiva 24/64 MB, WAV/MP3 a blocchi, loudness streaming, limiter Float32, checkpoint ripresa e messaggio memoria chiaro.
 - Prima della produzione solo preset e spunte grandi: niente percentuali, slider, select quantità, tonalità o regolazioni numeriche. Dopo: plugin manuali precisi con +/-, doppio tocco reset, mappa Auto-Tune, tracce/clip, undo/redo e anteprima senza render a ogni movimento.
-- Versione 2.2.2/versionCode 8/release v2.2.2.
+- Versione 2.2.3/versionCode 9/release v2.2.3.
 
-## Verifica locale finale 2.2.2 (2026-12-22)
+## Verifica locale finale 2.2.3 (2026-12-22)
 
-- Giro 2 indipendente: corrette promesse UI false, spunte DSP indipendenti da mix/master, A/B non distruttivo, stem Originale demo esatto, salvataggio Demo idempotente, versioni coerenti con export/progetto, separazione spenta onesta anche in web, player/nav/tastiera 320/390 px, toast errori persistenti, beat mancante recuperabile, cancel nativo per job, workflow che su push main costruisce artifact ma pubblica release solo da tag `v2.2.2` o avvio manuale.
+- Giro 2 indipendente: corrette promesse UI false, spunte DSP indipendenti da mix/master, A/B non distruttivo, stem Originale demo esatto, salvataggio Demo idempotente, versioni coerenti con export/progetto, separazione spenta onesta anche in web, player/nav/tastiera 320/390 px, toast errori persistenti, beat mancante recuperabile, cancel nativo per job, workflow che su push main costruisce artifact ma pubblica release solo da tag `v2.2.3` o avvio manuale.
 
 - Tre giri: audit 2.2.0 e correzioni Fase 1; Demo pronta/pagina scelte/progetto modificabile Fase 2; ricontrollo completo UI/funzionale/native/workflow.
 - Test: `npm test` 137/137 in 10 file. TypeScript e `npm run build` verdi; resta solo avviso chunk rimario lazy >500 kB.
@@ -16,16 +16,16 @@
 - APK atteso: circa 202,3 MB rimuovendo x86_64 dai 244.231.372 byte della 2.2.0; solo arm64-v8a, emulatore x86_64 non supportato.
 - Limiti da telefono vero: microfono/latenza/monitoraggio, Vosk su voce reale, tempi/memoria/termica separazione, share da altre app, firma installata. Workflow usa ancora build debug: se il secret stabile manca, la firma può cambiare e l'aggiornamento sopra la vecchia app può essere rifiutato; backup completo prima di installare.
 
-# Consegna per Muse — ZENO 2.2.2 locale pronta per pubblicazione parent
+# Consegna per Muse — ZENO 2.2.3 locale pronta per pubblicazione parent
 
 Ordine seguito: Fase 1 audit/correzione 2.2.0, Fase 2 Demo pronta/pagina selezioni/progetto modificabile, poi giri completi di ricontrollo. Non pubblicare versioni intermedie ad Alessandro.
 
-## 2.2.2 in breve
+## 2.2.3 in breve
 - Demo pronta evidente in home, pagina “Cosa vuoi che faccia?”, sporche sempre se spunta attiva, doppie/armonie/effetti/mix/master, tre versioni, controllo finale, stem WAV/MP3.
 - Progetto modificabile salvato in background senza rubare A/B/export, con tracce separate, rigenerazione singola, sostituzione import/registrazione, controlli manuali per traccia e lock.
 - Bridge nativo a blocchi 96 KB per separazione/share/allineamento; Vosk chunked; unknownWords reali da [unk].
 - UI NOIR minimal corretta da screenshot: lime ridotto, player/padding, Registra primaria subito, toast, conferme, touch/tastiera.
-- Versione 2.2.2/versionCode 8/release v2.2.2/artifact zeno-v2.2.2-apk, ABI arm64-v8a.
+- Versione 2.2.3/versionCode 9/release v2.2.3/artifact zeno-v2.2.3-apk, ABI arm64-v8a.
 - Limiti telefono vero separati nel report finale del subagent: microfono/voce reale, separazione MDX, Vosk, share intent, prestazioni e firma APK vanno provati nell’APK sul telefono.
 
 # Consegna per Muse — ZENO 2.2.0 NOIR pronta in locale
@@ -374,3 +374,20 @@ Dopo le correzioni: pill completa, navigazione/player dentro lo schermo, preset 
    - A/B grezzo/processato;
    - export mix/sole voci/stem e backup;
    - tempi render e qualità voce reale.
+
+
+## ZENO 2.2.3 — stato sempre salvato e background
+
+- Rientro esatto dopo cambio app, schermo spento o processo ucciso: schermata, progetto, testo/cursore/scroll, scelte, player/loop, Studio/plugin e Demo pronta vengono ripristinati dalla sessione locale.
+- Produzione/separazione/render/export lunghi usano foreground service Android con notifica progresso sobria e Annulla; wake lock solo durante il job. Audio mai inviato online.
+- Se Android uccide comunque il processo, demo/job/risultato/checkpoint sono in IndexedDB e la produzione riprende automaticamente dal punto salvato, riusando la cache separazione.
+- Notifica separata “Traccia pronta” con nome progetto; tocco apre risultato/progetto. Notifiche anche per errore o conferma necessaria. Permesso notifiche chiesto al primo job; se negato la produzione continua.
+- Registrazione protetta con take parziale salvata a chunk e recupero al rientro.
+
+## Gate produzione severi 2.2.3
+
+- `src/qualityGate.ts`: veto verificati separati da `HYPOTHESIS`; anti-drop, layer mute/audibilità, mono/fase, placement, stem routing, scala incerta.
+- Stem mischiato: solo throw/reverb swell/send vuoti; bleed severo blocca doppie/armonie/sporche con errore chiaro. Doppie/harmony/stutter/backverb solo stem pulito dimostrato.
+- Auto-Tune forte dove Alessandro lo accende, ritornello più rapido/forte; manuale vince. Scala incerta: cromatica prudente, niente tonalità inventata.
+- Ducking default quasi rimosso; lead dry intatta; gain-ride lento anti-drop max +2 dB; layer calibrati udibili/non coprenti.
+- Prova privata Come: layer doppie -7,25 dB, sporche -6,66 dB, armonie -7,50 dB rispetto lead proxy; 59 eventi sporche; anti-drop sezione peggiore -0,41 dB a pari volume; mono ok. Proxy su demo mischiata, non prova stem separato/telefono.

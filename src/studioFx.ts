@@ -29,6 +29,7 @@ import {
 import { mixPcm, pcmDuration, type Pcm } from './audio';
 import { buildTimeline, nearestTimelineBar, timelineBarAt, type SongTimeline } from './attacks';
 import { activeAlignmentBars } from './alignment';
+import { monoPhaseGate, pcmRmsDb, scaleGate } from './qualityGate';
 
 export type DetectedKey = {
   root: number; scale: StudioScale; label: string; confidence: number;
@@ -603,6 +604,8 @@ export function autotunePcm(pcm: Pcm, args: {
   key: DetectedKey; amount: number; speed: number;
   sectionAt?: (time: number) => string;
   autotuneAt?: (time: number, section: string) => boolean;
+  amountAt?: (time: number, section: string) => number;
+  speedAt?: (time: number, section: string) => number;
   trackKind?: TrackKind; harmonySteps?: number;
 }): { pcm: Pcm; analysis: Omit<StudioAnalysis, 'key'> } {
   const amount = clamp01(args.amount);
@@ -661,8 +664,9 @@ export function autotunePcm(pcm: Pcm, args: {
         harmonyTarget = seg.targetMidi - steps[degree] + steps[((moved % steps.length) + steps.length) % steps.length]
           + 12 * Math.floor(moved / steps.length);
       }
-      const base = (harmonyTarget - seg.medianMidi) * amount;
-      const expr = (seg.medianMidi - frameMidi) * amount * flatten;
+      const localAmount = clamp01(args.amountAt?.((f + 0.5) * hopSec, args.sectionAt?.((f + 0.5) * hopSec) ?? '') ?? amount);
+      const base = (harmonyTarget - seg.medianMidi) * localAmount;
+      const expr = (seg.medianMidi - frameMidi) * localAmount * flatten;
       desired[f] = clamp(base + expr, args.harmonySteps ? -12 : -2, args.harmonySteps ? 12 : 2);
       maskFrame[f] = 1;
     }
@@ -676,11 +680,11 @@ export function autotunePcm(pcm: Pcm, args: {
     return { pcm: clonePcm(pcm), analysis };
 
   // Curva musicale: attacco esponenziale (speed), ritorno morbido a zero.
-  const tauAttack = 0.16 * (0.012 / 0.16) ** speed;
+  const tauFor = (sp: number) => 0.16 * (0.012 / 0.16) ** clamp01(sp);
   const correction = new Float32Array(totalFrames);
   let c = 0;
   for (let f = 0; f < totalFrames; f++) {
-    const tau = desired[f] !== 0 ? tauAttack : 0.06;
+    const tau = desired[f] !== 0 ? tauFor(args.speedAt?.((f + 0.5) * hopSec, args.sectionAt?.((f + 0.5) * hopSec) ?? '') ?? speed) : 0.06;
     const alpha = 1 - Math.exp(-hopSec / tau);
     c += (desired[f] - c) * alpha;
     correction[f] = c;
@@ -827,36 +831,36 @@ export function trackChainParams(
       gateThresholdDb: -42, gateRangeDb: 18, highpassHz: 75, lowShelfDb: -1,
       mudCutDb: -2.5, presenceDb: 2.6, airDb: 2.2, deesserAmount: 0.45,
       compThresholdDb: -18, compRatio: 3, compMakeupDb: 3.5, saturation: 0.1,
-      doublerMix: 0.12, width: 0.35, delayMix: 0.08, delayFeedback: 0.28,
-      reverbMix: 0.13, reverbDecaySec: 1.7, gainDb: 0,
+      doublerMix: 0.07, width: 0.28, delayMix: 0.045, delayFeedback: 0.2,
+      reverbMix: 0.07, reverbDecaySec: 1.2, gainDb: 0,
     },
     Doppia: {
       gateThresholdDb: -40, gateRangeDb: 20, highpassHz: 90, lowShelfDb: -2,
       mudCutDb: -3, presenceDb: 1.2, airDb: 1.4, deesserAmount: 0.4,
       compThresholdDb: -19, compRatio: 3.5, compMakeupDb: 3, saturation: 0.08,
-      doublerMix: 0.38, width: 0.75, delayMix: 0.05, delayFeedback: 0.22,
-      reverbMix: 0.15, reverbDecaySec: 1.8, gainDb: -3.5,
+      doublerMix: 0.22, width: 0.72, delayMix: 0.035, delayFeedback: 0.18,
+      reverbMix: 0.09, reverbDecaySec: 1.3, gainDb: -7,
     },
     Sporche: {
       gateThresholdDb: -38, gateRangeDb: 22, highpassHz: 100, lowShelfDb: -2.5,
       mudCutDb: -2, presenceDb: 3.2, airDb: 2.4, deesserAmount: 0.5,
       compThresholdDb: -17, compRatio: 4, compMakeupDb: 3.5, saturation: 0.2,
-      doublerMix: 0.18, width: 0.55, delayMix: 0.22, delayFeedback: 0.34,
-      reverbMix: 0.2, reverbDecaySec: 2, gainDb: -2,
+      doublerMix: 0.08, width: 0.62, delayMix: 0.16, delayFeedback: 0.36,
+      reverbMix: 0.13, reverbDecaySec: 1.6, gainDb: -6,
     },
     Adlib: {
       gateThresholdDb: -38, gateRangeDb: 22, highpassHz: 110, lowShelfDb: -3,
       mudCutDb: -2, presenceDb: 2.8, airDb: 2.8, deesserAmount: 0.45,
       compThresholdDb: -17, compRatio: 3.5, compMakeupDb: 3, saturation: 0.14,
-      doublerMix: 0.22, width: 0.65, delayMix: 0.28, delayFeedback: 0.38,
-      reverbMix: 0.26, reverbDecaySec: 2.3, gainDb: -3,
+      doublerMix: 0.12, width: 0.65, delayMix: 0.2, delayFeedback: 0.36,
+      reverbMix: 0.16, reverbDecaySec: 1.9, gainDb: -5,
     },
     Cori: {
       gateThresholdDb: -40, gateRangeDb: 18, highpassHz: 85, lowShelfDb: -2,
       mudCutDb: -3, presenceDb: 1.6, airDb: 2.6, deesserAmount: 0.42,
       compThresholdDb: -20, compRatio: 4, compMakeupDb: 3, saturation: 0.06,
-      doublerMix: 0.5, width: 0.92, delayMix: 0.1, delayFeedback: 0.26,
-      reverbMix: 0.24, reverbDecaySec: 2.4, gainDb: -4,
+      doublerMix: 0.28, width: 0.82, delayMix: 0.06, delayFeedback: 0.2,
+      reverbMix: 0.14, reverbDecaySec: 1.8, gainDb: -7.5,
     },
     'Altra voce': {
       gateThresholdDb: -41, gateRangeDb: 19, highpassHz: 85, lowShelfDb: -1.5,
@@ -883,21 +887,21 @@ export function trackChainParams(
     deesserFreqHz: 5500,
     compThresholdDb: b.compThresholdDb,
     compRatio: 1 + (b.compRatio * presetBoost - 1) * (0.3 + 0.7 * mix),
-    compAttackMs: kind === 'Voce principale' ? 8 : 12,
+    compAttackMs: kind === 'Voce principale' ? 18 : 14,
     compReleaseMs: 140, compKneeDb: 6,
     compMakeupDb: b.compMakeupDb * mix,
     saturation: clamp01(b.saturation * (0.3 + 0.7 * mix) * presetBoost),
     doublerMix: clamp01(b.doublerMix * (0.25 + 1.1 * space) * (chorus ? 1.35 : 1)),
-    doublerDelayMs: kind === 'Cori' ? 19 : kind === 'Doppia' ? 15 : 11,
-    doublerDetuneCents: kind === 'Cori' ? 14 : 9,
+    doublerDelayMs: kind === 'Cori' ? 17 : kind === 'Doppia' ? 14 : 11,
+    doublerDetuneCents: kind === 'Cori' ? 7 : 6,
     width: clamp01(b.width * (0.5 + 0.7 * space)),
     delayMix: clamp01(b.delayMix * (0.15 + 1.5 * space) * sectionSpace),
     delayFeedback: clamp(b.delayFeedback * (0.6 + 0.7 * space), 0, 0.62),
     delayDivisionBeats: 0.75, // ottavo puntato sul BPM del progetto
-    delayLowpassHz: 3800,
+    delayLowpassHz: 5000,
     reverbMix: clamp01(b.reverbMix * (0.15 + 1.5 * space) * sectionSpace),
     reverbDecaySec: b.reverbDecaySec * (0.7 + 0.6 * space),
-    reverbPredelayMs: kind === 'Voce principale' ? 28 : 18,
+    reverbPredelayMs: kind === 'Voce principale' ? 32 : 24,
     reverbDamping: 0.45,
     gainDb: b.gainDb + (chorus && (kind === 'Voce principale' || kind === 'Cori') ? 0.5 : 0),
   };
@@ -1159,10 +1163,21 @@ export function processVoiceClip(args: {
   const tuneAmount = manualTouched('tuneAmount', manualTune, 0.92)
     && (!generatedKind || track.manual?.locked || track.manual?.touched?.includes('tuneAmount'))
     ? manualTune! : settings.tuneAmount;
+  const uncertainScale = scaleGate(args.key).uncertain && !generatedKind;
+  const effectiveKey: DetectedKey = uncertainScale
+    ? { ...args.key, scale: 'cromatica', label: `${args.key.label} · incerta, non forzata` }
+    : args.key;
+  const manualTuneWins = manualTouched('tuneAmount', manualTune, 0.92);
   const tuned = generatedKind === 'originale' || generatedKind === 'armonie'
     ? { pcm: extracted, analysis: { notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 } }
     : autotunePcm(extracted, {
-      key: args.key, amount: tuneAmount, speed: settings.tuneSpeed,
+      key: effectiveKey,
+      amount: manualTuneWins ? tuneAmount : Math.max(tuneAmount, settings.preset === 'naturale' ? 0.82 : 0.92),
+      speed: settings.tuneSpeed,
+      amountAt: manualTuneWins ? undefined : (_t, section) => isChorusSection(section)
+        ? 1 : Math.max(tuneAmount, settings.preset === 'naturale' ? 0.82 : 0.92),
+      speedAt: (_t, section) => isChorusSection(section)
+        ? Math.max(settings.tuneSpeed, 0.98) : Math.max(settings.tuneSpeed, 0.82),
       sectionAt, autotuneAt, trackKind: track.kind,
     });
 
@@ -1840,11 +1855,11 @@ export async function renderStudioMix(args: {
     const beatL = beat?.channels[0]; const beatR = beat?.channels[1] ?? beatL;
     if (settings.enabled && settings.production.balanceDucking) {
       // Ducking leggero del beat sotto la voce: spunta indipendente dal mix.
-      const depth = 0.3 * settings.mixMaster;
+      const depth = 0.08 * settings.mixMaster; // anti-drop: ducking quasi rimosso, lead dry intatta
       const att = envCoef(6, sampleRate); const rel = envCoef(190, sampleRate);
-      let env = 0; let duck = 1;
+      let env = 0; let duck = 1; let hpState = 0; let hpPrev = 0; const hpCoef = Math.exp(-2 * Math.PI * 120 / sampleRate);
       for (let i = 0; i < beatFrames; i++) {
-        const peak = Math.max(Math.abs(voiceBus[0][i]), Math.abs(voiceBus[1][i]));
+        const monoVoice = (voiceBus[0][i] + voiceBus[1][i]) / 2; hpState = hpCoef * (hpState + monoVoice - hpPrev); hpPrev = monoVoice; const peak = Math.abs(hpState);
         env = peak + (peak > env ? att : rel) * (env - peak);
         const amount = clamp((linToDb(Math.max(env, 1e-9)) + 38) / 26, 0, 1);
         const target = 1 - depth * amount;
@@ -1885,6 +1900,44 @@ export async function renderStudioMix(args: {
       after = { lufs: m.lufs, truePeakDb: m.truePeakDb };
     }
   }
+  // Gate anti-drop/mono: compensa solo cali relativi di sezione con
+  // gain-ride lento (max +2 dB), mai pumping; restringe side se fase/mono boccia.
+  if (mode === 'mix' && settings.enabled) {
+    const ranges = timeline.groups.length
+      ? timeline.groups.map(g => ({ label: g.group.section, start: g.start, end: Math.min(duration, g.end) }))
+      : Array.from({ length: Math.max(1, Math.ceil(duration / 8)) }, (_, i) => ({ label: `sezione ${i + 1}`, start: i * 8, end: Math.min(duration, (i + 1) * 8) }));
+    const deltas = ranges.map(r => pcmRmsDb(pcm, r.start, r.end)).filter(Number.isFinite);
+    if (deltas.length > 1) {
+      const sorted = [...deltas].sort((a, b) => a - b);
+      const medianDb = sorted[Math.floor(sorted.length / 2)];
+      const gains = ranges.map(r => {
+        const level = pcmRmsDb(pcm, r.start, r.end);
+        return Number.isFinite(level) && level > -55 ? clamp(medianDb - level - 0.75, 0, 2) : 0;
+      });
+      if (gains.some(g => g > 0.25)) {
+        for (let i = 0; i < pcm.channels[0].length; i++) {
+          const t = i / sampleRate;
+          let gainDb = 0;
+          ranges.forEach((r, idx) => {
+            const fade = 0.35;
+            const w = clamp01((t - (r.start - fade)) / fade) * clamp01(((r.end + fade) - t) / fade);
+            gainDb = Math.max(gainDb, gains[idx] * w);
+          });
+          const g = dbToLin(gainDb);
+          pcm.channels[0][i] *= g; if (pcm.channels[1]) pcm.channels[1][i] *= g;
+        }
+        applyLimiter([pcm.channels[0], pcm.channels[1] ?? pcm.channels[0]], sampleRate, -1.35);
+        const m = measureLoudness(pcm); after = { lufs: m.lufs, truePeakDb: m.truePeakDb };
+      }
+    }
+    if (pcm.channels[1] && monoPhaseGate(pcm).veto) {
+      for (let i = 0; i < pcm.channels[0].length; i++) {
+        const mid = (pcm.channels[0][i] + pcm.channels[1][i]) / 2;
+        const side = (pcm.channels[0][i] - pcm.channels[1][i]) / 2 * 0.65;
+        pcm.channels[0][i] = mid + side; pcm.channels[1][i] = mid - side;
+      }
+    }
+  }
   checkAbort();
   progress('fatto', 1);
   return {
@@ -1914,7 +1967,7 @@ export function studioCacheKey(args: {
 }): string {
   const p = args.project;
   const payload = JSON.stringify({
-    v: 'zeno-studio-2.2.2-giro2',
+    v: 'zeno-studio-2.2.3-background',
     mode: args.mode, onlyTrackId: args.onlyTrackId ?? null,
     sourceIds: [...args.sourceIds].sort(),
     beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text, beatEdit: p.beatEdit ?? null,
