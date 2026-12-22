@@ -27,7 +27,7 @@ import { APP_NAME, APP_SLUG } from './branding';
 import { installSessionFlush, jobProgress, loadSession, patchRemixSession, shouldResumeJob, type ProductionJob } from './session';
 import { notifyJobProblem, notifyTrackReady, onBackgroundCancel, startBackgroundJob, stopBackgroundJob, updateBackgroundJob } from './background';
 import { scaleGate, stemRoute } from './qualityGate';
-import { downloadOnline, loadOnlineConfig, onlineConfigured, produceOnline, saveOnlineConfig } from './online';
+import { downloadOnline, produceOnline } from './online';
 
 type LoadedTrack = { file: File; pcm: Pcm; duration: number; url: string };
 type RemixResult = {
@@ -80,8 +80,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
   const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>(restoredRemix.alignmentCorrections ?? {});
   const [training, setTraining] = useState<VoiceTrainingProfile>(emptyVoiceTraining());
   const [checkpoint, setCheckpoint] = useState<string>();
-  const [onlineConfig, setOnlineConfig] = useState(loadOnlineConfig);
-  const [useOnline, setUseOnline] = useState(() => onlineConfigured(loadOnlineConfig()));
+  const [useOnline, setUseOnline] = useState(true);
   const [restoredResultUrl, setRestoredResultUrl] = useState<string>();
   const audioTimesRef = useRef<Record<string, number>>(restoredRemix.audioTimes ?? {});
   const jobRef = useRef<ProductionJob | undefined>(restoredRemix.job);
@@ -455,13 +454,13 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     const offCancel = onBackgroundCancel(jobRef.current.id, () => abortRef.current?.abort());
     void startBackgroundJob(jobRef.current.id, `ZENO produce online ${title}`, jobRef.current.phase, 0, { tab: 'remix' });
     try {
-      saveOnlineConfig(onlineConfig);
-      const done = await produceOnline({ config: onlineConfig, file: loaded.file, settings: activeSettings, lyrics, keyText, signal: abortRef.current.signal,
+      const done = await produceOnline({ file: loaded.file, settings: activeSettings, lyrics, keyText, signal: abortRef.current.signal,
+        onJobId: id => { if(jobRef.current){jobRef.current={...jobRef.current,onlineJobId:id};patchRemixSession({job:jobRef.current})} },
         onProgress: (ratio, phase) => reportProgress({ ratio, phase }) });
       reportProgress({ ratio: .97, phase: 'Scarico traccia pronta e stem dal server privato' });
       const kinds = ['final','meta','vocals','beat','doppie','sporche','armonie'].filter(k => done.state.outputs?.[k]);
       const blobs: Record<string,Blob> = {};
-      for (const kind of kinds) blobs[kind] = await downloadOnline(onlineConfig, done.jobId, kind, abortRef.current.signal);
+      for (const kind of kinds) blobs[kind] = await downloadOnline(done.jobId, kind, abortRef.current.signal);
       const meta = JSON.parse(await blobs.meta.text());
       const decode = async (blob?: Blob): Promise<Pcm> => {
         if (!blob) return { sampleRate: 44100, channels: [new Float32Array(0), new Float32Array(0)] };
@@ -757,15 +756,12 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
 
     <div className="tool-panel">
       <h3>Dove produce {APP_NAME}?</h3>
-      <div className="segmented" aria-label="Produzione online o locale">
+      <div className="segmented two-seg" aria-label="Produzione online o locale">
         <button className={useOnline ? 'on' : ''} disabled={busy} onClick={() => setUseOnline(true)}>Online · consigliato</button>
         <button className={!useOnline ? 'on' : ''} disabled={busy} onClick={() => setUseOnline(false)}>Sul telefono · fallback</button>
       </div>
       {useOnline ? <>
-        <p>Il lavoro pesante lo fa il server privato gratuito: il telefono carica la demo, mostra il progresso e scarica la traccia pronta. Audio cancellato dal server entro 24 ore.</p>
-        <label>Indirizzo server ZENO<input value={onlineConfig.apiUrl} disabled={busy} placeholder="https://zeno-online.vercel.app" onChange={e=>setOnlineConfig({...onlineConfig,apiUrl:e.target.value})} /></label>
-        <label>PIN personale<input value={onlineConfig.pin} disabled={busy} type="password" autoComplete="off" placeholder="Il tuo PIN ZENO" onChange={e=>setOnlineConfig({...onlineConfig,pin:e.target.value})} /></label>
-        {!onlineConfigured(onlineConfig) && <small>Server non ancora collegato: inserisci indirizzo e PIN dopo il deploy, oppure usa il fallback locale. Nessun token permanente nell’app.</small>}
+        <p>Il lavoro pesante lo fa il server privato gratuito: il telefono carica la demo, mostra il progresso e scarica la traccia pronta. Nessuna password da inserire. Audio cancellato dal server entro 24 ore.</p>
       </> : <p>Fallback locale ottimizzato: stessa qualità professionale, ma su telefono debole può essere lento. Progresso vivo e checkpoint per blocco attivi.</p>}
     </div>
 

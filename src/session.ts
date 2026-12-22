@@ -9,7 +9,7 @@ export type ProductionJob = {
   title: string; status: ProductionJobStatus; phase: string; ratio: number;
   startedAt: number; updatedAt: number; projectId?: string; demoName?: string;
   settings?: unknown; lyrics?: string; keyText?: string; error?: string;
-  resultProjectId?: string; notifiedAt?: number;
+  resultProjectId?: string; notifiedAt?: number; onlineJobId?: string;
 };
 export type StudioSession = {
   tab?: string; writeView?: string; tool?: string; cursorLine?: number;

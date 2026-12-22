@@ -538,3 +538,5 @@ body.keyboard-open .studio{padding-bottom:24px}
 .plugin-control strong{color:var(--silver)} .plugin-control-row{display:grid;grid-template-columns:44px 1fr 44px;gap:8px;align-items:center;margin:8px 0}
 .plugin-control-row button{min-height:44px;font-size:22px}.plugin-control-row input{width:100%;min-height:44px;accent-color:var(--lime,#b7ff2e)}
 .plugin-control small{display:block;font-weight:600;line-height:1.3}
+
+.segmented.two-seg{grid-template-columns:repeat(2,minmax(0,1fr))}

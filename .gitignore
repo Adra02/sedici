@@ -1,13 +1,9 @@
 node_modules/
 dist/
-android/
+/android/
 screenshots/
-assets/icon-only.png
 ci/debug.keystore
 *.log
 .DS_Store
 ci/*.b64
-assets/icon-foreground.png
-assets/icon-background.png
-assets/splash.png
-assets/splash-dark.png
+assets/*.b64

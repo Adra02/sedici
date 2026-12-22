@@ -1,30 +1,32 @@
-import {json,readBody,requirePin,loadState,saveState,dispatchWorker,put,get} from '../_lib.mjs';
+import {json,cors,preflight,readBody,publicState,markChunk,uploadComplete,loadState,saveState,dispatchWorker,put,get} from '../_lib.mjs';
 export default async function handler(req,res){
  try{
-  requirePin(req);
+  if(preflight(req,res)) return;
   const id=req.query.id; const state=await loadState(id);
-  if(!state) return json(res,404,{error:'Lavoro non trovato o scaduto'});
+  if(!state||state.expiresAt<Date.now()) return json(res,404,{error:'Lavoro non trovato o scaduto'});
   const action=req.query.action||'';
-  if(req.method==='GET'&&!action) return json(res,200,state);
+  if(req.method==='GET'&&!action) return json(res,200,publicState(state));
   if(req.method==='POST'&&action==='chunk'){
+    if(state.status!=='upload') return json(res,409,{error:'Produzione già avviata'});
     const n=Number(req.query.n); if(!Number.isInteger(n)||n<0||n>=state.chunks) return json(res,400,{error:'Blocco non valido'});
     const data=await readBody(req); if(!data.length||data.length>4*1024*1024) return json(res,400,{error:'Blocco troppo grande'});
     await put(`jobs/${id}/input/${String(n).padStart(5,'0')}.part`,data,{access:'private',allowOverwrite:true,cacheControlMaxAge:0});
-    state.received=Math.max(state.received,n+1); state.ratio=0.08*state.received/state.chunks;
+    markChunk(state,n); state.ratio=0.08*state.received/state.chunks;
     state.phase=`Carico la demo online · blocco ${state.received}/${state.chunks}`; state.updatedAt=Date.now();
     await saveState(state); return json(res,200,{received:state.received,chunks:state.chunks});
   }
   if(req.method==='POST'&&action==='start'){
-    if(state.received<state.chunks) return json(res,409,{error:'Upload incompleto'});
+    if(state.status!=='upload') return json(res,202,publicState(state));
+    if(!uploadComplete(state)) return json(res,409,{error:'Upload incompleto'});
     state.status='queued';state.phase='In coda sul server gratuito';state.ratio=Math.max(state.ratio,.08);state.updatedAt=Date.now();
     await saveState(state); await dispatchWorker(id);
-    return json(res,202,state);
+    return json(res,202,publicState(state));
   }
   if(req.method==='GET'&&action==='download'){
     const kind=String(req.query.kind||'final');
     const path=state.outputs?.[kind]; if(!path) return json(res,404,{error:'File non pronto'});
     const r=await get(path,{access:'private'}); if(!r?.stream) return json(res,404,{error:'File scaduto'});
-    res.statusCode=200;res.setHeader('content-type',kind==='meta'?'application/json':'audio/wav');
+    cors(res);res.statusCode=200;res.setHeader('content-type',kind==='meta'?'application/json':'audio/wav');
     res.setHeader('content-disposition',`attachment; filename="zeno-${kind}.${kind==='meta'?'json':'wav'}"`);
     for await(const chunk of r.stream) res.write(chunk); return res.end();
   }
