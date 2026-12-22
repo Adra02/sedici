@@ -15,7 +15,8 @@ jobs:
         run: |
           set -euo pipefail
           test -f zeno-2.2.4-repository.zip
-          rm -rf /tmp/unpack && mkdir -p /tmp/unpack
+          rm -rf /tmp/unpack /tmp/oldworkflows && mkdir -p /tmp/unpack /tmp/oldworkflows
+          cp -a .github/workflows/. /tmp/oldworkflows/
           unzip -q zeno-2.2.4-repository.zip -d /tmp/unpack
           rm -rf /tmp/unpack/__MACOSX
           src=/tmp/unpack
@@ -27,18 +28,23 @@ jobs:
             fi
           fi
           ls -la "$src"
+          find "$src/.github/workflows" -type f -print | sort
           test -f "$src/.github/workflows/android.yml"
           grep -q "v2.2.4" "$src/.github/workflows/android.yml"
           if find "$src" -type f ! -path "$src/ci/debug.keystore" \( -name ".env" -o -name "*.pem" -o -name "*.key" -o -name "*.keystore" -o -name "*.jks" \) | grep -q .; then
             echo "Potential secret file found in ZIP" >&2
             exit 1
           fi
+          cp "$src/.github/workflows/android.yml" /tmp/android-2.2.4.yml.txt
           find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           cp -a "$src"/. .
-          rm -f zeno-2.2.4-repository.zip .github/workflows/unpack224.yml
+          rm -rf .github/workflows && mkdir -p .github/workflows
+          cp -a /tmp/oldworkflows/. .github/workflows/
+          cp /tmp/android-2.2.4.yml.txt android-2.2.4.yml.txt
+          rm -f zeno-2.2.4-repository.zip
           git config user.name "Adra02"
           git config user.email "Adra02@users.noreply.github.com"
           git add -A
           git status --short
-          git commit -m "ZENO 2.2.4 produzione online"
+          git commit -m "Pubblica contenuto ZENO 2.2.4"
           git push origin HEAD:main
