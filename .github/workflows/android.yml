@@ -31,6 +31,21 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx cap add android
+      - name: Imposta versione Sedici 2.0.0
+        run: |
+          sed -i 's/versionCode 1/versionCode 2/' android/app/build.gradle
+          sed -i 's/versionName "1.0"/versionName "2.0.0"/' android/app/build.gradle
+          grep -E 'versionCode|versionName|applicationId' android/app/build.gradle
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+          text = manifest.read_text()
+          for permission in ('android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS'):
+              if permission not in text:
+                  text = text.replace('<application', f'<uses-permission android:name="{permission}" />\n    <application', 1)
+          manifest.write_text(text)
+          print(manifest.read_text())
+          PY
       - name: Genera icone Android
         run: npx --yes @capacitor/assets@3.0.5 generate --android
         continue-on-error: true
@@ -47,11 +62,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v1.0.0 >/dev/null 2>&1 || gh release create v1.0.0 --title "Sedici 1.0.0" --notes "Prima versione Android di Sedici, senza registrazione."
-          gh release upload v1.0.0 sedici.apk sedici.apk.sha256 --clobber
+          gh release view v2.0.0 >/dev/null 2>&1 || gh release create v2.0.0 --title "Sedici 2.0.0" --notes "Editor blocco note con gruppi liberi, redesign completo e Registra multitraccia grezza senza plugin."
+          gh release upload v2.0.0 sedici.apk sedici.apk.sha256 --clobber
       - uses: actions/upload-artifact@v4
         with:
-          name: sedici-apk
+          name: sedici-v2-apk
           path: |
             sedici.apk
             sedici.apk.sha256
