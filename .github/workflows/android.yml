@@ -265,7 +265,7 @@ jobs:
           grep -q '"android.intent.action.SEND_MULTIPLE"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "android.intent.action.SEND_MULTIPLE"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
           grep -q '"android.intent.category.DEFAULT"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "android.intent.category.DEFAULT"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
           grep -q '"audio/\*"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "audio/\*"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
-          grep -Eq 'android:launchMode\(0x[0-9a-f]+\)=\(type 0x10\)0x[12]' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: launchMode non singleTop/singleTask'; grep -E 'launchMode|MainActivity' /tmp/merged-manifest.txt || true; exit 1; }
+          grep -Eq 'android:launchMode\(0x[0-9a-f]+\)=(\(type 0x10\)0x[12]|[12])' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: launchMode non singleTop/singleTask'; grep -E 'launchMode|MainActivity' /tmp/merged-manifest.txt || true; exit 1; }
           echo "Share intent audio presente nell'APK"
           cp android/app/build/outputs/apk/debug/app-debug.apk zeno.apk
           sha256sum zeno.apk | tee zeno.apk.sha256
