@@ -7,6 +7,7 @@ const escapeXml = (s: string) => s.replace(/[<>&'"]/g, c =>
   ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]!));
 
 export default defineConfig({
+  test: { exclude: ['**/node_modules/**', 'online/**'] },
   plugins: [{
     name: 'zeno-branding-html',
     transformIndexHtml(html) {

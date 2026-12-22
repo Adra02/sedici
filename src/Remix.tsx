@@ -27,6 +27,7 @@ import { APP_NAME, APP_SLUG } from './branding';
 import { installSessionFlush, jobProgress, loadSession, patchRemixSession, shouldResumeJob, type ProductionJob } from './session';
 import { notifyJobProblem, notifyTrackReady, onBackgroundCancel, startBackgroundJob, stopBackgroundJob, updateBackgroundJob } from './background';
 import { scaleGate, stemRoute } from './qualityGate';
+import { downloadOnline, loadOnlineConfig, onlineConfigured, produceOnline, saveOnlineConfig } from './online';
 
 type LoadedTrack = { file: File; pcm: Pcm; duration: number; url: string };
 type RemixResult = {
@@ -79,12 +80,14 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
   const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>(restoredRemix.alignmentCorrections ?? {});
   const [training, setTraining] = useState<VoiceTrainingProfile>(emptyVoiceTraining());
   const [checkpoint, setCheckpoint] = useState<string>();
+  const [onlineConfig, setOnlineConfig] = useState(loadOnlineConfig);
+  const [useOnline, setUseOnline] = useState(() => onlineConfigured(loadOnlineConfig()));
   const [restoredResultUrl, setRestoredResultUrl] = useState<string>();
   const audioTimesRef = useRef<Record<string, number>>(restoredRemix.audioTimes ?? {});
   const jobRef = useRef<ProductionJob | undefined>(restoredRemix.job);
   const resumeAttemptedRef = useRef(false);
   const abortRef = useRef<AbortController>();
-  const initialLoadedRef = useRef<File>(); const loadTokenRef=useRef(0); const loadedRef=useRef<LoadedTrack>(); loadedRef.current=loaded; const resultRef=useRef<RemixResult>(); resultRef.current=result; const savingPromiseRef=useRef<Promise<string | undefined>>(); const layerSourcesRef=useRef(new Map<string,Map<string,Pcm>>());
+  const initialLoadedRef = useRef<File>(); const loadTokenRef=useRef(0); const loadedRef=useRef<LoadedTrack>(); loadedRef.current=loaded; const resultRef=useRef<RemixResult>(); resultRef.current=result; const savingPromiseRef=useRef<Promise<string | undefined>>(); const layerSourcesRef=useRef(new Map<string,Map<string,Pcm>>()); const separationCacheRef=useRef<{key:string;result:SeparationResult}>();
   const parsed = useMemo(() => parseLyrics(lyrics), [lyrics]);
   const reportProgress = (next: { ratio: number; phase: string }) => {
     setProgress(next);
@@ -157,7 +160,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       validateRemixFile(file, buffer.duration);
       if (loadedRef.current) URL.revokeObjectURL(loadedRef.current.url);
       const r=resultRef.current; if (r) [r.finalUrl,r.vocalsUrl,r.beatUrl,...Object.values(r.layerUrls??{}),...(r.versions?.map(v=>v.url)??[])].forEach(u=>{if(u!==loadedRef.current?.url)URL.revokeObjectURL(u)});
-      if (!restoring) { setResult(undefined); setRestoredResultUrl(undefined); jobRef.current = undefined; }
+      if (!restoring) { setResult(undefined); setRestoredResultUrl(undefined); jobRef.current = undefined; separationCacheRef.current = undefined; }
       setLoaded({ file, pcm: bufferToPcm(buffer), duration: buffer.duration, url: URL.createObjectURL(file) });
       // Copia persistente locale: se Android uccide ZENO, la demo si
       // ricarica da sola con scelte/testo/job, senza chiedere il file.
@@ -396,12 +399,20 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         };
         await renderFromSeparation(separation, undefined, safeSettings, snapshot);
       } else {
-      reportProgress({ ratio: 0.01, phase: 'Preparo i modelli offline sul telefono' });
-      await prepareSeparationModel();
-      const separation = await separateTrack({
-        pcm: loadedNow.pcm, quality: activeSettings.quality, signal: abortRef.current.signal,
-        onProgress: (ratio, phase) => reportProgress({ ratio: ratio * 0.88, phase }),
-      });
+      const separationKey = [loadedNow.file.name, loadedNow.file.size, loadedNow.file.lastModified, loadedNow.duration.toFixed(3), activeSettings.quality].join('|');
+      let separation = separationCacheRef.current?.key === separationKey
+        ? separationCacheRef.current.result : undefined;
+      if (separation) {
+        reportProgress({ ratio: 0.77, phase: 'Uso la separazione già pronta in memoria: niente ricalcolo' });
+      } else {
+        reportProgress({ ratio: 0.01, phase: 'Preparo i modelli offline sul telefono' });
+        await prepareSeparationModel();
+        separation = await separateTrack({
+          pcm: loadedNow.pcm, quality: activeSettings.quality, signal: abortRef.current.signal,
+          onProgress: (ratio, phase) => reportProgress({ ratio: ratio * 0.88, phase }),
+        });
+        separationCacheRef.current = { key: separationKey, result: separation };
+      }
       // Libera la copia caricata: separati/originale441 bastano; se rifai,
       // ZENO ricarica dal file invece di tenere due demo complete in RAM.
       if (loadedNow.pcm !== separation.original441) setLoaded({ ...loadedNow, pcm: { sampleRate: loadedNow.pcm.sampleRate, channels: [new Float32Array(0), new Float32Array(0)] } });
@@ -430,6 +441,66 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       if (jobRef.current) void stopBackgroundJob(jobRef.current.id);
       setBusy(false); setProgress(undefined);
     }
+  }
+
+
+  async function processOnline() {
+    if (!loaded || busy) return;
+    const activeSettings = structuredClone(settings) as RemixSettings;
+    const snapshot = { lyrics, keyText, separated: activeSettings.production.separate, settingsKey: JSON.stringify([settings, lyrics, keyText]) };
+    setBusy(true); abortRef.current = new AbortController();
+    const title = loaded.file.name.replace(/\.[^.]+$/, '');
+    jobRef.current = { id: uid(), kind: 'demo', title, status: 'in-corso', phase: 'Produzione online avviata', ratio: 0, startedAt: Date.now(), updatedAt: Date.now(), demoName: loaded.file.name, settings: activeSettings, lyrics, keyText };
+    patchRemixSession({ settings: activeSettings, lyrics, keyText, job: jobRef.current, demoName: loaded.file.name, demoDuration: loaded.duration });
+    const offCancel = onBackgroundCancel(jobRef.current.id, () => abortRef.current?.abort());
+    void startBackgroundJob(jobRef.current.id, `ZENO produce online ${title}`, jobRef.current.phase, 0, { tab: 'remix' });
+    try {
+      saveOnlineConfig(onlineConfig);
+      const done = await produceOnline({ config: onlineConfig, file: loaded.file, settings: activeSettings, lyrics, keyText, signal: abortRef.current.signal,
+        onProgress: (ratio, phase) => reportProgress({ ratio, phase }) });
+      reportProgress({ ratio: .97, phase: 'Scarico traccia pronta e stem dal server privato' });
+      const kinds = ['final','meta','vocals','beat','doppie','sporche','armonie'].filter(k => done.state.outputs?.[k]);
+      const blobs: Record<string,Blob> = {};
+      for (const kind of kinds) blobs[kind] = await downloadOnline(onlineConfig, done.jobId, kind, abortRef.current.signal);
+      const meta = JSON.parse(await blobs.meta.text());
+      const decode = async (blob?: Blob): Promise<Pcm> => {
+        if (!blob) return { sampleRate: 44100, channels: [new Float32Array(0), new Float32Array(0)] };
+        const ctx = new AudioContext();
+        try { return bufferToPcm(await ctx.decodeAudioData(await blob.arrayBuffer())); }
+        finally { await ctx.close().catch(() => {}); }
+      };
+      const [finalPcm, vocals, beat, doppie, sporche, armonie] = await Promise.all([
+        decode(blobs.final), decode(blobs.vocals), decode(blobs.beat), decode(blobs.doppie), decode(blobs.sporche), decode(blobs.armonie)]);
+      const project = meta.project as Project;
+      const separation: SeparationResult = { vocals, beat: meta.separated ? beat : loaded.pcm, original441: loaded.pcm,
+        cacheKey: `online-${done.jobId}`, chunks: 0, reusedChunks: 0, engine: meta.engine, metrics: meta.metrics };
+      const layers: ProductionLayers = { doubles: doppie, harmonies: armonie, sporche,
+        sporcheEvents: meta.sporcheEvents ?? [], metrics: meta.layerMetrics ?? { doublesRms:0, harmoniesRms:0, sporcheRms:0, sporchePeak:0 } };
+      const layerSources = new Map<string,Pcm>([[meta.sourceId, vocals]]);
+      for (const track of project.tracks) {
+        const kind = track.manual?.generatedKind;
+        const pcm = kind === 'doppie' ? doppie : kind === 'sporche' ? sporche : kind === 'armonie' ? armonie : kind === 'originale' ? loaded.pcm : undefined;
+        if (pcm && track.clips[0]) layerSources.set(track.clips[0].sourceId, pcm);
+      }
+      layerSourcesRef.current.set(project.id, layerSources);
+      const old = resultRef.current;
+      if (old) [old.finalUrl, old.vocalsUrl, old.beatUrl, ...Object.values(old.layerUrls ?? {})].forEach(u => { if (u && u !== loaded.url) URL.revokeObjectURL(u); });
+      setResult({ separation, finalPcm, finalUrl: URL.createObjectURL(blobs.final), vocalsUrl:'', beatUrl:'',
+        project, sourceId: meta.sourceId, bpm: meta.bpm, bpmConfidence: meta.bpmConfidence, keyLabel: meta.keyLabel,
+        analysis: meta.analysis, loudness: meta.loudness, alignment: meta.alignment, notes: meta.notes ?? [], layers,
+        finalCheck: meta.finalCheck, settings: activeSettings, lyrics, keyText, separated: !!meta.separated,
+        selectedPreset: meta.selectedPreset ?? activeSettings.preset, layerUrls: {} });
+      resultSettingsRef.current = snapshot.settingsKey;
+      void db.putIn('jobs', { id:'demo-result', name:`${title}-zeno.wav`, blob:blobs.final, projectId:project.id, at:Date.now() }).catch(()=>{});
+      patchRemixSession({ result:{ projectId:project.id, title:project.title, selectedPreset:activeSettings.preset, at:Date.now() } });
+      if (jobRef.current) { jobRef.current={...jobRef.current,status:'pronta',phase:'Traccia pronta',ratio:1,updatedAt:Date.now(),resultProjectId:project.id,notifiedAt:Date.now()}; patchRemixSession({job:jobRef.current}); void notifyTrackReady(title,{tab:'remix'}); }
+      notice('Traccia pronta online: telefono libero, originale intatto, progetto modificabile salvabile.');
+    } catch (e) {
+      const aborted=(e as Error)?.name==='AbortError';
+      if (jobRef.current) { jobRef.current={...jobRef.current,status:aborted?'annullata':'errore',phase:aborted?'Produzione annullata':'Produzione online interrotta',error:(e as Error)?.message,updatedAt:Date.now()}; patchRemixSession({job:jobRef.current});
+        if(!aborted) void notifyJobProblem('errore','Produzione online ZENO interrotta','Riapri ZENO: puoi riprovare online o usare il fallback locale.',{tab:'remix'}); }
+      if (aborted) notice('Produzione online annullata. Originale intatto.'); else throw e;
+    } finally { offCancel(); if(jobRef.current) void stopBackgroundJob(jobRef.current.id); setBusy(false); setProgress(undefined); }
   }
 
   async function confirmAndRender() {
@@ -638,7 +709,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       <p className="eyebrow">Demo pronta</p>
       <h2>Metti la demo. {APP_NAME} la produce tutta.</h2>
       <p>Separa beat e voce, pulisce, intona, crea doppie, sporche e armonie, poi mix e master. Alla fine ascolti A/B, esporti e apri il progetto modificabile quando vuoi tu.</p>
-      <div className="remix-badges"><span>{separationAvailable() ? 'OFFLINE SUL TELEFONO' : 'APP ANDROID'}</span><span>Modelli inclusi</span><span>Originale intoccabile</span></div>
+      <div className="remix-badges"><span>ONLINE · TELEFONO LIBERO</span><span>Fallback locale</span><span>Originale intoccabile</span></div>
     </div>
 
     <label className="upload remix-upload"><span>{loaded ? `↻ Cambia traccia · ${loaded.file.name}` : '+ Metti la demo · Produci tutto'}</span>
@@ -684,13 +755,27 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       </div>
     </div>
 
+    <div className="tool-panel">
+      <h3>Dove produce {APP_NAME}?</h3>
+      <div className="segmented" aria-label="Produzione online o locale">
+        <button className={useOnline ? 'on' : ''} disabled={busy} onClick={() => setUseOnline(true)}>Online · consigliato</button>
+        <button className={!useOnline ? 'on' : ''} disabled={busy} onClick={() => setUseOnline(false)}>Sul telefono · fallback</button>
+      </div>
+      {useOnline ? <>
+        <p>Il lavoro pesante lo fa il server privato gratuito: il telefono carica la demo, mostra il progresso e scarica la traccia pronta. Audio cancellato dal server entro 24 ore.</p>
+        <label>Indirizzo server ZENO<input value={onlineConfig.apiUrl} disabled={busy} placeholder="https://zeno-online.vercel.app" onChange={e=>setOnlineConfig({...onlineConfig,apiUrl:e.target.value})} /></label>
+        <label>PIN personale<input value={onlineConfig.pin} disabled={busy} type="password" autoComplete="off" placeholder="Il tuo PIN ZENO" onChange={e=>setOnlineConfig({...onlineConfig,pin:e.target.value})} /></label>
+        {!onlineConfigured(onlineConfig) && <small>Server non ancora collegato: inserisci indirizzo e PIN dopo il deploy, oppure usa il fallback locale. Nessun token permanente nell’app.</small>}
+      </> : <p>Fallback locale ottimizzato: stessa qualità professionale, ma su telefono debole può essere lento. Progresso vivo e checkpoint per blocco attivi.</p>}
+    </div>
+
     {progress && <div className="alignment-progress" role="status">
       <strong>{progress.phase}</strong><span>{Math.round(progress.ratio * 100)}%</span>
       <progress max="1" value={progress.ratio} />
       <button onClick={() => abortRef.current?.abort()}>Annulla</button>
     </div>}
-    <button className="primary wide remix-run" disabled={!loaded || busy} onClick={() => process().catch(fail)}>
-      {busy ? 'Sto lavorando sul telefono…' : !loaded ? 'Metti prima la demo qui sopra' : 'Produci tutto secondo le mie spunte'}
+    <button className="primary wide remix-run" disabled={!loaded || busy} onClick={() => (useOnline ? processOnline() : process()).catch(fail)}>
+      {busy ? (useOnline ? 'Il server sta producendo…' : 'Sto lavorando sul telefono…') : !loaded ? 'Metti prima la demo qui sopra' : 'Produci tutto secondo le mie spunte'}
     </button>
     {!loaded && <small className="center-hint">Carica la demo: poi scegli le spunte e premi Produci tutto.</small>}
     {loaded && settings.production.separate && !separationAvailable() &&

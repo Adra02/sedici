@@ -211,13 +211,21 @@ export async function separateTrack(args: {
     maxProgress = Math.max(maxProgress, clamp(ratio, 0, 1));
     args.onProgress?.(maxProgress, phase);
   };
-  const listener = await Native.addListener('separationProgress', e => report(e.ratio, e.phase));
+  let lastProgressAt = Date.now(); let lastPhase = 'Separazione in corso';
+  const listener = await Native.addListener('separationProgress', e => {
+    lastProgressAt = Date.now(); lastPhase = e.phase; report(e.ratio, e.phase);
+  });
+  const watchdog = setInterval(() => {
+    const silent = Date.now() - lastProgressAt;
+    if (silent > 30000) args.onProgress?.(maxProgress,
+      `${lastPhase} · blocco lungo (${Math.round(silent / 1000)}s senza avanzamento): checkpoint salvato, continuo senza ripartire`);
+  }, 5000);
   const onAbort = () => { void Native.cancel({ jobId }).catch(() => {}); };
   args.signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const begun = await Native.begin({ jobId, cacheKey, frames, quality: args.quality });
     if (!begun.cached) {
-      const chunkBytes = 96 * 1024; // bridge Capacitor: base64 resta ~128 KB
+      const chunkBytes = 512 * 1024; // bridge Capacitor: 5,3x meno chiamate, base64 ~683 KB
       for (let offset = 0; offset < bytes!.length; offset += chunkBytes) {
         check();
         await Native.writeChunk({ jobId, offset, dataBase64: bytesBase64(bytes!.subarray(offset, offset + chunkBytes)) });
@@ -229,7 +237,7 @@ export async function separateTrack(args: {
     bytes = null; // libera PCM16 completo prima di recuperare gli stem
     const readStem = async (stem: 'vocals' | 'beat', base: number) => {
       const channels = [new Float32Array(frames), new Float32Array(frames)];
-      const totalBytes = frames * 4; const chunkBytes = 96 * 1024;
+      const totalBytes = frames * 4; const chunkBytes = 512 * 1024;
       for (let offset = 0; offset < totalBytes; offset += chunkBytes) {
         check();
         const length = Math.min(chunkBytes, totalBytes - offset);
@@ -253,6 +261,7 @@ export async function separateTrack(args: {
       chunks: processed.chunks, reusedChunks: processed.reusedChunks, engine: processed.engine,
     };
   } finally {
+    clearInterval(watchdog);
     args.signal?.removeEventListener('abort', onAbort);
     await listener.remove().catch(() => {});
     await Native.finish({ jobId }).catch(() => {});

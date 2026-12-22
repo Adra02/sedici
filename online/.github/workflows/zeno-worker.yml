@@ -1,0 +1,56 @@
+name: ZENO worker privato
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Job ZENO
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: zeno-worker
+  cancel-in-progress: false
+jobs:
+  produce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      JOB_ID: ${{ inputs.job_id }}
+      BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+      ZENO_WORKER_SECRET: ${{ secrets.ZENO_WORKER_SECRET }}
+      ZENO_API_URL: ${{ vars.ZENO_API_URL }}
+      ZENO_MDX_MODEL: ${{ github.workspace }}/models/UVR-MDX-NET-Voc_FT.onnx
+      ZENO_VOSK_MODEL: ${{ github.workspace }}/models/vosk-model-small-it-0.22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: npm }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12', cache: pip }
+      - name: Strumenti audio
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg unzip
+      - name: Dipendenze
+        run: |
+          npm ci
+          cd online && npm ci
+          pip install -r online/worker/requirements.txt
+      - name: Cache modelli
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: zeno-models-mdx-vocft-vosk-it-small-022-v1
+      - name: Modelli stessa qualità app
+        run: |
+          mkdir -p models
+          if [ ! -f "$ZENO_MDX_MODEL" ]; then
+            curl -L --fail -o "$ZENO_MDX_MODEL" https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx
+          fi
+          echo "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111  $ZENO_MDX_MODEL" | sha256sum -c -
+          if [ ! -d "$ZENO_VOSK_MODEL" ]; then
+            curl -L --fail -o /tmp/vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-it-0.22.zip
+            echo "9ec65e75861d1c6c2e457cccd932705340dcdf233f5b239f00733b4de0bf3267  /tmp/vosk.zip" | sha256sum -c -
+            unzip -q /tmp/vosk.zip -d models
+          fi
+      - name: Produci online
+        run: node online/worker/run.mjs "$JOB_ID"
