@@ -353,7 +353,7 @@ jobs:
           for marker in INTERNET ACCESS_NETWORK_STATE POST_NOTIFICATIONS FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC FOREGROUND_SERVICE_MICROPHONE WAKE_LOCK ZenoBackgroundService configChanges; do grep -q "$marker" /tmp/merged-manifest.txt || { echo "ERRORE manifest APK background: manca $marker"; exit 1; }; done
           echo "Share intent audio presente nell'APK"
           "$AAPT2" dump badging android/app/build/outputs/apk/release/app-release.apk > /tmp/badging.txt
-          grep -q "package: name='app.sedici.rap' versionCode='13' versionName='2.2.8'" /tmp/badging.txt || { echo 'ERRORE APK: package/versionCode/versionName non app.sedici.rap/12/2.2.8'; cat /tmp/badging.txt; exit 1; }
+          grep -q "package: name='app.sedici.rap' versionCode='14' versionName='2.2.8'" /tmp/badging.txt || { echo 'ERRORE APK: package/versionCode/versionName non app.sedici.rap/12/2.2.8'; cat /tmp/badging.txt; exit 1; }
           grep -q "application-label:'ZENO'" /tmp/badging.txt || { echo 'ERRORE APK: label ZENO assente'; cat /tmp/badging.txt; exit 1; }
           grep -Eq "application: label='ZENO' icon='res/[^']+'" /tmp/badging.txt || { echo 'ERRORE APK: icona applicazione assente'; cat /tmp/badging.txt; exit 1; }
           if grep -q 'android:debuggable.*true' /tmp/merged-manifest.txt; then echo 'ERRORE APK: debuggable=true'; exit 1; fi
