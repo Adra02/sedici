@@ -17,17 +17,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          old=8bcb57b
+          old=2209ebc
+          git ls-tree --name-only "$old"
           for p in native ci docs supabase public package-lock.json; do
             if git cat-file -e "$old:$p" 2>/dev/null; then
               echo "Restoring $p"
-              git checkout "$old" -- "$p" || true
+              git checkout "$old" -- "$p"
             else
               echo "Not in old tree: $p"
             fi
           done
           npm install --package-lock-only --ignore-scripts
-          git add -f native ci docs supabase public package-lock.json 2>/dev/null || git add -f native ci package-lock.json
+          for p in native ci docs supabase public package-lock.json; do
+            if [ -e "$p" ]; then git add -f "$p"; fi
+          done
           git status --short
           git config user.name "Adra02"
           git config user.email "Adra02@users.noreply.github.com"
