@@ -1,0 +1,250 @@
+import type { Pcm } from './audio';
+import type { ProductionSettings, SporcheAmount, TakeAlignment } from './core';
+import { autotunePcm, type DetectedKey } from './studioFx';
+
+export type ProductionEvent = { start: number; end: number; sourceStart: number; sourceEnd: number; label: string; pan: number };
+export type ProductionLayers = {
+  doubles: Pcm; harmonies: Pcm; sporche: Pcm;
+  sporcheEvents: ProductionEvent[];
+  metrics: { doublesRms: number; harmoniesRms: number; sporcheRms: number; sporchePeak: number };
+};
+
+const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+const framesOf = (p: Pcm) => p.channels[0]?.length ?? 0;
+const mono = (p: Pcm) => {
+  const n = framesOf(p); const out = new Float32Array(n);
+  for (const c of p.channels) for (let i = 0; i < Math.min(n, c.length); i++) out[i] += c[i] / p.channels.length;
+  return out;
+};
+const blank = (sr: number, frames: number): Pcm => ({ sampleRate: sr, channels: [new Float32Array(frames), new Float32Array(frames)] });
+export const pcmRms = (p: Pcm) => {
+  let e = 0, n = 0;
+  for (const c of p.channels) for (const v of c) { e += v * v; n++; }
+  return n ? Math.sqrt(e / n) : 0;
+};
+export const pcmPeak = (p: Pcm) => {
+  let peak = 0;
+  for (const c of p.channels) for (const v of c) peak = Math.max(peak, Math.abs(v));
+  return peak;
+};
+
+function filtered(x: Float32Array, sr: number, hp: number, lp: number) {
+  const out = new Float32Array(x.length);
+  const aHp = Math.exp(-2 * Math.PI * hp / sr);
+  const aLp = 1 - Math.exp(-2 * Math.PI * lp / sr);
+  let prevIn = 0, prevHp = 0, prevLp = 0;
+  for (let i = 0; i < x.length; i++) {
+    const high = aHp * (prevHp + x[i] - prevIn);
+    prevIn = x[i]; prevHp = high;
+    prevLp += aLp * (high - prevLp);
+    out[i] = prevLp;
+  }
+  return out;
+}
+function delayed(x: Float32Array, sr: number, seconds: number, modHz: number, depthMs: number) {
+  const out = new Float32Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    const delay = (seconds + Math.sin(2 * Math.PI * modHz * i / sr) * depthMs / 1000) * sr;
+    const pos = i - delay; const j = Math.floor(pos); const f = pos - j;
+    if (j >= 0 && j < x.length) out[i] = x[j] * (1 - f) + (x[j + 1] ?? 0) * f;
+  }
+  return out;
+}
+
+/** Doppie L/R vere dalla voce: timing, modulazione ed EQ diversi per lato. */
+export function makeDoubles(vocal: Pcm, amount: number, width: number, chorusRanges: { start: number; end: number }[] = []): Pcm {
+  const sr = vocal.sampleRate; const n = framesOf(vocal); const out = blank(sr, n);
+  if (amount <= 0 || !n) return out;
+  const m = mono(vocal);
+  const left = delayed(filtered(m, sr, 95, 7800), sr, 0.011, 0.31, 1.6);
+  const right = delayed(filtered(m, sr, 125, 6800), sr, 0.019, 0.43, 2.2);
+  const base = 0.16 + 0.5 * clamp(amount, 0, 1);
+  const side = 0.45 + 0.55 * clamp(width, 0, 1);
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const chorus = chorusRanges.some(r => t >= r.start && t <= r.end);
+    const gain = base * (chorus ? 1.35 : 0.82);
+    const common = (left[i] + right[i]) * 0.5;
+    out.channels[0][i] = gain * (common + side * (left[i] - common));
+    out.channels[1][i] = gain * (common + side * (right[i] - common));
+  }
+  return out;
+}
+
+/** Armonie in scala: terza e quinta diatoniche dalla voce, mai note inventate fuori tonalità. */
+export function makeHarmonies(vocal: Pcm, key: DetectedKey, amount: number): Pcm {
+  const sr = vocal.sampleRate; const n = framesOf(vocal); const out = blank(sr, n);
+  if (amount <= 0 || !n) return out;
+  const third = autotunePcm(vocal, { key, amount: 1, speed: 0.72, harmonySteps: 2 }).pcm;
+  const fifth = autotunePcm(vocal, { key, amount: 1, speed: 0.72, harmonySteps: 4 }).pcm;
+  const gain = 0.08 + 0.34 * clamp(amount, 0, 1);
+  for (let i = 0; i < n; i++) {
+    const t3 = (third.channels[0][i] + (third.channels[1]?.[i] ?? third.channels[0][i])) / 2;
+    const t5 = (fifth.channels[0][i] + (fifth.channels[1]?.[i] ?? fifth.channels[0][i])) / 2;
+    out.channels[0][i] = gain * (t3 * 0.82 + t5 * 0.34);
+    out.channels[1][i] = gain * (t3 * 0.34 + t5 * 0.82);
+  }
+  return out;
+}
+
+type Phrase = { start: number; end: number; peak: number };
+export function vocalPhrases(vocal: Pcm): Phrase[] {
+  const sr = vocal.sampleRate; const m = mono(vocal);
+  const hop = Math.max(1, Math.round(sr * 0.02));
+  const rms: number[] = [];
+  for (let i = 0; i < m.length; i += hop) {
+    let e = 0; const end = Math.min(m.length, i + hop);
+    for (let j = i; j < end; j++) e += m[j] * m[j];
+    rms.push(Math.sqrt(e / Math.max(1, end - i)));
+  }
+  const sorted = [...rms].sort((a, b) => a - b);
+  const noise = sorted[Math.floor(sorted.length * 0.1)] ?? 0;
+  const peak = Math.max(...rms, 0);
+  const threshold = Math.min(peak * 0.35, Math.max(0.008, noise * 2.2, peak * 0.12));
+  const phrases: Phrase[] = [];
+  let start = -1; let last = -1; let phrasePeak = 0;
+  for (let i = 0; i <= rms.length; i++) {
+    const active = i < rms.length && rms[i] >= threshold;
+    if (active) {
+      if (start < 0) start = i;
+      last = i; phrasePeak = Math.max(phrasePeak, rms[i]);
+    } else if (start >= 0 && (i - last > 7 || i === rms.length)) {
+      const s = start * hop / sr; const e = (last + 1) * hop / sr;
+      if (e - s >= 0.18) phrases.push({ start: s, end: e, peak: phrasePeak });
+      start = -1; phrasePeak = 0;
+    }
+  }
+  if (!phrases.length && peak > 0.004) {
+    const idx = rms.indexOf(peak);
+    phrases.push({ start: Math.max(0, idx * hop / sr - 0.25), end: Math.min(m.length / sr, idx * hop / sr + 0.45), peak });
+  }
+  return phrases;
+}
+
+function addFragment(out: Pcm, source: Float32Array, event: ProductionEvent, gain: number, pitch: number) {
+  const sr = out.sampleRate;
+  const srcStart = Math.round(event.sourceStart * sr);
+  const srcEnd = Math.min(source.length, Math.round(event.sourceEnd * sr));
+  const dstStart = Math.round(event.start * sr);
+  const length = Math.min(srcEnd - srcStart, Math.round((event.end - event.start) * sr));
+  const panL = Math.cos((event.pan + 1) * Math.PI / 4);
+  const panR = Math.sin((event.pan + 1) * Math.PI / 4);
+  let lpL = 0, lpR = 0;
+  const lp = 1 - Math.exp(-2 * Math.PI * 7200 / sr);
+  for (let i = 0; i < length; i++) {
+    const pos = srcStart + i * pitch;
+    const j = Math.floor(pos); const f = pos - j;
+    if (j >= srcEnd) break;
+    const raw = source[j] * (1 - f) + (source[j + 1] ?? 0) * f;
+    const fade = Math.min(1, i / (sr * 0.012), (length - i) / (sr * 0.035));
+    const v = raw * gain * Math.max(0, fade);
+    lpL += lp * (v * panL - lpL); lpR += lp * (v * panR - lpR);
+    const d = dstStart + i;
+    if (d >= 0 && d < out.channels[0].length) {
+      out.channels[0][d] += lpL;
+      out.channels[1][d] += lpR;
+      // Eco breve a tempo musicale: due ripetizioni più piano, non copre la principale.
+      const echo = Math.round(sr * 0.16);
+      if (d + echo < out.channels[0].length) { out.channels[0][d + echo] += lpL * 0.22; out.channels[1][d + echo] += lpR * 0.18; }
+    }
+  }
+}
+
+/**
+ * Sporche sempre create se richieste: frammenti reali finali di frase o
+ * ultima parola allineata, ripetuti nei vuoti con pan/pitch/EQ/eco diversi.
+ * Se la voce è muta lancia errore: mai consegnare in silenzio senza sporche.
+ */
+export function makeSporche(args: {
+  vocal: Pcm; amount: SporcheAmount; bpm?: number; alignment?: TakeAlignment;
+  chorusRanges?: { start: number; end: number }[];
+}): { pcm: Pcm; events: ProductionEvent[] } {
+  const sr = args.vocal.sampleRate; const n = framesOf(args.vocal); const out = blank(sr, n);
+  const m = mono(args.vocal);
+  if (!n || pcmPeak(args.vocal) < 0.0005)
+    throw new Error('Hai scelto “Crea le sporche”, ma nella voce separata non trovo audio da usare: non consegno un risultato senza sporche.');
+  const phrases = vocalPhrases(args.vocal);
+  const beatSec = 60 / clamp(args.bpm || 140, 40, 260);
+  const wanted = args.amount === 'poche' ? 0.45 : args.amount === 'tante' ? 1 : 0.72;
+  const events: ProductionEvent[] = [];
+  const alignedEnds = (args.alignment?.bars ?? []).flatMap(bar => {
+    const words = bar.words.filter(w => w.matched);
+    const last = words[words.length - 1];
+    return last ? [{ start: bar.start, end: bar.end, wordStart: last.start, wordEnd: last.end, label: last.text }] : [];
+  });
+  const candidates = alignedEnds.length
+    ? alignedEnds.map(x => ({ phraseStart: x.start, phraseEnd: x.end, fragStart: Math.max(x.start, x.wordStart - 0.08), fragEnd: x.wordEnd, label: x.label }))
+    : phrases.map((p, i) => ({
+      phraseStart: p.start, phraseEnd: p.end,
+      fragStart: Math.max(p.start, p.end - clamp((p.end - p.start) * 0.34, 0.28, 0.85)),
+      fragEnd: p.end, label: `finale frase ${i + 1}`,
+    }));
+  candidates.forEach((c, idx) => {
+    const chorus = (args.chorusRanges ?? []).some(r => c.phraseEnd >= r.start && c.phraseEnd <= r.end);
+    const keep = chorus || ((idx * 37) % 100) / 100 < wanted;
+    if (!keep && candidates.length > 2) return;
+    const fragLen = clamp(c.fragEnd - c.fragStart, 0.18, 0.95);
+    const gapStart = c.phraseEnd + Math.min(0.09, beatSec * 0.12);
+    const nextStart = candidates[idx + 1]?.phraseStart ?? n / sr;
+    const rawAvailable = Math.min(fragLen, nextStart - gapStart - 0.03, n / sr - gapStart);
+    const available = Math.max(0.16, rawAvailable);
+    const start = rawAvailable < 0.16
+      ? Math.max(c.phraseStart, Math.min(c.phraseEnd - 0.18, n / sr - 0.22))
+      : gapStart;
+    events.push({
+      start, end: Math.min(n / sr, start + Math.max(0.16, available)),
+      sourceStart: c.fragEnd - fragLen, sourceEnd: c.fragEnd,
+      label: c.label, pan: idx % 2 ? 0.62 : -0.62,
+    });
+    if (args.amount === 'tante' && (chorus || idx % 2 === 0)) {
+      const secondStart = start + Math.max(0.18, available * 0.72);
+      if (secondStart + 0.16 < n / sr) events.push({
+        start: secondStart, end: Math.min(n / sr, secondStart + available * 0.72),
+        sourceStart: c.fragEnd - fragLen, sourceEnd: c.fragEnd,
+        label: `${c.label} · eco`, pan: idx % 2 ? -0.45 : 0.45,
+      });
+    }
+  });
+  if (!events.length) {
+    const p = phrases[0];
+    if (!p) throw new Error('Hai scelto “Crea le sporche”, ma non trovo frasi vocali utilizzabili: non consegno un risultato senza sporche.');
+    events.push({ start: Math.min(n / sr - 0.2, p.end + 0.05), end: Math.min(n / sr, p.end + 0.55), sourceStart: Math.max(p.start, p.end - 0.5), sourceEnd: p.end, label: 'finale frase', pan: -0.55 });
+  }
+  const source = filtered(m, sr, 130, 7600);
+  const normalize = clamp(0.32 / Math.max(0.001, pcmPeak(args.vocal)), 0.45, 8);
+  events.forEach((event, i) => addFragment(out, source, event, 0.52 * normalize, i % 2 ? 1.035 : 0.972));
+  if (pcmPeak(out) === 0 && phrases.length) {
+    const p = [...phrases].sort((a, b) => b.peak - a.peak)[0];
+    const fallback: ProductionEvent = {
+      start: Math.max(p.start, Math.min(p.end - 0.2, n / sr - 0.55)),
+      end: Math.min(n / sr, Math.max(p.start, Math.min(p.end - 0.2, n / sr - 0.55)) + 0.5),
+      sourceStart: Math.max(p.start, p.end - 0.5), sourceEnd: p.end,
+      label: 'finale frase', pan: -0.55,
+    };
+    events.push(fallback);
+    addFragment(out, source, fallback, 0.52 * normalize, 0.972);
+  }
+  const peak0=pcmPeak(out); if(peak0>0 && (peak0<0.16 || pcmRms(out)<0.004)){const g=0.18/Math.max(peak0,0.0001); out.channels.forEach(c=>{for(let i=0;i<c.length;i++)c[i]=Math.max(-0.92,Math.min(0.92,c[i]*g));});}
+  if (!events.length || pcmPeak(out) < 0.03)
+    throw new Error('Hai scelto “Crea le sporche”, ma le sporche create risultano troppo deboli: mi fermo invece di consegnare senza.');
+  return { pcm: out, events };
+}
+
+export function generateProductionLayers(args: {
+  vocal: Pcm; key: DetectedKey; settings: ProductionSettings; bpm?: number;
+  alignment?: TakeAlignment; chorusRanges?: { start: number; end: number }[];
+}): ProductionLayers {
+  const s = args.settings;
+  const doubles = s.doubles ? makeDoubles(args.vocal, s.doublesAmount, s.doublesWidth, args.chorusRanges) : blank(args.vocal.sampleRate, framesOf(args.vocal));
+  const harmonies = s.harmonies ? makeHarmonies(args.vocal, args.key, s.harmoniesAmount) : blank(args.vocal.sampleRate, framesOf(args.vocal));
+  const sporche = s.sporche
+    ? makeSporche({ vocal: args.vocal, amount: s.sporcheAmount, bpm: args.bpm, alignment: args.alignment, chorusRanges: args.chorusRanges })
+    : { pcm: blank(args.vocal.sampleRate, framesOf(args.vocal)), events: [] as ProductionEvent[] };
+  return {
+    doubles, harmonies, sporche: sporche.pcm, sporcheEvents: sporche.events,
+    metrics: {
+      doublesRms: pcmRms(doubles), harmoniesRms: pcmRms(harmonies),
+      sporcheRms: pcmRms(sporche.pcm), sporchePeak: pcmPeak(sporche.pcm),
+    },
+  };
+}

@@ -14,6 +14,7 @@ import java.io.RandomAccessFile;
 import java.nio.FloatBuffer;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -73,7 +74,7 @@ public class SediciSeparationPlugin extends Plugin {
     }
 
     private String safeId(String value) throws Exception {
-        if (value == null || !value.matches("[a-f0-9]{16,64}"))
+        if (value == null || !value.matches("[A-Za-z0-9-]{16,80}"))
             throw new Exception("Identificativo lavoro non valido");
         return value;
     }
@@ -92,6 +93,14 @@ public class SediciSeparationPlugin extends Plugin {
 
     private synchronized File ensureModelFile() throws Exception {
         if (modelFile != null && modelFile.length() == MODEL_BYTES) return modelFile;
+        File existingRoot = new File(getContext().getFilesDir(), "sedici-separation-model");
+        File existing = new File(existingRoot, MODEL_NAME);
+        File existingMarker = new File(existingRoot, ".sedici-ready");
+        if (existing.length() == MODEL_BYTES && existingMarker.isFile()
+                && MODEL_SHA256.equals(sha256(existing))) {
+            modelFile = existing;
+            return existing;
+        }
         File root = new File(getContext().getFilesDir(), "sedici-separation-model");
         root.mkdirs();
         File target = new File(root, MODEL_NAME);
@@ -123,12 +132,13 @@ public class SediciSeparationPlugin extends Plugin {
         if (session == null) {
             progress(0.08, "Carico UVR-MDX-NET sul telefono");
             environment = OrtEnvironment.getEnvironment();
-            OrtSession.SessionOptions options = new OrtSession.SessionOptions();
             int threads = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));
-            options.setIntraOpNumThreads(threads);
-            options.setInterOpNumThreads(1);
-            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
-            session = environment.createSession(ensureModelFile().getAbsolutePath(), options);
+            try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
+                options.setIntraOpNumThreads(threads);
+                options.setInterOpNumThreads(1);
+                options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+                session = environment.createSession(ensureModelFile().getAbsolutePath(), options);
+            }
         }
         return session;
     }
@@ -137,7 +147,6 @@ public class SediciSeparationPlugin extends Plugin {
     public void prepareModel(PluginCall call) {
         currentJob = executor.submit(() -> {
             try {
-                cancelled.set(false);
                 ensureSession();
                 JSObject result = new JSObject();
                 result.put("ready", true);
@@ -167,7 +176,9 @@ public class SediciSeparationPlugin extends Plugin {
             next.input = new File(next.dir, "input.pcm16");
             job = next;
             cancelled.set(false);
-            boolean cached = stemFile(next, "vocals").length() == (long) next.frames * 4
+            pruneSeparationCache(next.cacheDir);
+            boolean cached = new File(next.cacheDir, "done.txt").isFile()
+                    && stemFile(next, "vocals").length() == (long) next.frames * 4
                     && stemFile(next, "beat").length() == (long) next.frames * 4;
             JSObject result = new JSObject();
             result.put("cached", cached);
@@ -178,6 +189,31 @@ public class SediciSeparationPlugin extends Plugin {
         }
     }
 
+    private long folderBytes(File file) {
+        if (file == null || !file.exists()) return 0;
+        if (!file.isDirectory()) return file.length();
+        long total = 0; File[] children = file.listFiles();
+        if (children != null) for (File child : children) total += folderBytes(child);
+        return total;
+    }
+    private void deleteTree(File file) {
+        if (file.isDirectory()) { File[] c=file.listFiles(); if(c!=null) for(File x:c) deleteTree(x); }
+        file.delete();
+    }
+    private void pruneSeparationCache(File keep) {
+        try {
+            File root = keep.getParentFile(); File[] dirs = root == null ? null : root.listFiles();
+            if (dirs == null) return;
+            java.util.Arrays.sort(dirs, (a,b)->Long.compare(a.lastModified(), b.lastModified()));
+            long total = 0; for (File d: dirs) total += folderBytes(d);
+            long limit = 700L*1024L*1024L;
+            for (File d: dirs) {
+                if (total <= limit) break;
+                if (d.getCanonicalPath().equals(keep.getCanonicalPath())) continue;
+                long bytes=folderBytes(d); deleteTree(d); total-=bytes;
+            }
+        } catch (Exception ignored) {}
+    }
     private File stemFile(Job current, String stem) {
         return new File(current.cacheDir, stem + ".pcm16");
     }
@@ -187,7 +223,7 @@ public class SediciSeparationPlugin extends Plugin {
         try {
             if (job == null || !job.id.equals(safeId(call.getString("jobId", ""))))
                 throw new Exception("Lavoro di separazione non attivo");
-            long offset = call.getLong("offset", -1L);
+            long offset = call.getData().optLong("offset", -1L);
             byte[] data = Base64.decode(call.getString("dataBase64", ""), Base64.DEFAULT);
             if (offset < 0 || offset + data.length > (long) job.frames * 4)
                 throw new Exception("Blocco audio fuori dai limiti");
@@ -203,7 +239,14 @@ public class SediciSeparationPlugin extends Plugin {
 
     @PluginMethod
     public void cancel(PluginCall call) {
-        cancelled.set(true);
+        try {
+            String requested = call.getString("jobId", "");
+            // Annulla solo il lavoro richiesto: un abort vecchio non deve
+            // fermare una separazione nuova già partita.
+            if (requested == null || requested.isEmpty()
+                    || (job != null && job.id.equals(safeId(requested))))
+                cancelled.set(true);
+        } catch (Exception ignored) {}
         call.resolve();
     }
 
@@ -223,10 +266,10 @@ public class SediciSeparationPlugin extends Plugin {
             if (job == null || !job.id.equals(safeId(call.getString("jobId", ""))))
                 throw new Exception("Lavoro di separazione non attivo");
             String stem = "beat".equals(call.getString("stem", "")) ? "beat" : "vocals";
-            long offset = call.getLong("offset", -1L);
+            long offset = call.getData().optLong("offset", -1L);
             int length = call.getInt("length", 0);
             File file = stemFile(job, stem);
-            if (offset < 0 || length <= 0 || length > 1024 * 1024 || offset + length > file.length())
+            if (offset < 0 || length <= 0 || length > 96 * 1024 || offset + length > file.length())
                 throw new Exception("Lettura stem fuori dai limiti");
             byte[] data = new byte[length];
             try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
@@ -253,78 +296,90 @@ public class SediciSeparationPlugin extends Plugin {
 
     @PluginMethod
     public void process(PluginCall call) {
+        final String requestedId;
+        try { requestedId = safeId(call.getString("jobId", "")); }
+        catch (Exception e) { call.reject(e.getMessage(), e); return; }
         currentJob = executor.submit(() -> {
+            Job current = job;
             try {
-                if (job == null) throw new Exception("Lavoro di separazione non attivo");
-                cancelled.set(false);
-                File vocalsFile = stemFile(job, "vocals");
-                File beatFile = stemFile(job, "beat");
-                List<Integer> starts = chunkStarts(job.frames);
-                if (vocalsFile.length() == (long) job.frames * 4 && beatFile.length() == (long) job.frames * 4) {
+                if (current == null || !current.id.equals(requestedId)) throw new Exception("Lavoro di separazione non attivo");
+                if (cancelled.get()) throw new Exception("Separazione annullata");
+                File vocalsFile = stemFile(current, "vocals");
+                File beatFile = stemFile(current, "beat");
+                File doneMarker = new File(current.cacheDir, "done.txt");
+                List<Integer> starts = chunkStarts(current.frames);
+                if (doneMarker.isFile() && vocalsFile.length() == (long) current.frames * 4 && beatFile.length() == (long) current.frames * 4) {
                     progress(0.86, "Uso la separazione già pronta dalla cache");
-                    resolveProcess(call, starts.size(), starts.size());
+                    resolveProcess(call, current, starts.size(), starts.size());
                     return;
                 }
-                if (job.input.length() != (long) job.frames * 4)
+                if (current.input.length() != (long) current.frames * 4)
                     throw new Exception("Traccia incompleta nel motore offline");
                 ensureSession();
-                float[][] vocalAcc = new float[2][job.frames];
-                float[] weights = new float[job.frames];
+                int windowSize = CHUNK + STEP;
+                float[][] vocalAcc = new float[2][windowSize];
+                float[] weights = new float[windowSize];
+                int windowStart = 0;
                 int reused = 0;
-                for (int index = 0; index < starts.size(); index++) {
-                    if (cancelled.get()) throw new Exception("Separazione annullata");
-                    int start = starts.get(index);
-                    int length = Math.min(CHUNK, job.frames - start);
-                    File checkpoint = new File(job.cacheDir, "chunk-" + index + ".pcm16");
-                    float[][] chunkVocals;
-                    if (checkpoint.length() == (long) CHUNK * 4) {
-                        chunkVocals = readPcm16(checkpoint, CHUNK);
-                        reused++;
-                        progress(0.12 + 0.68 * (index + 1.0) / starts.size(),
-                                "Riprendo blocco " + (index + 1) + " di " + starts.size());
-                    } else {
-                        float[][] mix = readInputChunk(start);
-                        chunkVocals = separateChunk(mix, "professionale".equals(job.quality));
-                        writePcm16(checkpoint, chunkVocals, CHUNK);
-                        progress(0.12 + 0.68 * (index + 1.0) / starts.size(),
-                                "Separo beat e voce · blocco " + (index + 1) + " di " + starts.size());
-                    }
-                    boolean first = index == 0;
-                    boolean last = index == starts.size() - 1;
-                    for (int i = 0; i < length; i++) {
-                        float w = (float) overlapWeight(i, CHUNK, FADE, first, last);
-                        if (w == 0) continue;
-                        weights[start + i] += w;
-                        vocalAcc[0][start + i] += chunkVocals[0][i] * w;
-                        vocalAcc[1][start + i] += chunkVocals[1][i] * w;
-                    }
-                }
-                progress(0.82, "Ricostruisco voce e beat senza click");
-                float[][] vocals = new float[2][job.frames];
-                float[][] beat = new float[2][job.frames];
-                try (RandomAccessFile input = new RandomAccessFile(job.input, "r")) {
-                    byte[] raw = new byte[8192 * 4];
-                    int frame = 0;
-                    while (frame < job.frames) {
-                        int count = Math.min(8192, job.frames - frame);
-                        input.readFully(raw, 0, count * 4);
-                        for (int i = 0; i < count; i++) {
-                            int at = frame + i;
-                            float denom = Math.max(1e-6f, weights[at]);
-                            for (int ch = 0; ch < 2; ch++) {
-                                int p = (i * 2 + ch) * 2;
-                                float mix = (short) ((raw[p] & 0xff) | (raw[p + 1] << 8)) / 32768f;
-                                vocals[ch][at] = vocalAcc[ch][at] / denom;
-                                beat[ch][at] = (float) (mix - vocals[ch][at] * COMPENSATE);
-                            }
+                File vocalsTmp = new File(current.cacheDir, "vocals.pcm16.tmp");
+                File beatTmp = new File(current.cacheDir, "beat.pcm16.tmp");
+                try (RandomAccessFile input = new RandomAccessFile(current.input, "r");
+                     RandomAccessFile vocalsOut = new RandomAccessFile(vocalsTmp, "rw");
+                     RandomAccessFile beatOut = new RandomAccessFile(beatTmp, "rw")) {
+                    vocalsOut.setLength((long) current.frames * 4);
+                    beatOut.setLength((long) current.frames * 4);
+                    for (int index = 0; index < starts.size(); index++) {
+                        if (cancelled.get()) throw new Exception("Separazione annullata");
+                        int start = starts.get(index);
+                        int length = Math.min(CHUNK, current.frames - start);
+                        File checkpoint = new File(current.cacheDir, "chunk-" + index + ".pcm16");
+                        float[][] chunkVocals;
+                        if (checkpoint.length() == (long) CHUNK * 4) {
+                            chunkVocals = readPcm16(checkpoint, CHUNK);
+                            reused++;
+                            progress(0.12 + 0.68 * (index + 1.0) / starts.size(),
+                                    "Riprendo blocco " + (index + 1) + " di " + starts.size());
+                        } else {
+                            float[][] mix = readInputChunk(current, start);
+                            chunkVocals = separateChunk(mix, "professionale".equals(current.quality));
+                            writePcm16(checkpoint, chunkVocals, CHUNK);
+                            progress(0.12 + 0.68 * (index + 1.0) / starts.size(),
+                                    "Separo beat e voce · blocco " + (index + 1) + " di " + starts.size());
                         }
-                        frame += count;
+                        boolean first = index == 0;
+                        boolean last = index == starts.size() - 1;
+                        int offset = start - windowStart;
+                        for (int i = 0; i < length; i++) {
+                            float w = (float) overlapWeight(i, CHUNK, FADE, first, last);
+                            if (w == 0) continue;
+                            weights[offset + i] += w;
+                            vocalAcc[0][offset + i] += chunkVocals[0][i] * w;
+                            vocalAcc[1][offset + i] += chunkVocals[1][i] * w;
+                        }
+                        int flushTo = last ? current.frames : starts.get(index + 1);
+                        flushSeparationWindow(input, vocalsOut, beatOut, vocalAcc, weights, windowStart, flushTo);
+                        int shift = flushTo - windowStart;
+                        if (shift > 0 && !last) {
+                            int remain = windowSize - shift;
+                            for (int ch = 0; ch < 2; ch++) {
+                                System.arraycopy(vocalAcc[ch], shift, vocalAcc[ch], 0, remain);
+                                Arrays.fill(vocalAcc[ch], remain, windowSize, 0f);
+                            }
+                            System.arraycopy(weights, shift, weights, 0, remain);
+                            Arrays.fill(weights, remain, windowSize, 0f);
+                            windowStart = flushTo;
+                        }
                     }
                 }
-                writePcm16(vocalsFile, vocals, job.frames);
-                writePcm16(beatFile, beat, job.frames);
+                if (vocalsFile.exists()) vocalsFile.delete();
+                if (beatFile.exists()) beatFile.delete();
+                if (!vocalsTmp.renameTo(vocalsFile) || !beatTmp.renameTo(beatFile))
+                    throw new Exception("Salvataggio stem non riuscito");
+                try (FileOutputStream marker = new FileOutputStream(doneMarker)) {
+                    marker.write((current.cacheKey + ":" + current.frames).getBytes("UTF-8"));
+                }
                 progress(0.86, "Separazione completata");
-                resolveProcess(call, starts.size(), reused);
+                resolveProcess(call, current, starts.size(), reused);
             } catch (OutOfMemoryError e) {
                 call.reject("Memoria insufficiente per separare questa traccia: chiudi altre app o usa una traccia più corta.");
             } catch (Exception e) {
@@ -333,11 +388,38 @@ public class SediciSeparationPlugin extends Plugin {
         });
     }
 
-    private void resolveProcess(PluginCall call, int chunks, int reused) {
+    private void flushSeparationWindow(RandomAccessFile input, RandomAccessFile vocalsOut,
+            RandomAccessFile beatOut, float[][] vocalAcc, float[] weights,
+            int windowStart, int flushTo) throws Exception {
+        int count = flushTo - windowStart;
+        if (count <= 0) return;
+        byte[] raw = new byte[count * 4];
+        byte[] vocalsRaw = new byte[count * 4];
+        byte[] beatRaw = new byte[count * 4];
+        input.seek((long) windowStart * 4);
+        input.readFully(raw);
+        for (int i = 0; i < count; i++) {
+            float denom = Math.max(1e-6f, weights[i]);
+            for (int ch = 0; ch < 2; ch++) {
+                int pos = (i * 2 + ch) * 2;
+                float mix = (short) ((raw[pos] & 0xff) | (raw[pos + 1] << 8)) / 32768f;
+                float vocal = vocalAcc[ch][i] / denom;
+                float beat = (float) (mix - vocal * COMPENSATE);
+                short vv = (short) Math.round(Math.max(-1, Math.min(1, vocal)) * 32767);
+                short bb = (short) Math.round(Math.max(-1, Math.min(1, beat)) * 32767);
+                vocalsRaw[pos] = (byte) (vv & 0xff); vocalsRaw[pos + 1] = (byte) ((vv >> 8) & 0xff);
+                beatRaw[pos] = (byte) (bb & 0xff); beatRaw[pos + 1] = (byte) ((bb >> 8) & 0xff);
+            }
+        }
+        vocalsOut.seek((long) windowStart * 4); vocalsOut.write(vocalsRaw);
+        beatOut.seek((long) windowStart * 4); beatOut.write(beatRaw);
+    }
+
+    private void resolveProcess(PluginCall call, Job current, int chunks, int reused) {
         JSObject result = new JSObject();
         result.put("chunks", chunks);
         result.put("reusedChunks", reused);
-        result.put("frames", job.frames);
+        result.put("frames", current.frames);
         result.put("engine", "UVR-MDX-NET Voc FT · ONNX Runtime Android · offline");
         call.resolve(result);
     }
@@ -352,11 +434,11 @@ public class SediciSeparationPlugin extends Plugin {
         return w;
     }
 
-    private float[][] readInputChunk(int start) throws Exception {
+    private float[][] readInputChunk(Job current, int start) throws Exception {
         float[][] out = new float[2][CHUNK];
-        int available = Math.min(CHUNK, job.frames - start);
+        int available = Math.min(CHUNK, current.frames - start);
         byte[] raw = new byte[available * 4];
-        try (RandomAccessFile input = new RandomAccessFile(job.input, "r")) {
+        try (RandomAccessFile input = new RandomAccessFile(current.input, "r")) {
             input.seek((long) start * 4);
             input.readFully(raw);
         }
@@ -541,8 +623,8 @@ public class SediciSeparationPlugin extends Plugin {
         cancelled.set(true);
         if (currentJob != null) currentJob.cancel(true);
         executor.shutdownNow();
-        try { if (session != null) session.close(); } catch (Exception ignored) {}
-        try { if (environment != null) environment.close(); } catch (Exception ignored) {}
+        // Non chiudere sessione/environment mentre ONNX puo' ancora girare:
+        // OrtEnvironment e' singleton e la chiusura in race puo' crashare.
         super.handleOnDestroy();
     }
 }

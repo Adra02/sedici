@@ -25,6 +25,6 @@ export const RIMARIO_SOURCE = 'Parole italiane: pacchetto npm an-array-of-italia
 
 let cache: Promise<RhymeEntry[]> | null = null;
 export function loadRimario(): Promise<RhymeEntry[]> {
-  cache ??= import('an-array-of-italian-words').then(m => buildRhymeIndex(m.default, ENGLISH_RAP_WORDS));
+  cache ??= import('an-array-of-italian-words').then(m => buildRhymeIndex(m.default, ENGLISH_RAP_WORDS)).catch(e=>{cache=null;throw e});
   return cache;
 }

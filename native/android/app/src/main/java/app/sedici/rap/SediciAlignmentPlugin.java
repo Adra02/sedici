@@ -13,6 +13,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
 import java.io.FileOutputStream;
+import java.io.RandomAccessFile;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -44,6 +45,13 @@ public class SediciAlignmentPlugin extends Plugin {
     private Model model;
     private File modelDir;
     private Set<String> lexicon;
+    private File alignInput;
+    private java.util.List<String> alignGrammar;
+    private int alignSampleRate = 16000;
+    private long alignTotalBytes;
+    private String alignJobId;
+    private boolean alignActive;
+    private boolean alignRunning;
 
     private void progress(double ratio, String phase) {
         JSObject event = new JSObject();
@@ -76,12 +84,22 @@ public class SediciAlignmentPlugin extends Plugin {
         return total;
     }
 
+    private boolean modelFilesValid(File dir) {
+        if (dir == null) return false;
+        File marker = new File(dir, ".sedici-ready");
+        return marker.isFile()
+                && new File(dir, "am/final.mdl").length() > 1_000_000L
+                && new File(dir, "graph/HCLr.fst").length() > 1_000_000L
+                && new File(dir, "graph/Gr.fst").length() > 100_000L
+                && folderBytes(dir) >= 50_000_000L;
+    }
+
     private synchronized File ensureModelFiles() throws Exception {
-        if (modelDir != null && new File(modelDir, ".sedici-ready").exists()) return modelDir;
+        if (modelFilesValid(modelDir)) return modelDir;
         File root = new File(getContext().getFilesDir(), "sedici-vosk");
         File dir = new File(root, MODEL_NAME);
         File marker = new File(dir, ".sedici-ready");
-        if (!marker.exists()) {
+        if (!modelFilesValid(dir)) {
             progress(0.03, "Preparo il modello italiano offline");
             if (dir.exists()) deleteTree(dir);
             dir.mkdirs();
@@ -165,8 +183,141 @@ public class SediciAlignmentPlugin extends Plugin {
 
     @PluginMethod
     public void cancel(PluginCall call) {
-        cancelled.set(true);
+        String requested = call.getString("jobId", "");
+        if (requested == null || requested.isEmpty() || requested.equals(alignJobId)) {
+            cancelled.set(true);
+            if (!alignRunning) {
+                alignActive = false;
+                if (alignInput != null) alignInput.delete();
+            }
+        }
         call.resolve();
+    }
+
+
+    @PluginMethod
+    public void alignBegin(PluginCall call) {
+        try {
+            if (alignActive) throw new Exception("Un altro allineamento è già in corso");
+            String requestedJob = call.getString("jobId", "");
+            if (requestedJob == null || !requestedJob.matches("[A-Za-z0-9-]{8,80}"))
+                throw new Exception("Identificativo allineamento non valido");
+            alignJobId = requestedJob;
+            cancelled.set(false);
+            alignSampleRate = call.getInt("sampleRate", 16000);
+            if (alignSampleRate != 16000)
+                throw new Exception("Il motore offline accetta PCM a 16 kHz");
+            alignTotalBytes = call.getData().optLong("totalBytes", 0L);
+            if (alignTotalBytes <= 0 || alignTotalBytes % 2 != 0
+                    || alignTotalBytes > 16000L * 2 * 12 * 60)
+                throw new Exception("Durata audio fuori dai limiti sicuri");
+            JSArray grammarArray = call.getArray("grammar", new JSArray());
+            if (grammarArray.length() > 2000)
+                throw new Exception("Testo troppo lungo per la grammatica offline");
+            alignGrammar = new ArrayList<>();
+            long grammarChars = 0;
+            for (int i = 0; i < grammarArray.length(); i++) {
+                String phrase = grammarArray.optString(i, "").trim();
+                if (phrase.length() > 200) throw new Exception("Frase grammatica troppo lunga");
+                grammarChars += phrase.length();
+                if (grammarChars > 100000) throw new Exception("Grammatica offline troppo grande");
+                if (!phrase.isEmpty()) alignGrammar.add(phrase);
+            }
+            if (alignGrammar.isEmpty()) throw new Exception("Nessuna parola da riconoscere");
+            File dir = new File(getContext().getCacheDir(), "sedici-alignment");
+            dir.mkdirs();
+            alignInput = new File(dir, "input.pcm16");
+            if (alignInput.exists()) alignInput.delete();
+            alignInput.createNewFile();
+            alignActive = true;
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Avvio allineamento non riuscito: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void alignWrite(PluginCall call) {
+        try {
+            if (!alignActive || alignInput == null || cancelled.get())
+                throw new Exception("Allineamento non attivo o annullato");
+            long offset = call.getData().optLong("offset", -1L);
+            byte[] data = Base64.decode(call.getString("dataBase64", ""), Base64.DEFAULT);
+            if (offset < 0 || data.length > 96 * 1024 || offset + data.length > alignTotalBytes)
+                throw new Exception("Blocco audio fuori dai limiti del bridge");
+            try (RandomAccessFile file = new RandomAccessFile(alignInput, "rw")) {
+                file.seek(offset);
+                file.write(data);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Copia audio non riuscita: " + e.getMessage(), e);
+        }
+    }
+
+    @PluginMethod
+    public void alignFinish(PluginCall call) {
+        String requestedJob = call.getString("jobId", "");
+        if (!alignActive || requestedJob == null || !requestedJob.equals(alignJobId)) {
+            call.reject("Allineamento non attivo o già sostituito");
+            return;
+        }
+        alignRunning = true;
+        currentJob = executor.submit(() -> {
+            Recognizer recognizer = null;
+            try {
+                if (cancelled.get()) throw new Exception("Analisi annullata");
+                if (alignInput == null || alignInput.length() != alignTotalBytes)
+                    throw new Exception("Audio incompleto nel motore offline");
+                Model loadedModel = ensureModel();
+                Set<String> modelWords = ensureLexicon();
+                List<String> grammar = new ArrayList<>(alignGrammar == null ? new ArrayList<>() : alignGrammar);
+                Set<String> unknown = new HashSet<>();
+                for (String phrase : grammar) {
+                    if ("[unk]".equals(phrase)) continue;
+                    for (String word : phrase.split("\\s+"))
+                        if (!modelWords.isEmpty() && !modelWords.contains(word)) unknown.add(word);
+                }
+                if (!grammar.contains("[unk]")) grammar.add("[unk]");
+                recognizer = new Recognizer(loadedModel, alignSampleRate, new JSONArray(grammar).toString());
+                recognizer.setWords(true);
+                JSONArray allWords = new JSONArray();
+                StringBuilder allText = new StringBuilder();
+                byte[] part = new byte[32000];
+                long done = 0;
+                try (FileInputStream in = new FileInputStream(alignInput)) {
+                    int read;
+                    while ((read = in.read(part)) > 0) {
+                        if (cancelled.get()) { call.reject("Analisi annullata"); return; }
+                        if (recognizer.acceptWaveForm(part, read))
+                            appendResult(recognizer.getResult(), allWords, allText);
+                        done += read;
+                        progress(0.18 + 0.72 * Math.min(1, (double) done / Math.max(1, alignTotalBytes)), "Collego le parole al testo");
+                    }
+                }
+                appendResult(recognizer.getFinalResult(), allWords, allText);
+                // unknownWords reale senza words.txt: token [unk] segnalano
+                // parole non riconosciute; il layer TS le mappa sul testo atteso.
+                for (int i = 0; i < allWords.length(); i++) {
+                    JSONObject w = allWords.optJSONObject(i);
+                    if (w != null && "[unk]".equals(w.optString("word", ""))) unknown.add("[unk]");
+                }
+                JSObject result = new JSObject();
+                result.put("words", allWords);
+                result.put("text", allText.toString().trim());
+                result.put("unknownWords", new JSONArray(new ArrayList<>(unknown)));
+                result.put("engine", "Vosk Android offline");
+                result.put("model", MODEL_NAME);
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject("Riconoscimento parole non riuscito: " + e.getMessage(), e);
+            } finally {
+                if (recognizer != null) recognizer.close();
+                if (alignInput != null) alignInput.delete();
+                alignRunning = false;
+                alignActive = false;
+            }
+        });
     }
 
     @PluginMethod
@@ -177,6 +328,7 @@ public class SediciAlignmentPlugin extends Plugin {
                 cancelled.set(false);
                 String pcmBase64 = call.getString("pcmBase64", "");
                 int sampleRate = call.getInt("sampleRate", 16000);
+                if (sampleRate != 16000) throw new Exception("Il motore offline accetta PCM a 16 kHz");
                 JSArray grammarArray = call.getArray("grammar", new JSArray());
                 if (pcmBase64 == null || pcmBase64.length() == 0) {
                     call.reject("Audio vuoto: niente da allineare");
@@ -261,7 +413,8 @@ public class SediciAlignmentPlugin extends Plugin {
         cancelled.set(true);
         if (currentJob != null) currentJob.cancel(true);
         executor.shutdownNow();
-        if (model != null) model.close();
+        // Non chiudere il modello mentre un job nativo puo' ancora usarlo:
+        // il processo/activity in chiusura lo rilascia senza use-after-close.
         super.handleOnDestroy();
     }
 }

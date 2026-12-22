@@ -3,7 +3,7 @@ import {
   AttackAnchor, AudioSource, AutotuneScope, Beat, BeatEdit, Clip, Material, Project, RecordTarget, RhymeEntry, STUDIO_PRESETS, StudioPreset, StudioScale, defaultBeatEdit, normalizeBeatEdit,
   TRACK_KINDS, Track, TrackKind, assistantSuggestions, attackKey, barSeconds, defaultStudioSettings,
   autotuneActiveAt, groupAtLine, lastWord, makeBackup, makeTrack, normalizeProject, parseLyrics, peaks,
-  replaceLastWordOnLine, searchRhymes, splitClip, syllables, toText, trimClip, uid,
+  replaceLastWordOnLine, searchRhymes, splitClip, studioProcessingActive, syllables, toText, trimClip, uid,
 } from './core';
 import {
   anchorFor, buildTimeline, clearAttack, groupTimelineRange, mergeAutomaticAttacks,
@@ -11,7 +11,9 @@ import {
   setAttackLocked, snapToTimeline, targetKey, timelineBarAt, timelineGroupAt,
   type AttackTarget,
 } from './attacks';
-import { renderStudioMix, studioCacheKey, type StudioAnalysis } from './studioFx';
+import { detectKey, renderStudioMix, studioCacheKey, type StudioAnalysis } from './studioFx';
+import ProductionChoices from './ProductionChoices';
+import { generateProductionLayers } from './production';
 import {
   activeAlignmentBars, applyAlignmentToAttacks, confirmAlignment, defaultRecordTarget,
   emptyVoiceTraining, forcedAlignTake, grammarForTarget, learnFromConfirmedAlignment,
@@ -39,6 +41,7 @@ type Version = { id: string; projectId: string; at: number; data: Project; kind?
 type LoopRange = { start: number; end: number; label: string };
 const fmt = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
 const fmtMs = (s: number) => `${fmt(s)}.${Math.floor((Math.max(0, s) % 1) * 10)}`;
+const mixChannels=(buffer:AudioBuffer)=>{const out=new Float32Array(buffer.length);for(let ch=0;ch<buffer.numberOfChannels;ch++){const d=buffer.getChannelData(ch);for(let i=0;i<d.length;i++)out[i]=Math.max(out[i],Math.abs(d[i]));}return out;};
 
 export default function Studio({ initial, beat, back, fail, notice }: {
   initial: Project; beat: Beat; back: () => void; fail: (e: unknown) => void; notice: (s: string) => void;
@@ -64,6 +67,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const [selectedTrack, setSelectedTrack] = useState<string | undefined>(p.tracks[0]?.id);
   const [selectedClip, setSelectedClip] = useState<string>();
   const [zoom, setZoom] = useState(18);
+  const [showAllTracks, setShowAllTracks] = useState(false);
   const [snapOn, setSnapOn] = useState(true);
   const [punchIn, setPunchIn] = useState<number>();
   const [punchOut, setPunchOut] = useState<number>();
@@ -98,6 +102,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const [mixPreviewPreset, setMixPreviewPreset] = useState<StudioPreset>();
   const [finalCheck, setFinalCheck] = useState<FinalExportAnalysis>();
   const [finalCheckBusy, setFinalCheckBusy] = useState(false);
+  const [abMode, setAbMode] = useState<'scelto' | 'grezzo' | 'originale'>('scelto');
   const parsed = useMemo(() => parseLyrics(p.text), [p.text]);
   const timeline = useMemo(() => buildTimeline(parsed, p.bpm, p.attacks, p.offset, activeAlignmentBars(p)), [parsed, p.bpm, p.attacks, p.offset, p.tracks]);
   const currentGroup = groupAtLine(parsed, cursorLine);
@@ -121,8 +126,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const rafRef = useRef(0);
   const streamRef = useRef<MediaStream>();
   const recorderRef = useRef<MediaRecorder>();
-  const chunksRef = useRef<Blob[]>([]);
-  const recRef = useRef<{ trackId: string; startPos: number; loop?: LoopRange; punchOut?: number; takeGroup: string; target?: RecordTarget }>();
+  const micPromiseRef = useRef<Promise<MediaStream>>(); const meterRafRef = useRef(0); const micNodesRef = useRef<AudioNode[]>([]); const takeSeqRef = useRef(0); const latestTakeSeqRef = useRef(new Map<string, number>()); const selectedTrackRef = useRef(selectedTrack); selectedTrackRef.current = selectedTrack; const monitorRef = useRef(monitor); monitorRef.current = monitor; const warnedSourcesRef = useRef(new Set<string>()); const renderPromiseRef = useRef(new Map<string, Promise<{pcm:Pcm;buffer?:AudioBuffer;info:{analysis:StudioAnalysis;lufs:number;truePeakDb:number}}>>());
+  const recRef = useRef<{ trackId: string; startPos: number; loop?: LoopRange; punchOut?: number; takeGroup: string; target?: RecordTarget; seq?: number }>();
   const alignmentAbortRef = useRef<AbortController>();
   const voiceTrainingRef = useRef(voiceTraining); voiceTrainingRef.current = voiceTraining;
   const timersRef = useRef<number[]>([]);
@@ -137,7 +142,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const lyricsRef = useRef<HTMLTextAreaElement>(null);
   const studioCacheRef = useRef(new Map<string, { pcm: Pcm; buffer?: AudioBuffer; info: { analysis: StudioAnalysis; lufs: number; truePeakDb: number } }>());
   const renderAbortRef = useRef<AbortController>();
-  const abPreviousRef = useRef<{ enabled: boolean; autotuneEnabled: boolean }>();
+  const renderControllersRef = useRef(new Map<string, AbortController>());
+  const failRef = useRef(fail); failRef.current = fail;
+  const saveSeqRef = useRef(0);
+  const pastRef = useRef<Project[]>([]); pastRef.current = past;
+  const futureRef = useRef<Project[]>([]); futureRef.current = future;
+  const lastSnapRef = useRef('');
+  const sourceSigRef = useRef(new Map<string,string>());
+  const beatSigRef = useRef('');
+  const scrollByTabRef = useRef<Record<string, number>>({});
+  const previousTabRef = useRef<Tab>('scrivi');
   const attackAutoRef = useRef(false);
   const metroUntilRef = useRef(0);
   const masterGainRef = useRef<GainNode>();
@@ -154,13 +168,31 @@ export default function Studio({ initial, beat, back, fail, notice }: {
 
   useEffect(() => {
     db.all<Version>('versions').then(v => setVersions(v.filter(x => x.projectId === p.id && x.kind !== 'automatico').sort((a, b) => b.at - a.at))).catch(fail);
-    db.all<AudioSource>('recordings').then(s => setSources(s.filter(x => x.projectId === p.id))).catch(fail);
+    db.all<AudioSource>('recordings').then(s => setSources(s.filter(x => x.projectId === p.id || p.tracks.some(t => t.clips.some(c => c.sourceId === x.id))))).catch(fail);
     const profile = loadVoiceTrainingLocal();
     setVoiceTraining(profile); voiceTrainingRef.current = profile;
     const vv = window.visualViewport;
-    const onResize = () => document.body.classList.toggle('keyboard-open', !!vv && vv.height < window.innerHeight * 0.72);
-    vv?.addEventListener('resize', onResize); onResize();
-    return () => { vv?.removeEventListener('resize', onResize); document.body.classList.remove('keyboard-open'); stopTransport(); stopMic(); };
+    let maxViewportHeight = Math.max(window.innerHeight, vv?.height ?? 0);
+    let keyboardWasOpen = false;
+    const onResize = () => {
+      const el = document.activeElement;
+      const editing = el instanceof HTMLTextAreaElement
+        || (el instanceof HTMLInputElement && !['range','checkbox','file'].includes(el.type))
+        || el instanceof HTMLSelectElement;
+      maxViewportHeight = Math.max(maxViewportHeight, window.innerHeight, vv?.height ?? 0);
+      const shrunk = !!vv && (vv.height < maxViewportHeight * 0.86 || vv.offsetTop > 40);
+      // Su Android la WebView può ridimensionarsi insieme alla tastiera:
+      // se stai scrivendo su schermo piccolo nascondo player/nav comunque.
+      const smallTouch = window.innerWidth <= 760 && matchMedia('(pointer: coarse)').matches;
+      const open = editing && (shrunk || smallTouch);
+      document.body.classList.toggle('keyboard-open', open);
+      if (open && !keyboardWasOpen && el instanceof HTMLElement)
+        setTimeout(() => el.scrollIntoView({ block: 'center', behavior: 'smooth' }), 80);
+      keyboardWasOpen = open;
+    };
+    vv?.addEventListener('resize', onResize); vv?.addEventListener('scroll', onResize);
+    document.addEventListener('focusin', onResize); document.addEventListener('focusout', onResize); onResize();
+    return () => { vv?.removeEventListener('resize', onResize); vv?.removeEventListener('scroll', onResize); document.removeEventListener('focusin', onResize); document.removeEventListener('focusout', onResize); document.body.classList.remove('keyboard-open'); stopTransport(); stopMic(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.id]);
   // Pre-decodifica beat/voci all'apertura: Play non deve aspettare decode.
@@ -171,25 +203,32 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   }, [beat.id, sources.length]);
   // Render Studio pre-scaldato in idle (cache), senza bloccare l'apertura.
   useEffect(() => {
-    if (!p.studio.enabled && !p.studio.autotuneEnabled) return;
+    if (!studioProcessingActive(p.studio)) return;
     const id = setTimeout(() => {
-      if (!recording && !renderAbortRef.current)
+      if (!recording && renderControllersRef.current.size === 0)
         void ensureStudioRender('mix').catch(() => {});
     }, 2600);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.id, sources.length]);
+  useEffect(() => { setFinalCheck(undefined); }, [p]);
+  useEffect(() => { setAlignmentCorrections(alignmentClip?.alignment ? Object.fromEntries(alignmentClip.alignment.bars.map(b=>[b.bar,{start:b.start,end:b.end}])) : {}); }, [alignmentClip?.id]);
   useEffect(() => {
     if (!recordTarget && parsed.bars) setRecordTarget(defaultRecordTarget(parsed, timelineBarAt(timeline, playhead)?.bar ?? 1));
-    if (recordTarget && recordTarget.bars.some(b => b > parsed.bars)) setRecordTarget(defaultRecordTarget(parsed, 1));
+    if (recordTarget && (recordTarget.bars.some(b => b > parsed.bars) || !targetMatchesParsed(parsed, recordTarget))) setRecordTarget(defaultRecordTarget(parsed, 1));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [parsed.bars]);
+  }, [parsed]);
   useEffect(() => {
     if (firstSave.current) { firstSave.current = false; return; }
+    const seq = ++saveSeqRef.current;
     setSaveState('Salvataggio…');
-    const id = setTimeout(() => db.put(p).then(() => setSaveState('Salvato')).catch(e => { setSaveState('Non salvato'); fail(e); }), 300);
+    const id = setTimeout(() => db.put(p).then(() => {
+      if (saveSeqRef.current === seq) setSaveState('Salvato');
+    }).catch(e => {
+      if (saveSeqRef.current === seq) { setSaveState('Non salvato'); failRef.current(e); }
+    }), 300);
     return () => clearTimeout(id);
-  }, [p, fail]);
+  }, [p]);
   useEffect(() => { localStorage.setItem('sedici-latency-ms', String(latencyMs)); }, [latencyMs]);
   useEffect(() => {
     if (focusGroup >= parsed.groups.length) setFocusGroup(Math.max(0, parsed.groups.length - 1));
@@ -206,11 +245,22 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     if (!p.tracks.some(t => t.id === selectedTrack)) setSelectedTrack(p.tracks[0]?.id);
     if (selectedClip && !p.tracks.some(t => t.clips.some(c => c.id === selectedClip))) setSelectedClip(undefined);
   }, [p.tracks, selectedTrack, selectedClip]);
-  const flushSave = async () => {
-    try { await db.put(pRef.current); setSaveState('Salvato'); }
-    catch (e) { setSaveState('Non salvato'); fail(e); }
+  const flushSave = async (): Promise<boolean> => {
+    const seq = ++saveSeqRef.current;
+    try { await db.put(pRef.current); if (saveSeqRef.current === seq) setSaveState('Salvato'); return true; }
+    catch (e) { setSaveState('Non salvato'); fail(e); return false; }
   };
-  useEffect(() => { window.scrollTo({ top: 0 }); if (tab !== 'registra' && !recording) stopMic(); }, [tab, writeView, tool]);
+  useEffect(() => { const flush=()=>{ void db.put(pRef.current).catch(()=>{}); }; const vis=()=>{ if(document.hidden) flush(); }; window.addEventListener('pagehide',flush); document.addEventListener('visibilitychange',vis); return ()=>{window.removeEventListener('pagehide',flush);document.removeEventListener('visibilitychange',vis);}; }, []);
+  useEffect(() => {
+    const previous = previousTabRef.current;
+    if (previous !== tab) {
+      scrollByTabRef.current[previous] = window.scrollY;
+      previousTabRef.current = tab;
+      requestAnimationFrame(() => window.scrollTo({ top: scrollByTabRef.current[tab] ?? 0 }));
+    }
+    if (tab !== 'registra' && !recording) stopMic();
+  }, [tab, recording]);
+  useEffect(() => { window.scrollTo({ top: 0 }); }, [writeView, tool]);
   useEffect(() => {
     if (attackAutoRef.current) return;
     const hasGroup = p.attacks.some(a => a.kind === 'gruppo' || a.kind === 'barra');
@@ -226,11 +276,36 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       loadRimario().then(setRhymeIndex).catch(fail);
   }, [tab, tool, rhymeIndex, fail]);
 
-  const snap = () => setPast(h => (h.at(-1) && JSON.stringify(h.at(-1)) === JSON.stringify(pRef.current) ? h : [...h.slice(-99), structuredClone(pRef.current)]));
-  const edit = (fn: (d: Project) => void) => { const d = structuredClone(pRef.current); fn(d); d.updatedAt = Date.now(); pRef.current = d; setP(d); setFuture([]); };
+  const snap = () => {
+    const json = JSON.stringify(pRef.current);
+    if (json === lastSnapRef.current) return;
+    lastSnapRef.current = json;
+    const next = [...pastRef.current.slice(-49), structuredClone(pRef.current)];
+    pastRef.current = next; setPast(next);
+  };
+  const edit = (fn: (d: Project) => void, keepFuture = false) => {
+    const d = structuredClone(pRef.current); fn(d); d.updatedAt = Date.now();
+    pRef.current = d; setP(d);
+    if (!keepFuture) { futureRef.current = []; setFuture([]); }
+    draftPreviewRef.current = undefined; setAbMode('scelto');
+    setFinalCheck(undefined);
+  };
   const change = (fn: (d: Project) => void) => { snap(); edit(fn); };
-  const undo = () => { const last = past.at(-1); if (!last) return; setFuture(f => [structuredClone(pRef.current), ...f]); pRef.current = last; setP(last); setPast(past.slice(0, -1)); };
-  const redo = () => { const next = future[0]; if (!next) return; setPast(h => [...h, structuredClone(pRef.current)]); pRef.current = next; setP(next); setFuture(future.slice(1)); };
+  const syncDerived=(proj:Project)=>{ setBeatDraft(normalizeBeatEdit(proj.beatEdit,beat.duration)); setFinalCheck(undefined); setComparePreviewId(undefined); setMixPreviewPreset(undefined); draftPreviewRef.current=undefined; setAbMode('scelto'); setAlignmentCorrections({}); lastSnapRef.current=''; };
+  const undo = () => {
+    const last = pastRef.current.at(-1); if (!last) return; stopTransport();
+    const nextFuture = [structuredClone(pRef.current), ...futureRef.current].slice(0, 50);
+    futureRef.current = nextFuture; setFuture(nextFuture);
+    const nextPast = pastRef.current.slice(0, -1); pastRef.current = nextPast; setPast(nextPast);
+    pRef.current = last; setP(last); syncDerived(last);
+  };
+  const redo = () => {
+    const next = futureRef.current[0]; if (!next) return; stopTransport();
+    const nextPast = [...pastRef.current.slice(-49), structuredClone(pRef.current)];
+    pastRef.current = nextPast; setPast(nextPast);
+    const nextFuture = futureRef.current.slice(1); futureRef.current = nextFuture; setFuture(nextFuture);
+    pRef.current = next; setP(next); syncDerived(next);
+  };
 
   function getCtx() {
     ctxRef.current ??= new AudioContext();
@@ -246,19 +321,38 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     if (decodePromiseRef.current) return decodePromiseRef.current;
     const job = (async () => {
       const ctx = getCtx();
-      if (!beatBufRef.current) {
+      const beatSig = `${beat.id}:${beat.blob.size}:${beat.duration}:${beat.name}`;
+      if (!beatBufRef.current || beatSigRef.current !== beatSig) {
         try { beatBufRef.current = await ctx.decodeAudioData(await beat.blob.arrayBuffer()); }
         catch { throw new Error(`Il beat «${beat.name}» è corrotto o in un formato non leggibile da questa WebView.`); }
+        beatSigRef.current = beatSig;
         beatPcmRef.current = bufferToPcm(beatBufRef.current);
+        editedBeatRef.current = undefined;
       }
       getEditedBeatPcm();
       // Voci in parallelo, non una dopo l'altra al click Play.
-      await Promise.all(sources.filter(src => !sourceBufRef.current.has(src.id)).map(async src => {
+      const neededIds=new Set(pRef.current.tracks.flatMap(t=>t.clips.filter(c=>c.active!==false).map(c=>c.sourceId)));
+      let available = sources;
+      if ([...neededIds].some(id => !available.some(src => src.id === id))) {
+        const all = await db.all<AudioSource>('recordings').catch(() => [] as AudioSource[]);
+        const byId = new Map([...available, ...all].map(src => [src.id, src]));
+        available = [...byId.values()];
+        const referenced = available.filter(src => src.projectId === pRef.current.id || neededIds.has(src.id));
+        if (referenced.length !== sources.length) setSources(referenced);
+      }
+      await Promise.all(available.filter(src => {
+        if (!neededIds.has(src.id)) return false;
+        const sig = `${src.blob.size}:${src.duration}:${src.name}:${src.createdAt}`;
+        if (sourceBufRef.current.has(src.id) && sourceSigRef.current.get(src.id) === sig) return false;
+        sourceSigRef.current.set(src.id, sig);
+        return true;
+      }).map(async src => {
         try {
           const buf = await ctx.decodeAudioData(await src.blob.arrayBuffer());
           sourceBufRef.current.set(src.id, buf);
           sourcePcmRef.current.set(src.id, bufferToPcm(buf));
-        } catch { /* sorgente corrotta: resta in archivio, non blocca il progetto */ }
+          warnedSourcesRef.current.delete(src.id);
+        } catch { if(!warnedSourcesRef.current.has(src.id)){warnedSourcesRef.current.add(src.id); fail(new Error(`La registrazione «${src.name}» non è leggibile: resta salvata, ma non suonerà finché non la sostituisci o reimporti il backup.`));} }
       }));
     })();
     decodePromiseRef.current = job;
@@ -322,7 +416,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     return buffer;
   }
   function studioRenderKey(mode: 'mix' | 'voices' | 'stem', onlyTrackId: string | undefined, proj: Project) {
-    const sourceIds = [...new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)))];
+    const sourceIds = [...new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)))]
+      .map(id => `${id}:${sourceSigRef.current.get(id) ?? sources.find(src => src.id === id)?.blob.size ?? '?'}`);
     return studioCacheKey({ project: proj, mode, onlyTrackId, sourceIds });
   }
   async function ensureStudioRender(mode: 'mix' | 'voices' | 'stem' = 'mix', onlyTrackId?: string, proj = pRef.current) {
@@ -330,12 +425,14 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const key = studioRenderKey(mode, onlyTrackId, proj);
     const cached = studioCacheRef.current.get(key);
     if (cached) { setStudioInfo(cached.info); return cached; }
+    const existing = renderPromiseRef.current.get(key);
+    if (existing) return existing;
     const { beatPcm, sourcePcm } = await decodeAll(proj);
-    renderAbortRef.current?.abort();
     const controller = new AbortController();
+    renderControllersRef.current.set(key, controller);
     renderAbortRef.current = controller;
     setRenderProgress({ phase: 'Analisi automatica sul telefono', ratio: 0 });
-    try {
+    const job = (async () => {
       const result = await renderStudioMix({
         project: proj, beat: beatPcm, sources: sourcePcm,
         duration: Math.max(editedBeatDuration(normalizeBeatEdit(proj.beatEdit, beat.duration), beat.duration), ...proj.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1), mode, onlyTrackId,
@@ -352,19 +449,27 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       while (studioCacheRef.current.size > 1
         && (studioCacheRef.current.size > 6 || cacheBytes() > 128 * 1024 * 1024))
         studioCacheRef.current.delete(studioCacheRef.current.keys().next().value!);
-      setStudioInfo(info);
+      if (studioRenderKey(mode, onlyTrackId, pRef.current) === key || proj !== pRef.current) setStudioInfo(info);
       return entry;
-    } finally {
-      if (renderAbortRef.current === controller) { renderAbortRef.current = undefined; setRenderProgress(null); }
+    })();
+    renderPromiseRef.current.set(key, job);
+    try { return await job; }
+    finally {
+      renderPromiseRef.current.delete(key);
+      renderControllersRef.current.delete(key);
+      if (renderAbortRef.current === controller) renderAbortRef.current = undefined;
+      if (renderControllersRef.current.size === 0) setRenderProgress(null);
     }
   }
   function cancelStudioRender() {
+    renderControllersRef.current.forEach(controller => controller.abort());
     renderAbortRef.current?.abort();
     setRenderProgress(null);
     notice('Elaborazione Studio automatico annullata. Le registrazioni originali sono intatte.');
   }
   const clampTime = (t: number) => Number.isFinite(t) ? Math.max(0, Math.min(duration, t)) : 0;
-  async function schedule(from: number, loopRange?: LoopRange) {
+  async function schedule(from: number, loopRange?: LoopRange, allowRecording = false) {
+    if (stateRef.current.recording && !allowRecording) { notice('Stai registrando: ferma la take prima di ascoltare anteprime o cambiare riproduzione.'); return; }
     const token = ++scheduleTokenRef.current;
     // Stato immediato al click: il pulsante diventa Pausa subito.
     setPlayingNow(true); setPreparing(true);
@@ -392,7 +497,11 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       return;
     }
     if (token !== scheduleTokenRef.current) return;
-    const studioWanted = proj.studio.enabled || proj.studio.autotuneEnabled;
+    const manualWanted = proj.studio.enabled && proj.tracks.some(t => t.manual && (
+      (t.manual.touched?.length ?? 0) > 0
+      || ['clean','presence','compression','saturation','delay','reverb','width'].some(k => Math.abs((t.manual as any)[k] - 0.5) > 0.001)
+    ));
+    const studioWanted = studioProcessingActive(proj.studio) || manualWanted;
     const renderCached = studioWanted
       ? studioCacheRef.current.has(studioRenderKey('mix', undefined, proj)) : false;
     const mode = transportStartMode(studioWanted, renderCached);
@@ -442,7 +551,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const projParsed = parseLyrics(proj.text);
     const projTimeline = buildTimeline(projParsed, proj.bpm, proj.attacks, proj.offset, activeAlignmentBars(proj));
     from = clampTime(from);
-    const end = Math.min(duration, Math.max(from + 0.01, loopRange?.end ?? duration));
+    const renderedEnd = rendered ? Math.max(duration, rendered.pcm.channels[0].length / rendered.pcm.sampleRate) : duration;
+    const end = loopRange ? Math.min(duration, Math.max(from + 0.01, loopRange.end)) : Math.max(from + 0.01, renderedEnd);
     const t0 = ctx.currentTime + 0.03;
     const addBuffer = (buffer: AudioBuffer, start: number, sourceStart: number, dur: number, volume: number, pan: number, fadeIn = 0, fadeOut = 0) => {
       if (dur <= 0.01) return;
@@ -493,13 +603,13 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       const pos = pr.startPos + ctxRef.current.currentTime - pr.startedAt;
       if (pr.loop && pos >= pr.loop.end) {
         if (recRef.current?.loop) { void rotateLoopTake(); }
-        void schedule(pr.loop.start, pr.loop);
+        void schedule(pr.loop.start, pr.loop, true);
         return;
       }
-      if (pos >= duration + 0.1) { stopTransport(); setPlayhead(0); playheadRef.current = 0; return; }
+      if (pos >= end + 0.05) { stopTransport(); setPlayhead(0); playheadRef.current = 0; return; }
       if (stateRef.current.metro && pos > metroUntilRef.current - 4 && metroUntilRef.current < end)
         scheduleClicks(metroUntilRef.current, metroUntilRef.current + 20);
-      setPlayhead(Math.max(0, pos)); playheadRef.current = Math.max(0, pos);
+      setPlayhead(Math.max(0, Math.min(duration, pos))); playheadRef.current = Math.max(0, Math.min(duration, pos));
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
@@ -510,14 +620,14 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     cancelAnimationFrame(rafRef.current);
     setPlayingNow(false); setPreparing(false);
     setPlayhead(pos); playheadRef.current = pos;
-    stopNodes(); playRef.current = undefined; draftPreviewRef.current = undefined;
+    stopNodes(); playRef.current = undefined; setComparePreviewId(undefined); setMixPreviewPreset(undefined);
   }
-  const seek = (t: number) => { if (recording) return; const pos = Math.max(0, Math.min(duration, t)); setPlayhead(pos); playheadRef.current = pos; if (playing) void schedule(pos, loop); };
+  const seek = (t: number) => { if (recording) return; const pos = Math.max(0, Math.min(duration, t)); const nextLoop = loop && (pos < loop.start || pos >= loop.end) ? undefined : loop; if(loop && !nextLoop){setLoop(undefined);notice('Sei uscito dal loop.');} setPlayhead(pos); playheadRef.current = pos; if (playing) void schedule(pos, nextLoop); };
   const playGroup = (index: number) => {
     if (recording) { notice('Ferma prima la registrazione.'); return; }
     const g = parsed.groups[index]; if (!g) return;
     const range = { ...groupTimelineRange(timeline, index), label: `${g.section} · ${g.label} · barre ${g.startBar}–${g.endBar}` };
-    if (range.start >= duration) { notice('Questo gruppo comincia oltre la fine del beat: correggi il suo attacco.'); return; }
+    if (range.start >= duration || range.end <= range.start + 0.05) { notice('Attacchi di questo gruppo incoerenti: correggi i marker prima del loop.'); return; }
     setLoop(range); setFocusGroup(index); void schedule(range.start, range);
   };
   const playSection = (index: number) => {
@@ -525,11 +635,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const g = parsed.groups[index]; if (!g) return;
     const r = sectionTimelineRange(timeline, index);
     const range = { start: r.start, end: r.end, label: `${r.label} · barre ${g.startBar}–${g.startBar + r.bars - 1}` };
-    if (range.start >= duration) { notice('Questa sezione comincia oltre la fine del beat: correggi il suo attacco.'); return; }
+    if (range.start >= duration || range.end <= range.start + 0.05) { notice('Attacchi di questa sezione incoerenti: correggi i marker prima del loop.'); return; }
     setLoop(range); setFocusGroup(index); void schedule(range.start, range);
   };
 
-  async function ensureMic() {
+  async function ensureMic(): Promise<MediaStream> { if(streamRef.current?.active) return streamRef.current; micPromiseRef.current ??= ensureMicNow().finally(()=>{micPromiseRef.current=undefined}); return micPromiseRef.current; }
+  async function ensureMicNow() {
     if (streamRef.current?.active) return streamRef.current;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined')
       throw new Error('Registrazione non disponibile in questa WebView: serve il permesso microfono Android e MediaRecorder.');
@@ -548,19 +659,20 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const ctx = await ensureCtx();
     const src = ctx.createMediaStreamSource(stream);
     const analyser = ctx.createAnalyser(); analyser.fftSize = 2048; src.connect(analyser); analyserRef.current = analyser;
-    const gain = ctx.createGain(); gain.gain.value = 0; src.connect(gain).connect(ctx.destination); monitorGainRef.current = gain;
+    const gain = ctx.createGain(); gain.gain.value = monitorRef.current ? 0.7 : 0; micNodesRef.current=[src,analyser,gain]; src.connect(gain).connect(ctx.destination); monitorGainRef.current = gain;
     const data = new Float32Array(analyser.fftSize);
     const meter = () => {
       if (!streamRef.current?.active) return;
       analyser.getFloatTimeDomainData(data);
       const peak = Math.max(...data.map(Math.abs));
       setMicLevel(Math.min(1, peak)); if (peak > 0.98) setClipping(true);
-      requestAnimationFrame(meter);
+      meterRafRef.current=requestAnimationFrame(meter);
     };
     meter();
     return stream;
   }
   function stopMic() {
+    cancelAnimationFrame(meterRafRef.current); micNodesRef.current.forEach(n=>{try{n.disconnect()}catch{}}); micNodesRef.current=[]; analyserRef.current=undefined; monitorGainRef.current=undefined;
     streamRef.current?.getTracks().forEach(t => t.stop()); streamRef.current = undefined;
     setMicLevel(0);
   }
@@ -576,7 +688,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const source: AudioSource = {
       id: uid(), projectId: pRef.current.id, name: `${namePrefix} ${new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`,
       blob, duration: sourceDuration,
-      peaks: buffer ? peaks(buffer.getChannelData(0), 160) : Array(160).fill(0), createdAt: Date.now(),
+      peaks: buffer ? peaks(mixChannels(buffer), 160) : Array(160).fill(0), createdAt: Date.now(),
     };
     await db.add('recordings', source);
     if (buffer) sourceBufRef.current.set(source.id, buffer);
@@ -584,7 +696,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const start = Math.max(0, info.startPos - latencyMs / 1000);
     const maxDur = info.loop ? info.loop.end - info.startPos : info.punchOut ? info.punchOut - info.startPos : sourceDuration;
     const newClip: Clip = { id: uid(), sourceId: source.id, name: source.name, start, duration: Math.min(sourceDuration, Math.max(0.05, maxDur)), sourceStart: 0, fadeIn: 0, fadeOut: 0, takeGroup: info.takeGroup, active: true, target: info.target };
-    change(d => { const t = d.tracks.find(x => x.id === info.trackId); if (!t) return; t.clips.forEach(c => { if (c.takeGroup === info.takeGroup) c.active = false; }); t.clips.push(newClip); });
+    const isLatest = (info.seq ?? 0) >= (latestTakeSeqRef.current.get(info.takeGroup) ?? 0); if(isLatest) latestTakeSeqRef.current.set(info.takeGroup, info.seq ?? 0);
+    let recovered=false; change(d => { let t = d.tracks.find(x => x.id === info.trackId); if (!t) { t=d.tracks.find(x=>x.kind==='Voce principale') ?? d.tracks[0]; recovered=true; } if(!t) return; if(isLatest) t.clips.forEach(c => { if (c.takeGroup === info.takeGroup) c.active = false; }); newClip.active=isLatest; t.clips.push(newClip); });
+    if(recovered) notice('La traccia di registrazione era stata eliminata: take recuperata sulla Voce principale, non persa.');
     setSelectedTrack(info.trackId); setSelectedClip(newClip.id);
     notice(buffer
       ? 'Take salvata come originale intoccabile. Puoi tagliarla o spostarla senza modificarla.'
@@ -596,12 +710,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   }
   function beginRecorder(info: NonNullable<typeof recRef.current>) {
     const stream = streamRef.current; if (!stream) return;
-    chunksRef.current = [];
+    const chunks: Blob[] = []; info.seq = ++takeSeqRef.current;
     const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find(m => MediaRecorder.isTypeSupported(m));
     const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-    recorder.ondataavailable = e => { if (e.data.size) chunksRef.current.push(e.data); };
+    recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
     recorder.onstop = () => {
-      const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+      const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
       if (blob.size) saveTake(blob, info, pRef.current.tracks.find(t => t.id === info.trackId)?.name ?? 'Voce').catch(fail);
     };
     recorder.onerror = () => { fail(new Error('Registrazione interrotta dal dispositivo: la take parziale verrà salvata se disponibile.')); stopRecording(); };
@@ -619,16 +733,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     setClipping(false);
     try {
       await ensureMic();
-      if (pRef.current.studio.enabled || pRef.current.studio.autotuneEnabled) await ensureStudioRender('mix');
+      if (studioProcessingActive(pRef.current.studio)) await ensureStudioRender('mix').catch(()=>notice('Studio non pronto: registro comunque la voce grezza, originale intoccabile.'));
     } catch (e) { startingRef.current = false; throw e; }
     const usePunch = punchIn !== undefined && punchOut !== undefined && punchOut > punchIn;
     const startPos = usePunch ? punchIn : loop ? loop.start : playhead;
-    const info = { trackId: track.id, startPos, loop: !usePunch && loop ? loop : undefined, punchOut: usePunch ? punchOut : undefined, takeGroup: uid(), target: recordTarget };
+    const currentTrack = pRef.current.tracks.find(t=>t.id===selectedTrackRef.current) ?? track; const info = { trackId: currentTrack.id, startPos, loop: !usePunch && loop ? loop : undefined, punchOut: usePunch ? punchOut : undefined, takeGroup: uid(), target: recordTarget };
     const bar = barSeconds(p.bpm);
     const playbackFrom = Math.max(0, startPos - (usePunch || countdown ? bar : 0));
     setRecording(true); startingRef.current = false;
     const begin = () => {
-      void schedule(playbackFrom, info.loop);
+      void schedule(playbackFrom, info.loop, true);
       const delay = Math.max(0, (startPos - playbackFrom) * 1000);
       timersRef.current.push(window.setTimeout(() => beginRecorder(info), delay));
       if (usePunch) timersRef.current.push(window.setTimeout(() => stopRecording(), delay + (punchOut! - punchIn!) * 1000));
@@ -656,13 +770,15 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const sourcePcm = new Map<string, Pcm>();
     const needed = new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)));
     for (const id of needed) {
-      const cachedPcm = sourcePcmRef.current.get(id);
+      const src = sources.find(x => x.id === id)
+        ?? (await db.all<AudioSource>('recordings')).find(x => x.id === id);
+      if (!src) throw new Error('Una registrazione usata nel progetto manca dal dispositivo: importa di nuovo il backup completo.');
+      const sig = `${src.blob.size}:${src.duration}:${src.name}:${src.createdAt}`;
+      const cachedPcm = sourceSigRef.current.get(id) === sig ? sourcePcmRef.current.get(id) : undefined;
       if (cachedPcm) { sourcePcm.set(id, cachedPcm); continue; }
+      sourceSigRef.current.set(id, sig);
       let buf = sourceBufRef.current.get(id);
-      if (!buf) {
-        const src = sources.find(x => x.id === id)
-          ?? (await db.all<AudioSource>('recordings')).find(x => x.id === id);
-        if (!src) throw new Error('Una registrazione usata nel progetto manca dal dispositivo: importa di nuovo il backup completo.');
+      if (!buf || !cachedPcm) {
         try { buf = await ctx.decodeAudioData(await src.blob.arrayBuffer()); }
         catch { throw new Error(`La registrazione «${src.name}» è corrotta o in un formato non leggibile da questa WebView. L’originale resta salvato nel backup.`); }
         sourceBufRef.current.set(id, buf);
@@ -671,7 +787,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       sourcePcmRef.current.set(id, pcm);
       sourcePcm.set(id, pcm);
     }
-    beatPcmRef.current ??= bufferToPcm(beatBufRef.current!);
+    if (!beatPcmRef.current || beatSigRef.current !== `${beat.id}:${beat.blob.size}:${beat.duration}:${beat.name}`) { beatPcmRef.current = bufferToPcm(beatBufRef.current!); beatSigRef.current = `${beat.id}:${beat.blob.size}:${beat.duration}:${beat.name}`; editedBeatRef.current = undefined; }
     return { beatPcm: getEditedBeatPcm(proj), sourcePcm };
   }
   async function analyzeAttacks(manual = true) {
@@ -690,6 +806,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       // Lascia respirare la UI prima dell'analisi FFT locale.
       await new Promise(r => setTimeout(r, 30));
       const proposal = proposeAutomaticAttacks({ project: proj, parsed: projParsed, beatPcm, voices });
+      if (pRef.current.text!==proj.text || pRef.current.bpm!==proj.bpm || JSON.stringify(pRef.current.tracks)!==JSON.stringify(proj.tracks)) { if(manual) notice('Progetto cambiato durante l’analisi attacchi: proposta scartata, riprova.'); return; }
       edit(d => {
         d.attacks = mergeAutomaticAttacks(d.attacks, proposal.anchors);
         // Un allineamento pronto/confermato è una prova più forte della
@@ -702,7 +819,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           }
         }
         d.offset = d.attacks.find(a => a.kind === 'beat')?.time ?? d.offset;
-      });
+      }, true);
       setAttackNotes(proposal.notes);
       if (manual) notice(proposal.beat.uncertain
         ? 'Attacchi analizzati: almeno uno è incerto, controlla i marker gialli o correggili a mano.'
@@ -750,6 +867,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         engine: recognized.engine, model: recognized.model,
         unknownWords: recognized.unknownWords,
       });
+      const nowClip=pRef.current.tracks.find(t=>t.id===trackId)?.clips.find(c=>c.id===clipId);
+      if(!nowClip || nowClip.start!==cl.start || nowClip.duration!==cl.duration || nowClip.sourceStart!==cl.sourceStart || !targetMatchesParsed(parseLyrics(pRef.current.text), cl.target)) throw new Error('Take o testo cambiati durante l’analisi: allineamento scartato per non assegnare barre sbagliate. Riprova.');
       edit(d => {
         const targetClip = d.tracks.find(t => t.id === trackId)?.clips.find(c => c.id === clipId);
         if (targetClip) targetClip.alignment = alignment;
@@ -757,7 +876,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           d.attacks = applyAlignmentToAttacks(d.attacks, parseLyrics(d.text), alignment);
           d.offset = d.attacks.find(a => a.kind === 'beat')?.time ?? d.offset;
         }
-      });
+      }, true);
       setSelectedTrack(trackId); setSelectedClip(clipId);
       setAlignmentCorrections(Object.fromEntries(alignment.bars.map(b => [b.bar, { start: b.start, end: b.end }])));
       notice(alignment.status === 'pronta'
@@ -767,8 +886,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       if ((e as Error)?.name === 'AbortError') notice('Analisi allineamento annullata. Take originale intatta.');
       else throw e;
     } finally {
-      if (alignmentAbortRef.current === controller) alignmentAbortRef.current = undefined;
-      setAlignmentProgress(null);
+      if (alignmentAbortRef.current === controller) { alignmentAbortRef.current = undefined; setAlignmentProgress(null); }
     }
   }
   async function confirmSelectedAlignment() {
@@ -794,8 +912,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     notice('Anteprima beat sistemato: originale intatto, applica solo se ti piace.');
   }
   function applyBeatEdit() {
+    if (recording) { notice('Ferma la registrazione prima di applicare il beat sistemato.'); return; } if (playing) stopTransport();
     const oldEdit = normalizeBeatEdit(pRef.current.beatEdit, beat.duration);
     const newEdit = normalizeBeatEdit(beatDraft, beat.duration);
+    const previewTransform = (time: number) => transformTimeForBeatEditChange(oldEdit, newEdit, beat.duration, time);
+    const clipsAtRisk = pRef.current.tracks.reduce((n, t) => n + t.clips.filter(c => previewTransform(c.start) === null).length, 0);
+    if (clipsAtRisk && !confirm(`${clipsAtRisk} clip cadono nella parte tagliata e verranno tolte dal montaggio. Gli originali restano salvati e puoi annullare. Applicare comunque?`)) return;
     let removedClips = 0;
     change(d => {
       const transform = (time: number) => transformTimeForBeatEditChange(oldEdit, newEdit, beat.duration, time);
@@ -811,7 +933,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           const end = transform(clip.start + clip.duration);
           if (start === null) { removedClips++; return []; }
           const next = { ...clip, start };
-          if (end !== null && end > start) next.duration = Math.max(0.05, end - start);
+          if (end !== null && end > start) next.duration = Math.max(0.05, end - start); else if (end === null) { const limit=editedBeatDuration(newEdit,beat.duration); next.duration=Math.max(0.05, Math.min(next.duration, limit-start)); }
           if (next.alignment) {
             next.alignment = { ...next.alignment, bars: next.alignment.bars.flatMap(bar => {
               const bs = transform(bar.start); const be = transform(bar.end);
@@ -836,20 +958,22 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     if (finalCheckBusy) return;
     setFinalCheckBusy(true);
     try {
-      const missing = [...new Set(p.tracks.flatMap(t => t.clips.map(c => c.sourceId)))]
-        .filter(id => !sources.some(s => s.id === id)).length;
+      const proj=pRef.current; const allSources=await db.all<AudioSource>('recordings'); const missing = [...new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)))]
+        .filter(id => !allSources.some(s => s.id === id)).length;
       const mix = await ensureStudioRender('mix');
-      const voices = p.tracks.some(t => t.clips.some(c => c.active !== false))
+      const voices = proj.tracks.some(t => t.clips.some(c => c.active !== false))
         ? await ensureStudioRender('voices') : undefined;
-      const { beatPcm } = await decodeAll(pRef.current);
-      const beatOnly: Pcm = { sampleRate: beatPcm.sampleRate, channels: beatPcm.channels.map(c => {
+      const { beatPcm } = await decodeAll(proj);
+      const panAngle = ((Math.max(-1, Math.min(1, proj.beatPan)) + 1) * Math.PI) / 4;
+      const panGain = [Math.cos(panAngle), Math.sin(panAngle)];
+      const beatOnly: Pcm = { sampleRate: beatPcm.sampleRate, channels: beatPcm.channels.map((c, ch) => {
         const out = new Float32Array(Math.round(duration * beatPcm.sampleRate));
-        out.set(c.subarray(0, Math.min(c.length, out.length)).map(v => v * p.beatVolume));
+        out.set(c.subarray(0, Math.min(c.length, out.length)).map(v => v * proj.beatVolume * (panGain[ch] ?? panGain[0])));
         return out;
       }) };
       setFinalCheck(analyzeFinalExport({
         mix: mix.pcm, voices: voices?.pcm, beat: beatOnly,
-        missingSources: missing, expectedDuration: duration,
+        missingSources: missing, expectedDuration: Math.max(duration, mix.pcm.channels[0].length/mix.pcm.sampleRate),
       }));
     } finally { setFinalCheckBusy(false); }
   }
@@ -891,30 +1015,60 @@ export default function Studio({ initial, beat, back, fail, notice }: {
 
   async function exportAudio(kind: 'mix-wav' | 'mix-mp3' | 'voices-wav' | 'voices-mp3' | 'stems') {
     if (busy) return;
-    setBusy(p.studio.enabled || p.studio.autotuneEnabled ? 'Studio automatico: preparo export processato…' : 'Preparo export grezzo (bypass)…');
+    const proj = pRef.current;
+    const processing = studioProcessingActive(proj.studio);
+    setBusy(processing ? 'Studio automatico: preparo export secondo le tue spunte…' : 'Preparo export grezzo (bypass)…');
     try {
-      const name = safeName(p.title);
-      const suffix = p.studio.enabled ? 'studio' : p.studio.autotuneEnabled ? 'autotune' : 'grezzo';
+      const name = safeName(proj.title);
+      const suffix = processing ? 'studio' : 'grezzo';
       if (kind === 'stems') {
-        const files = [];
-        for (const t of p.tracks.filter(t => t.clips.some(c => c.active !== false))) {
-          const rendered = await ensureStudioRender('stem', t.id);
-          files.push({ name: `${name}-${safeName(t.name)}-${suffix}.wav`, blob: encodeWav(rendered.pcm) });
+        const files: { name: string; blob: Blob }[] = [];
+        // Stem beat separato: volume/pan del progetto, senza voci.
+        const beatProject = structuredClone(proj);
+        beatProject.tracks = [];
+        beatProject.studio = { ...beatProject.studio, enabled: false, autotuneEnabled: false };
+        const beatStem = await ensureStudioRender('mix', undefined, beatProject);
+        files.push({ name: `${name}-beat-${suffix}.wav`, blob: encodeWav(beatStem.pcm) });
+        for (const t of proj.tracks.filter(t => t.clips.some(c => c.active !== false))) {
+          const rendered = await ensureStudioRender('stem', t.id, proj);
+          const trackSuffix = t.manual?.generatedKind === 'originale' ? 'originale-intatto' : suffix;
+          files.push({ name: `${name}-${safeName(t.name)}-${trackSuffix}.wav`, blob: encodeWav(rendered.pcm) });
         }
-        if (!files.length) throw new Error('Nessuna traccia con clip da esportare.');
-        await deliverFiles(files);
-        notice(`${files.length} stem WAV ${p.studio.enabled ? 'processati con Studio automatico' : p.studio.autotuneEnabled ? 'con solo Auto-Tune dove lo hai acceso' : 'grezzi (bypass)'} pronti.`);
+        // Layer richiesti dalle spunte ma non ancora materializzati come tracce.
+        const generatedLabels = { doppie: 'Doppie L-R', sporche: 'Sporche create', armonie: 'Armonie-Cori' } as const;
+        for (const generatedKind of ['doppie', 'sporche', 'armonie'] as const) {
+          const wanted = proj.studio.enabled && proj.studio.production[generatedKind === 'doppie' ? 'doubles' : generatedKind === 'sporche' ? 'sporche' : 'harmonies'];
+          const exists = proj.tracks.some(t => t.manual?.generatedKind === generatedKind
+            && t.clips.some(c => c.active !== false));
+          if (wanted && !exists) {
+            const rendered = await ensureStudioRender('stem', `generated:${generatedKind}`, proj);
+            files.push({ name: `${name}-${safeName(generatedLabels[generatedKind])}-${suffix}.wav`, blob: encodeWav(rendered.pcm) });
+          }
+        }
+        const delivered = await deliverFiles(files);
+        if (delivered === 'cancelled') { notice('Export stem annullato.'); return; }
+        notice(`${files.length} stem WAV pronti: beat, tracce${processing ? ' secondo le tue spunte Studio' : ' grezze'}${proj.tracks.some(t => t.manual?.generatedKind === 'originale') ? ', Originale demo intatto senza effetti' : ''}.`);
       } else {
         const voicesOnly = kind.startsWith('voices');
-        const rendered = await ensureStudioRender(voicesOnly ? 'voices' : 'mix');
+        const rendered = await ensureStudioRender(voicesOnly ? 'voices' : 'mix', undefined, proj);
         const mp3 = kind.endsWith('mp3');
-        await deliverFile(`${name}-${voicesOnly ? 'sole-voci' : 'mix'}-${suffix}.${mp3 ? 'mp3' : 'wav'}`,
+        const delivered = await deliverFile(`${name}-${voicesOnly ? 'sole-voci' : 'mix'}-${suffix}.${mp3 ? 'mp3' : 'wav'}`,
           mp3 ? await encodeMp3(rendered.pcm) : encodeWav(rendered.pcm));
-        notice(p.studio.enabled
-          ? `${mp3 ? 'MP3' : 'WAV'} pronto con mix/master automatici${p.studio.autotuneEnabled ? ' e Auto-Tune solo dove lo hai acceso' : ', senza Auto-Tune'}.`
-          : p.studio.autotuneEnabled
-            ? `${mp3 ? 'MP3' : 'WAV'} pronto con solo Auto-Tune dove lo hai acceso, senza mix/master.`
-            : `${mp3 ? 'MP3' : 'WAV'} grezzo pronto: bypass attivo, nessun plugin.`);
+        if (delivered === 'cancelled') { notice('Export annullato.'); return; }
+        notice(processing
+          ? `${mp3 ? 'MP3' : 'WAV'} pronto secondo le tue spunte: ${[
+              proj.studio.production.clean && 'pulizia',
+              proj.studio.autotuneEnabled && 'Auto-Tune solo dove acceso',
+              proj.studio.production.doubles && 'doppie',
+              proj.studio.production.sporche && 'sporche',
+              proj.studio.production.harmonies && 'armonie',
+              proj.studio.production.voiceEffects && 'effetti voce',
+              proj.studio.production.delay && 'delay',
+              proj.studio.production.reverb && 'riverbero',
+              proj.studio.production.mix && 'mix',
+              proj.studio.production.master && 'master',
+            ].filter(Boolean).join(', ') || 'produzione automatica'}.`
+          : `${mp3 ? 'MP3' : 'WAV'} grezzo pronto: bypass attivo, nessun plugin.`);
       }
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') notice('Export annullato. Originali intatti.');
@@ -925,12 +1079,14 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     if (busy) return;
     setBusy('Preparo backup completo…');
     try {
-    const usedIds = new Set(p.tracks.flatMap(t => t.clips.map(c => c.sourceId)));
-    const backup = await makeBackup(p, beat, sources.filter(s => usedIds.has(s.id)));
-    await deliverFile(`${safeName(p.title)}.${APP_SLUG}.json`, new Blob([JSON.stringify(backup)], { type: 'application/json' }));
+    const referenced = new Set(pRef.current.tracks.flatMap(t => t.clips.map(c => c.sourceId)));
+    const allSources = (await db.all<AudioSource>('recordings'))
+      .filter(s => s.projectId === p.id || referenced.has(s.id));
+    const backup = await makeBackup(pRef.current, beat, allSources);
+    const delivered=await deliverFile(`${safeName(p.title)}.${APP_SLUG}.json`, new Blob([JSON.stringify(backup)], { type: 'application/json' })); if(delivered==='cancelled'){notice('Backup annullato: non lo segno come fatto.');return;}
     localStorage.setItem('zeno-last-full-backup-at', String(Date.now()));
     localStorage.setItem(`zeno-last-full-backup-at:${p.id}`, String(Date.now()));
-    notice('Backup completo pronto: beat, testo, attacchi, tracce e registrazioni usate.');
+    notice('Backup completo pronto: beat, testo, attacchi, tracce e registrazioni del progetto.');
     } finally { setBusy(''); }
   }
   async function importAudio(file: File) {
@@ -942,14 +1098,103 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     catch { throw new Error(`«${file.name}» non è leggibile da questa WebView: prova WAV, MP3, M4A o FLAC supportato dal telefono.`); }
     if (!Number.isFinite(buffer.duration) || buffer.duration <= 0) throw new Error('Audio importato senza durata valida.');
     if (buffer.duration > 3600) throw new Error('Audio troppo lungo per una clip vocale (oltre 60 minuti).');
-    const source: AudioSource = { id: uid(), projectId: p.id, name: file.name, blob: file, duration: buffer.duration, peaks: peaks(buffer.getChannelData(0), 160), createdAt: Date.now() };
-    await db.add('recordings', source); sourceBufRef.current.set(source.id, buffer); sourcePcmRef.current.set(source.id, bufferToPcm(buffer)); setSources(s => [...s, source]);
-    const newClip: Clip = { id: uid(), sourceId: source.id, name: file.name, start: playhead, duration: buffer.duration, sourceStart: 0, fadeIn: 0, fadeOut: 0, target: recordTarget };
-    change(d => { d.tracks.find(t => t.id === track.id)?.clips.push(newClip); });
-    setSelectedClip(newClip.id); notice(`Audio importato su ${track.name} alla posizione ${fmtMs(playhead)}.`);
-    if (recordTarget?.bars.length && (track.kind === 'Voce principale' || track.kind === 'Cori'))
-      setTimeout(() => { void analyzeTakeAlignment(track.id, newClip.id).catch(fail); }, 350);
+    const source: AudioSource = { id: uid(), projectId: p.id, name: file.name, blob: file, duration: buffer.duration, peaks: peaks(mixChannels(buffer), 160), createdAt: Date.now() };
+    const dest = pRef.current.tracks.find(t => t.id === selectedTrackRef.current) ?? track;
+    const pos = Math.max(0, Math.min(duration, playheadRef.current));
+    const target = dest.kind === 'Voce principale' || dest.kind === 'Cori' ? recordTarget : undefined;
+    const newClip: Clip = { id: uid(), sourceId: source.id, name: file.name, start: pos, duration: buffer.duration, sourceStart: 0, fadeIn: 0, fadeOut: 0, target };
+    await db.add('recordings', source);
+    try {
+      sourceBufRef.current.set(source.id, buffer); sourcePcmRef.current.set(source.id, bufferToPcm(buffer));
+      sourceSigRef.current.set(source.id, `${source.blob.size}:${source.duration}:${source.name}:${source.createdAt}`);
+      setSources(s => [...s, source]);
+      change(d => { (d.tracks.find(t => t.id === dest.id) ?? d.tracks[0])?.clips.push(newClip); });
+    } catch (e) {
+      await db.remove('recordings', source.id).catch(() => {});
+      throw e;
+    }
+    setSelectedClip(newClip.id); notice(`Audio importato su ${dest.name} alla posizione ${fmtMs(pos)}.`);
+    if (target?.bars.length && (dest.kind === 'Voce principale' || dest.kind === 'Cori'))
+      setTimeout(() => { void analyzeTakeAlignment(dest.id, newClip.id).catch(fail); }, 350);
     else setTimeout(() => { void analyzeAttacks(false).catch(() => {}); }, 350);
+  }
+
+  async function regenerateTrack(trackId: string) {
+    const target = pRef.current.tracks.find(t => t.id === trackId);
+    const kind = target?.manual?.generatedKind;
+    if (!target || !kind || kind === 'originale') return;
+    const editedClips = target.clips.length > 1 || target.clips.some(c => c.start > 0.01 || c.sourceStart > 0.01 || c.fadeIn > 0.02 || c.fadeOut > 0.02);
+    if ((target.manual?.locked || editedClips) && !confirm(`“${target.name}” ha clip o modifiche manuali. Rigenerare solo questa traccia e sostituire le sue clip? Le altre tracce, gli slider manuali e le scelte non cambiano. Puoi annullare con ↩.`)) return;
+    setBusy(`Rigenero solo ${target.name}…`);
+    try {
+      const { beatPcm, sourcePcm } = await decodeAll(pRef.current);
+      const mainTracks = pRef.current.tracks
+        .filter(t => t.kind === 'Voce principale' && t.clips.some(c => c.active !== false && sourcePcm.has(c.sourceId)))
+        .map(t => ({ ...t, muted: false, solo: false, volume: 1, pan: 0 }));
+      if (!mainTracks.length) throw new Error('Non c’è una Voce principale attiva da cui rigenerare questa parte.');
+      const vocalDuration = Math.max(duration, ...mainTracks.flatMap(t => t.clips.map(c => c.start + c.duration)));
+      const vocal = mixPcm({ sampleRate: beatPcm.sampleRate, duration: vocalDuration, tracks: mainTracks, sources: sourcePcm, voicesOnly: true });
+      const vocalPeak = Math.max(0, ...vocal.channels.map(ch => ch.reduce((m, v) => Math.max(m, Math.abs(v)), 0)));
+      if (vocalPeak < 0.0005) throw new Error('La Voce principale è silenziosa: non rigenero una parte vuota fingendo che sia pronta.');
+      const key = detectKey({ beat: beatPcm, voices: [vocal], keyText: pRef.current.key, settings: pRef.current.studio });
+      const alignment = mainTracks.flatMap(t => t.clips).find(c => c.active !== false && c.alignment)?.alignment;
+      const layers = generateProductionLayers({
+        vocal, key, bpm: pRef.current.bpm, alignment,
+        chorusRanges: timeline.groups.filter(g => /^ritornello/i.test(g.group.section)).map(g => ({ start: g.start, end: g.end })),
+        settings: { ...pRef.current.studio.production, doubles: kind === 'doppie', sporche: kind === 'sporche', harmonies: kind === 'armonie' },
+      });
+      const pcm = kind === 'doppie' ? layers.doubles : kind === 'sporche' ? layers.sporche : layers.harmonies;
+      const source: AudioSource = { id: uid(), projectId: p.id, name: `${target.name} rigenerata.wav`, blob: encodeWav(pcm), duration: pcm.channels[0].length / pcm.sampleRate, peaks: peaks(pcm.channels[0], 160), createdAt: Date.now() };
+      await db.add('recordings', source);
+      try {
+        sourcePcmRef.current.set(source.id, pcm);
+        sourceSigRef.current.set(source.id, `${source.blob.size}:${source.duration}:${source.name}:${source.createdAt}`);
+        setSources(list => [...list, source]);
+        change(d => {
+          const t = d.tracks.find(x => x.id === trackId); if (!t) throw new Error('Traccia non più presente.');
+          t.clips = [{ id: uid(), sourceId: source.id, name: target.name, start: 0, duration: source.duration, sourceStart: 0, fadeIn: .005, fadeOut: .01, active: true }];
+          t.manual = { ...t.manual, generatedKind: kind, locked: false };
+        });
+      } catch (e) {
+        await db.remove('recordings', source.id).catch(() => {});
+        throw e;
+      }
+      notice(`${target.name} rigenerata. Le altre tracce e le scelte manuali sono intatte.`);
+    } finally { setBusy(''); }
+  }
+  async function replaceTrackWithImport(trackId: string, file: File) {
+    const target = pRef.current.tracks.find(t => t.id === trackId); if (!target) return;
+    if (file.size > 250 * 1024 * 1024) throw new Error('File audio troppo grande per importarlo in sicurezza sul telefono (oltre 250 MB).');
+    if (!confirm(`Sostituire le clip di “${target.name}” con ${file.name}? Mantengo posizione e fade della prima clip se c’è. Puoi annullare e gli originali restano salvati.`)) return;
+    const ctx = await ensureCtx();
+    let buffer: AudioBuffer;
+    try { buffer = await ctx.decodeAudioData(await file.arrayBuffer()); }
+    catch { throw new Error(`«${file.name}» non è leggibile da questa WebView: prova WAV, MP3, M4A o FLAC supportato dal telefono.`); }
+    if (!Number.isFinite(buffer.duration) || buffer.duration <= 0) throw new Error('Audio importato senza durata valida.');
+    if (buffer.duration > 3600) throw new Error('Audio troppo lungo per una clip vocale (oltre 60 minuti).');
+    const first = target.clips.find(c => c.active !== false) ?? target.clips[0];
+    const source: AudioSource = { id: uid(), projectId: p.id, name: file.name, blob: file, duration: buffer.duration, peaks: peaks(mixChannels(buffer), 160), createdAt: Date.now() };
+    await db.add('recordings', source);
+    try {
+      sourceBufRef.current.set(source.id, buffer); sourcePcmRef.current.set(source.id, bufferToPcm(buffer));
+      sourceSigRef.current.set(source.id, `${source.blob.size}:${source.duration}:${source.name}:${source.createdAt}`);
+      setSources(list => [...list, source]);
+      change(d => {
+        const t = d.tracks.find(x => x.id === trackId); if (!t) throw new Error('Traccia non più presente.');
+        t.clips = [{
+          id: uid(), sourceId: source.id, name: file.name,
+          start: first?.start ?? 0,
+          duration: first ? Math.min(buffer.duration, first.duration) : buffer.duration,
+          sourceStart: 0, fadeIn: first?.fadeIn ?? .005, fadeOut: first?.fadeOut ?? .01, active: true,
+          target: first?.target,
+        }];
+        if (t.manual?.generatedKind) t.manual.locked = true;
+      });
+    } catch (e) {
+      await db.remove('recordings', source.id).catch(() => {});
+      throw e;
+    }
+    notice(`${target.name} sostituita con la tua registrazione/import${first ? `, stessa posizione ${fmtMs(first.start)}` : ''}.`);
   }
 
   const rhymeResults = useMemo(() => rhymeIndex
@@ -976,7 +1221,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     }, 250);
     return () => { alive = false; clearTimeout(id); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, comparableGroups.map(g => g.clips.map(c => c.id).join(',')).join('|')]);
+  }, [tab, comparableGroups.map(g => g.clips.map(c => `${c.id}:${c.sourceId}:${c.sourceStart}:${c.duration}:${c.start}`).join(',')).join('|')]);
 
   const mixSignature = JSON.stringify([p.bpm, p.offset, p.attacks, p.beatEdit, p.beatVolume, p.beatPan, p.studio, p.key, p.text, metro, metroVol,
     p.tracks.map(t => [t.volume, t.pan, t.muted, t.solo, t.clips.map(c => [c.start, c.duration, c.sourceStart, c.fadeIn, c.fadeOut, c.active])])]);
@@ -989,10 +1234,10 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mixSignature]);
-  const updateTrack = (id: string, fn: (t: Track) => void, history = false) => (history ? change : edit)(d => { const t = d.tracks.find(x => x.id === id); if (t) fn(t); });
+  const updateTrack = (id: string, fn: (t: Track) => void, history = false) => (history ? change : edit)(d => { const t = d.tracks.find(x => x.id === id); if (t) { fn(t); if (t.manual?.generatedKind && t.manual.generatedKind !== 'originale') t.manual.locked = true; } });
   const updateClip = (fn: (c: Clip) => void, history = true) => {
     if (!track || !clip) return;
-    (history ? change : edit)(d => { const c = d.tracks.find(t => t.id === track.id)?.clips.find(x => x.id === clip.id); if (c) fn(c); });
+    (history ? change : edit)(d => { const t = d.tracks.find(t => t.id === track.id); const c = t?.clips.find(x => x.id === clip.id); if (c) { fn(c); if (t?.manual?.generatedKind) t.manual.locked = true; } });
   };
   const materialFields: { key: keyof Material; label: string; hint: string }[] = [
     { key: 'filo', label: 'Filo del brano', hint: 'Di cosa parla, dall’inizio alla fine' },
@@ -1119,7 +1364,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           <button disabled={!!alignmentProgress || recording}
             onClick={() => track && analyzeTakeAlignment(track.id, alignmentClip.id).catch(fail)}>Rianalizza take</button>
         </div>
-        {!!alignmentClip.alignment.unknownWords.length && <p className="hint">Parole fuori dal dizionario italiano: {alignmentClip.alignment.unknownWords.join(', ')}. Le ancoro per posizione e con il tuo allenamento, non le invento.</p>}
+        {!!alignmentClip.alignment.unknownWords.length && <p className="hint">Parole non riconosciute con sicurezza: {alignmentClip.alignment.unknownWords.join(', ')}. Le ancoro per posizione e con il tuo allenamento, non le invento.</p>}
         <div className="alignment-bars">
           {alignmentClip.alignment.bars.map(bar => {
             const correction = alignmentCorrections[bar.bar] ?? { start: bar.start, end: bar.end };
@@ -1383,8 +1628,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
 
 
   const NOTE_NAMES = ['Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa', 'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'];
-  const studioCustom = Object.entries(STUDIO_PRESETS[p.studio.preset]).some(([k, v]) => Math.abs(p.studio[k as keyof typeof STUDIO_PRESETS[StudioPreset]] - v) > 0.001);
+  const studioCustom = Object.entries(STUDIO_PRESETS[p.studio.preset]).some(([k, v]) => Math.abs(Number(p.studio[k as keyof typeof STUDIO_PRESETS[StudioPreset]]) - Number(v)) > 0.001);
   const applyPreset = (preset: StudioPreset) => {
+    if (studioCustom && !confirm('Hai slider Studio personalizzati. Applicare il preset e sostituire intensità, velocità, mix/master e spazio? Zone Auto-Tune e spunte produzione restano.')) return;
     change(d => { d.studio = { ...d.studio, preset, ...STUDIO_PRESETS[preset] }; });
     notice(`Studio automatico: preset ${preset === 'trap' ? 'Trap forte' : preset}.`);
   };
@@ -1399,7 +1645,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
 
   const beatEditorPanel = <section className="tool-panel beat-editor" aria-label="Taglia e sistema il beat">
     <div className="row spread"><div><p className="eyebrow">Beat</p><h3>Taglia e sistema</h3></div>
-      <span className="badge">{fmt(effectiveBeatDuration)} finali</span></div>
+      <span className="badge">{JSON.stringify(beatDraft)!==JSON.stringify(beatEdit)?'Bozza non applicata · ':''}{fmt(editedBeatDuration(beatDraft,beat.duration))} anteprima</span></div>
     <small>Originale intoccabile. Anteprima immediata; quando applichi, attacchi e clip si spostano con la nuova struttura.</small>
     <div className="settings-grid">
       <label>Taglia intro da (s)<input type="number" min="0" max={beat.duration} step="0.1" value={beatDraft.trimStart}
@@ -1423,8 +1669,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       <button onClick={() => setBeatDraft(d => normalizeBeatEdit({ ...d, repeatStart: loop?.start ?? playhead, repeatEnd: loop?.end ?? Math.min(beat.duration, playhead + barSeconds(p.bpm) * 4), repeatCount: d.repeatCount || 1 }, beat.duration))}>Ripeti loop/4 barre</button>
     </div>
     <div className="row wrap-row">
-      <button className="primary" onClick={previewBeatDraft}>▶ Anteprima</button>
-      <button className="primary" onClick={applyBeatEdit}>Applica al progetto</button>
+      <button onClick={previewBeatDraft}>▶ Anteprima</button>
+      <button className="primary" disabled={JSON.stringify(beatDraft)===JSON.stringify(beatEdit)} onClick={applyBeatEdit}>Applica al progetto</button>
       <button onClick={() => setBeatDraft(defaultBeatEdit())}>Beat intero</button>
     </div>
     <small>Durata anteprima: {fmt(editedBeatDuration(beatDraft, beat.duration))}. BPM e testo non cambiano; se tagli una parte con clip, ZENO te lo dice.</small>
@@ -1440,7 +1686,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           const metric = compareMetrics[clip.id];
           const source = sources.find(x => x.id === clip.sourceId);
           const expected = clip.alignment?.bars[0]?.start;
-          const delay = expected !== undefined ? clip.start - expected : undefined;
+          const delay = expected !== undefined && metric?.firstVoiceOffset !== undefined ? (clip.start + metric.firstVoiceOffset) - expected : undefined;
           return <article className={`compare-take ${comparePreviewId === clip.id ? 'previewing' : ''} ${clip.active !== false ? 'chosen' : ''}`} key={clip.id}>
             <div className="row spread"><strong>{String.fromCharCode(65 + index)} · {clip.name}</strong>
               {clip.active !== false && <span className="badge">attiva</span>}</div>
@@ -1473,8 +1719,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     {finalCheck && <>
       <div className="project-meta">
         <span>{Number.isFinite(finalCheck.lufs) ? `${finalCheck.lufs.toFixed(1)} LUFS` : 'LUFS —'}</span>
-        <span>{finalCheck.truePeakDb.toFixed(1)} dBTP</span>
-        <span>Picco {finalCheck.samplePeakDb.toFixed(1)} dB</span>
+        <span>{Number.isFinite(finalCheck.truePeakDb)?`${finalCheck.truePeakDb.toFixed(1)} dBTP`:'dBTP —'}</span>
+        <span>Picco {Number.isFinite(finalCheck.samplePeakDb)?`${finalCheck.samplePeakDb.toFixed(1)} dB`:'—'}</span>
         <span>Silenzio inizio {finalCheck.leadingSilence.toFixed(1)} s</span>
         <span>Silenzio fine {finalCheck.trailingSilence.toFixed(1)} s</span>
         {finalCheck.voiceBeatRatioDb !== undefined && <span>Voce/beat {finalCheck.voiceBeatRatioDb > 0 ? '+' : ''}{finalCheck.voiceBeatRatioDb.toFixed(1)} dB</span>}
@@ -1498,28 +1744,69 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           onClick={() => {
             const next = !p.studio.enabled;
             change(d => { d.studio.enabled = next; });
-            notice(next ? 'Mix & Master automatici attivi. Auto-Tune resta come lo hai scelto tu.' : 'Mix & Master spenti. Auto-Tune resta come lo hai scelto tu.');
+            notice(next
+              ? 'Produzione automatica accesa: valgono le spunte qui sotto. Auto-Tune resta come lo hai scelto tu.'
+              : 'Produzione automatica spenta: niente pulizia, doppie, sporche, armonie, effetti, mix o master automatici. Auto-Tune resta come lo hai scelto tu.');
             if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
           }}>
-          {p.studio.enabled ? '● MIX & MASTER' : '○ MIX & MASTER'}
+          {p.studio.enabled ? '● PRODUZIONE ON' : '○ PRODUZIONE OFF'}
         </button>
       </div>
+      <ProductionChoices value={p.studio.production} autotune={p.studio.autotuneEnabled}
+        context="studio" showSeparate={false} showResult={false} disabled={recording}
+        onAutotuneChange={next => {
+          change(d => { d.studio.autotuneEnabled = next; });
+          notice(next ? 'Auto-Tune acceso dove hai scelto tu.' : 'Auto-Tune spento ovunque. Le altre spunte non cambiano.');
+          if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
+        }}
+        onChange={production => {
+          const previousPreset = pRef.current.studio.production.preset;
+          change(d => {
+            d.studio.production = production;
+            d.studio.enabled = true;
+            // Solo un cambio preset esplicito cambia gli slider Studio.
+            // Modificare una spunta diventa Personalizzato e non li tocca.
+            if (production.preset !== previousPreset
+              && (production.preset === 'naturale' || production.preset === 'trap' || production.preset === 'tutto' || production.preset === 'solo-mix-master')) {
+              const preset = production.preset === 'trap' ? 'trap'
+                : production.preset === 'naturale' ? 'naturale' : 'professionale';
+              d.studio.preset = preset; Object.assign(d.studio, STUDIO_PRESETS[preset]);
+            }
+          });
+          if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
+        }} />
       <div className="studio-ab" role="group" aria-label="Confronto A B">
-        <button className={p.studio.enabled || p.studio.autotuneEnabled ? 'on' : ''} onClick={() => {
-          const prev = abPreviousRef.current ?? { enabled: true, autotuneEnabled: true };
-          change(d => { d.studio.enabled = prev.enabled; d.studio.autotuneEnabled = prev.autotuneEnabled; });
-          if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
-        }}>A · Come ho scelto</button>
-        <button className={!p.studio.enabled && !p.studio.autotuneEnabled ? 'on' : ''} onClick={() => {
-          if (p.studio.enabled || p.studio.autotuneEnabled) abPreviousRef.current = { enabled: p.studio.enabled, autotuneEnabled: p.studio.autotuneEnabled };
-          change(d => { d.studio.enabled = false; d.studio.autotuneEnabled = false; });
-          if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
-        }}>B · Tutto grezzo</button>
+        <button aria-pressed={abMode === 'scelto'} className={abMode === 'scelto' ? 'on' : ''} onClick={() => {
+          draftPreviewRef.current = undefined; setAbMode('scelto');
+          notice('Ascolti come hai scelto tu. Le impostazioni salvate non sono cambiate.');
+          void schedule(playheadRef.current, loop);
+        }}>Come ho scelto</button>
+        <button aria-pressed={abMode === 'grezzo'} className={abMode === 'grezzo' ? 'on' : ''} onClick={() => {
+          const draft = structuredClone(pRef.current);
+          draft.studio = { ...draft.studio, enabled: false, autotuneEnabled: false };
+          draftPreviewRef.current = draft; setAbMode('grezzo');
+          notice('Anteprima tutto grezzo: non cambia le tue impostazioni salvate.');
+          void schedule(playheadRef.current, loop);
+        }}>Tutto grezzo</button>
+        {p.tracks.some(t => t.manual?.generatedKind === 'originale') && <button
+          aria-pressed={abMode === 'originale'} className={abMode === 'originale' ? 'on' : ''}
+          onClick={() => {
+            const draft = structuredClone(pRef.current);
+            const original = draft.tracks.find(t => t.manual?.generatedKind === 'originale');
+            if (!original) return;
+            draft.tracks.forEach(t => { t.solo = t.id === original.id; t.muted = t.id !== original.id; });
+            draft.beatVolume = 0;
+            draft.studio = { ...draft.studio, enabled: false, autotuneEnabled: false };
+            draftPreviewRef.current = draft; setAbMode('originale');
+            notice('Anteprima Originale demo intatto: volume beat e solo salvati non cambiano.');
+            void schedule(playheadRef.current, loop);
+          }}>Originale demo</button>}
       </div>
+      {abMode !== 'scelto' && <p className="hint">Stai ascoltando un’anteprima A/B. Export e salvataggio usano sempre “Come ho scelto”.</p>}
       <div className="mix-versions" aria-label="Tre versioni del mix">
-        <div className="row spread"><strong>Tre versioni A/B/C</strong><small>Zone Auto-Tune invariate · cache separata</small></div>
+        <div className="row spread"><strong>Tre versioni del mix</strong><small>Le zone Auto-Tune restano quelle scelte da te</small></div>
         <div className="mix-version-grid">
-          {([['naturale', 'A · Naturale'], ['professionale', 'B · Professionale'], ['trap', 'C · Trap forte']] as [StudioPreset, string][]).map(([preset, label]) =>
+          {([['naturale', 'Naturale'], ['professionale', 'Professionale'], ['trap', 'Trap forte']] as [StudioPreset, string][]).map(([preset, label]) =>
             <div className={`mix-version ${mixPreviewPreset === preset ? 'previewing' : ''} ${p.studio.preset === preset && !mixPreviewPreset ? 'chosen' : ''}`} key={preset}>
               <strong>{label}</strong>
               <button onClick={() => previewMixVersion(preset).catch(fail)}>▶ Ascolta</button>
@@ -1649,7 +1936,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           onClick={() => ensureStudioRender('mix').then(() => notice('Studio automatico pronto: ascolto ed export useranno questo render.')).catch(e => { if ((e as Error)?.name !== 'AbortError') fail(e); })}>
           Analizza e prepara
         </button>
-        <button disabled={recording} onClick={() => { change(d => { d.studio = defaultStudioSettings(); }); notice('Studio automatico riportato alle impostazioni consigliate.'); }}>
+        <button disabled={recording} onClick={() => { if (!confirm('Riportare Studio automatico alle impostazioni consigliate? Puoi annullare.')) return; change(d => { d.studio = defaultStudioSettings(); }); notice('Studio automatico riportato alle impostazioni consigliate.'); }}>
           Reset automatico
         </button>
       </div>
@@ -1659,12 +1946,20 @@ export default function Studio({ initial, beat, back, fail, notice }: {
 
   return <div className="studio">
     <header className="studio-head">
-      <button className="icon-btn" onClick={() => { stopTransport(); stopMic(); void flushSave().then(back); }} aria-label="Torna ai progetti">←</button>
-      <div className="min0">
+      <button className="icon-btn" onClick={() => { void (async()=>{
+        if (recording && !confirm('Stai registrando. Fermare la take, salvarla e tornare ai progetti?')) return;
+        if (recording) { stopRecording(); await new Promise(r => setTimeout(r, 700)); }
+        stopTransport(); stopMic();
+        if (await flushSave()) back();
+        else notice('Salvataggio non riuscito: resto nel progetto per non perdere modifiche.');
+      })(); }} aria-label="Torna ai progetti">←</button>
+      <div className="min0 project-head-meta">
         <input className="project-title" aria-label="Titolo progetto" value={p.title} onFocus={snap}
           onChange={e => edit(d => { d.title = e.target.value; })} />
-        <small>{beat.name} · {p.bpm} BPM{p.key ? ` · ${p.key}` : ''} · <span className="save-dot">{saveState}</span></small>
+        <small className="project-beat-line">{beat.name}</small>
+        <small>{p.bpm} BPM{p.key ? ` · ${p.key}` : ''}</small>
       </div>
+      <span className={`save-pill ${saveState === 'Salvato' ? 'ok' : saveState === 'Non salvato' ? 'bad' : ''}`} role="status">{saveState}</span>
       <button className="icon-btn" onClick={undo} disabled={!past.length || recording} aria-label="Annulla">↩</button>
       <button className="icon-btn" onClick={redo} disabled={!future.length || recording} aria-label="Ripeti">↪</button>
     </header>
@@ -1705,7 +2000,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         <span className="count-pill">{parsed.bars} barre · {parsed.groups.length} gruppi</span></div>
       <nav className="segmented" aria-label="Vista scrittura">
         {([['testo', 'Testo'], ['struttura', 'Struttura'], ['focus', 'Focus']] as [WriteView, string][]).map(([v, label]) =>
-          <button key={v} className={writeView === v ? 'on' : ''} onClick={() => setWriteView(v)}>{label}</button>)}
+          <button key={v} aria-pressed={writeView === v} className={writeView === v ? 'on' : ''} onClick={() => setWriteView(v)}>{label}</button>)}
       </nav>
       {writeView === 'testo' && <>
         <p className="write-help">Una riga = una barra. <strong>Riga vuota = nuovo gruppo.</strong> La parte che si ripete viene riconosciuta automaticamente come ritornello.</p>
@@ -1762,13 +2057,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       <div className="screen-title"><div><p className="eyebrow">03 · Registra</p><h2>Registra + Studio automatico</h2></div>
         <span className="raw-pill">{p.studio.autotuneEnabled ? 'AUTO-TUNE: DECIDI TU DOVE' : 'AUTO-TUNE OFF'}</span></div>
       <p className="headphone">🎧 Usa le cuffie: così il beat non rientra nella voce. Registri l’originale intoccabile; Tu decidi dove applicare l’Auto-Tune; mix e master automatici sono separati.</p>
-      {takeComparePanel}
-      <details className="advanced-panel" open><summary>Barre da registrare, allineamento e attacchi</summary>
-        {alignmentPanel}{attackPanel}
-      </details>
-      {studioPanel}
       <div className="record-panel">
-        <div className="meter" aria-label="Livello microfono"><span style={{ width: `${micLevel * 100}%` }} className={clipping ? 'over' : ''} /></div>
+        <div className="meter" role="meter" aria-label="Livello microfono" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(micLevel * 100)}><span style={{ width: `${micLevel * 100}%` }} className={clipping ? 'over' : ''} /></div>
+        <span className="sr-only" aria-live="polite">{count ? `Conto alla rovescia ${count}` : recording ? 'Registrazione in corso' : ''}</span>
         <small>{clipping ? '⚠ Picco troppo alto: allontanati dal microfono o abbassa il volume di registrazione del telefono.' : 'Livello microfono reale · nessun effetto correttivo'}</small>
         <label className="record-track">Registri su
           <select value={track?.id} disabled={recording} onChange={e => { setSelectedTrack(e.target.value); setSelectedClip(undefined); }}>
@@ -1796,7 +2087,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           <strong>Punch</strong>
           <button onClick={() => setPunchIn(snapOn ? snapToTimeline(playhead, timeline, 'beat') : playhead)}>In {punchIn !== undefined ? fmtMs(punchIn) : ''}</button>
           <button onClick={() => setPunchOut(snapOn ? snapToTimeline(playhead, timeline, 'beat') : playhead)}>Out {punchOut !== undefined ? fmtMs(punchOut) : ''}</button>
-          <button disabled={punchIn === undefined && punchOut === undefined} onClick={() => { setPunchIn(undefined); setPunchOut(undefined); }}>Cancella</button>
+          <button disabled={punchIn === undefined && punchOut === undefined} onClick={() => { setPunchIn(undefined); setPunchOut(undefined); }}>Azzera punch</button>
           {(playingGroup ?? currentGroup) && <button onClick={() => {
             const g = (playingGroup ?? currentGroup)!;
             const r = groupTimelineRange(timeline, g.index);
@@ -1810,8 +2101,13 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         </label>
       </div>
 
+      {takeComparePanel}
+      <details className="advanced-panel"><summary>Barre da registrare, allineamento e attacchi</summary>
+        {alignmentPanel}{attackPanel}
+      </details>
+      {studioPanel}
       <div className="timeline-head">
-        <strong>{p.tracks.length} tracce</strong>
+        <strong>{p.tracks.length} tracce</strong><button className="chip" onClick={() => setShowAllTracks(v=>!v)}>{showAllTracks?'Nascondi vuote':'Mostra tutte'}</button>
         <label>Zoom<input type="range" min="6" max="60" step="1" value={zoom} onChange={e => setZoom(+e.target.value)} /></label>
         <label className="check"><input type="checkbox" checked={snapOn} onChange={e => setSnapOn(e.target.checked)} /> Snap battito</label>
         <button disabled={p.tracks.length >= 24 || recording} onClick={() => {
@@ -1828,7 +2124,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
             style={{ left: `calc(var(--head) + ${tg.start * zoom}px)` }} title={`${tg.group.section} ${fmtMs(tg.start)}`}>
             <small>{tg.group.section}</small>
           </span>)}
-          {p.tracks.map(tr => <div key={tr.id} className={track?.id === tr.id ? 'track-row on' : 'track-row'}>
+          {p.tracks.filter(tr=>showAllTracks||tr.clips.length||tr.id===selectedTrack||tr.kind==='Voce principale').map(tr => <div key={tr.id} className={track?.id === tr.id ? 'track-row on' : 'track-row'}>
             <button className="track-head" style={{ borderLeftColor: tr.color }} onClick={() => { setSelectedTrack(tr.id); setSelectedClip(undefined); }}>
               <strong>{tr.name}</strong><small>{tr.kind} · {tr.clips.length} clip{tr.muted ? ' · M' : ''}{tr.solo ? ' · S' : ''}</small>
             </button>
@@ -1839,7 +2135,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
               {tr.clips.map(c => {
                 const src = sources.find(s => s.id === c.sourceId);
                 return <button key={c.id} className={`${selectedClip === c.id ? 'clip on' : 'clip'}${c.active === false ? ' inactive' : ''}`}
-                  style={{ left: c.start * zoom, width: Math.max(28, c.duration * zoom), background: tr.color }}
+                  style={{ left: c.start * zoom, width: Math.max(44, c.duration * zoom), background: tr.color }}
                   onClick={e => { e.stopPropagation(); setSelectedTrack(tr.id); setSelectedClip(c.id); }}
                   onPointerDown={e => {
                     const startX = e.clientX; const original = c.start; snap();
@@ -1889,6 +2185,32 @@ export default function Studio({ initial, beat, back, fail, notice }: {
             setSelectedTrack(p.tracks.find(t => t.id !== track.id)?.id); setSelectedClip(undefined);
           }}>Elimina traccia</button>
         </div>
+        <div className="manual-track">
+          <strong>Regola questa traccia a mano</strong>
+          <small>{track.manual?.generatedKind ? `Creata da ZENO${track.manual.locked ? ' · modifiche manuali bloccate: la rigenerazione non le sovrascrive senza conferma' : ''}` : 'Le regolazioni valgono solo per questa traccia e si salvano da sole.'}</small>
+          <div className="settings-grid">
+            {([['clean','Pulizia'],['presence','Presenza / EQ'],['compression','Compressione'],['saturation','Saturazione'],['delay','Delay'],['reverb','Riverbero'],['width','Larghezza'],['tuneAmount','Auto-Tune traccia']] as const).map(([key,label]) =>
+              <label key={key}>{label} {Math.round(((track.manual?.[key] ?? .5) as number) * 100)}%
+                <input type="range" min="0" max="1" step="0.01" value={(track.manual?.[key] ?? .5) as number}
+                  onFocus={snap} onChange={e => updateTrack(track.id, t => {
+                    const touched = new Set(t.manual?.touched ?? []);
+                    touched.add(key);
+                    t.manual = { ...t.manual, [key]: +e.target.value, touched: [...touched] };
+                  })} />
+              </label>)}
+          </div>
+          <div className="row">
+            {track.manual?.generatedKind && track.manual.generatedKind !== 'originale' &&
+              <button onClick={() => regenerateTrack(track.id).catch(fail)}>Rigenera solo questa parte</button>}
+            <label className="upload-btn">Sostituisci con registrazione/import
+              <input type="file" accept="audio/*,.flac,.m4a" onChange={e => { const f=e.target.files?.[0]; if(f) replaceTrackWithImport(track.id,f).catch(fail); e.target.value=''; }} />
+            </label>
+            {track.manual?.generatedKind && <button className={track.manual.locked ? 'toggle on' : 'toggle'}
+              onClick={() => change(d => { const t=d.tracks.find(x=>x.id===track.id); if(t) t.manual={...t.manual,locked:!t.manual?.locked}; })}>
+              {track.manual.locked ? '🔒 Manuale bloccato' : 'Blocca modifiche manuali'}</button>}
+          </div>
+          <small>Per registrare sopra questa traccia: selezionala in “Registri su” e premi Registra. Solo/muta, volume, pan, sposta/taglia/divide/duplica/elimina/fade sono qui sotto.</small>
+        </div>
         {clip ? <div className="clip-editor">
           <strong>Clip: {clip.name}</strong><small>Inizio {fmtMs(clip.start)} · durata {clip.duration.toFixed(2)}s · {clip.active === false ? 'take muta (non suona)' : 'take attiva'} · originale intoccabile</small>
           <div className="row">
@@ -1922,7 +2244,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       </div>}
       {finalCheckPanel}
       <div className="export-box">
-        <h3>{p.studio.enabled || p.studio.autotuneEnabled ? 'Esporta come hai scelto tu' : 'Esporta grezzo (bypass)'}</h3>
+        <h3>{studioProcessingActive(p.studio) ? 'Esporta come hai scelto tu' : 'Esporta grezzo (bypass)'}</h3>
         <div className="row">
           <button className="primary" disabled={recording} onClick={() => exportAudio('mix-wav').catch(fail)}>Mix WAV</button>
           <button disabled={recording} onClick={() => exportAudio('mix-mp3').catch(fail)}>Mix MP3</button>
@@ -1930,7 +2252,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           <button disabled={recording} onClick={() => exportAudio('voices-mp3').catch(fail)}>Sole voci MP3</button>
           <button disabled={recording} onClick={() => exportAudio('stems').catch(fail)}>Stem per traccia</button>
         </div>
-        <small>Gli stem esportano ogni traccia con clip, anche se è in mute nel mix. {p.studio.enabled ? `Mix/master automatici${p.studio.autotuneEnabled ? ' + Auto-Tune solo nelle barre/tracce accese' : ', senza Auto-Tune'}.` : p.studio.autotuneEnabled ? 'Solo Auto-Tune nelle barre/tracce accese, senza mix/master.' : 'Bypass attivo: export grezzo con solo volume, pan, fade, mute/solo e tagli.'}</small>
+        <small>Gli stem esportano beat, ogni traccia con clip e i layer richiesti dalle spunte; Originale demo resta intatto. {studioProcessingActive(p.studio) ? 'Valgono le spunte Studio e l’Auto-Tune solo dove lo hai acceso.' : 'Bypass attivo: export grezzo con solo volume, pan, fade, mute/solo e tagli.'}</small>
       </div>
     </section>}
 
@@ -1938,7 +2260,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       <p className="eyebrow">04 · Strumenti</p><h2>Aiuti, senza confusione</h2>
       <nav className="segmented wrap-seg" aria-label="Strumenti">
         {([['attacchi', 'Attacchi'], ['voce', 'Testo e voce'], ['studio', 'Studio automatico'], ['rimario', 'Rimario'], ['assistente', 'Assistente'], ['materiale', 'Materiale'], ['importa', 'Importa testo'], ['versioni', 'Versioni / export']] as [Tool, string][]).map(([v, label]) =>
-          <button key={v} className={tool === v ? 'on' : ''} onClick={() => setTool(v)}>{label}</button>)}
+          <button key={v} aria-pressed={tool === v} className={tool === v ? 'on' : ''} onClick={() => setTool(v)}>{label}</button>)}
       </nav>
       {tool === 'attacchi' && attackPanel}
       {tool === 'voce' && <>{alignmentPanel}{voiceTrainingPanel}</>}
@@ -1954,14 +2276,15 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           <label className="check"><input type="checkbox" checked={includeEnglish} onChange={e => setIncludeEnglish(e.target.checked)} /> Inglesismi</label>
         </div>
         <h4>Rime</h4><div className="words">{rhymeResults.exact.map(e =>
-          <button key={e.word} className="word" onClick={() => { change(d => { d.text = replaceLastWordOnLine(d.text, selectedBarLine, e.word); }); notice(`«${e.word}» inserita nella barra corrente.`); }}>
+          <button key={e.word} className="word" onClick={() => { if (!confirm(`Sostituire l’ultima parola della barra corrente con «${e.word}»? Puoi annullare.`)) return; change(d => { d.text = replaceLastWordOnLine(d.text, selectedBarLine, e.word); }); notice(`«${e.word}» inserita nella barra corrente.`); }}>
             {e.word}{e.english ? ' 🇬🇧' : ''}<small>{e.syllables}</small></button>)}
-          {!rhymeResults.exact.length && <span className="hint">Nessuna rima piena: prova le assonanze.</span>}</div>
+          {rhymeIndex && !rhymeResults.exact.length && <span className="hint">Nessuna rima piena: prova le assonanze.</span>}
+          {!rhymeIndex && <span className="hint">Indice in caricamento…</span>}</div>
         <h4>Assonanze</h4><div className="words">{rhymeResults.assonant.map(e =>
-          <button key={e.word} className="word alt" onClick={() => { change(d => { d.text = replaceLastWordOnLine(d.text, selectedBarLine, e.word); }); notice(`«${e.word}» inserita nella barra corrente.`); }}>
+          <button key={e.word} className="word alt" onClick={() => { if (!confirm(`Sostituire l’ultima parola della barra corrente con «${e.word}»? Puoi annullare.`)) return; change(d => { d.text = replaceLastWordOnLine(d.text, selectedBarLine, e.word); }); notice(`«${e.word}» inserita nella barra corrente.`); }}>
             {e.word}{e.english ? ' 🇬🇧' : ''}<small>{e.syllables}</small></button>)}
-          {!rhymeResults.assonant.length && <span className="hint">Nessuna assonanza trovata.</span>}</div>
-        <p className="hint">{RIMARIO_SOURCE} Inglesismi curati: {ENGLISH_RAP_WORDS.length} termini prima della deduplica.</p>
+          {rhymeIndex && !rhymeResults.assonant.length && <span className="hint">Nessuna assonanza trovata.</span>}</div>
+        <p className="hint">{RIMARIO_SOURCE} Inglesismi rap curati inclusi nel rimario.</p>
       </div>}
       {tool === 'assistente' && <div className="tool-panel">
         <h3>Assistente locale guidato</h3>
@@ -2001,14 +2324,14 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         {!versions.length && <p className="hint">Nessuna versione manuale. L’autosalvataggio locale è sempre attivo.</p>}
         <ul className="plain">{versions.map(v => <li key={v.id}><span>{new Date(v.at).toLocaleString('it-IT')}</span>
           <span className="row tight">
-            <button className="chip" onClick={() => { snap(); const restored = normalizeProject({ ...structuredClone(v.data), updatedAt: Date.now() }); pRef.current = restored; setP(restored); notice('Versione ripristinata.'); }}>Ripristina</button>
+            <button className="chip" onClick={() => { if (!confirm('Ripristinare questa versione? La versione attuale resta annullabile con ↩.')) return; snap(); const restored = normalizeProject({ ...structuredClone(v.data), updatedAt: Date.now() }); pRef.current = restored; setP(restored); notice('Versione ripristinata.'); }}>Ripristina</button>
             <button className="chip danger" onClick={() => confirm('Eliminare questa versione?') && db.remove('versions', v.id).then(() => setVersions(vs => vs.filter(x => x.id !== v.id))).catch(fail)}>Elimina</button>
           </span></li>)}</ul>
       </div>}
     </section>}
 
     <div className="transport">
-      <button className={playing ? 'play on' : 'play'} disabled={recording} aria-label={playing ? 'Pausa' : 'Play'} aria-pressed={playing} onClick={() => playing ? stopTransport() : void schedule(playhead, loop)}>{preparing ? '…' : playing ? '❚❚' : '▶'}</button>
+      <button className={playing ? 'play on' : 'play'} aria-label={recording ? 'Stop registrazione' : playing ? 'Pausa' : 'Play'} aria-pressed={playing} onClick={() => recording ? stopRecording() : playing ? stopTransport() : void schedule(playhead, loop)}>{recording ? '■' : preparing ? '…' : playing ? '❚❚' : '▶'}</button>
       <button className="chip" onClick={() => {
         const prev = [...timeline.bars].reverse().find(b => b.start < playhead - 0.05);
         seek(prev?.start ?? Math.max(0, playhead - barSeconds(p.bpm)));
@@ -2024,7 +2347,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     </div>
     <nav className="bottom-nav" aria-label="Sezioni progetto">
       {([['beat', '♪', 'Beat'], ['scrivi', '✎', 'Scrivi'], ['registra', '●', 'Registra'], ['strumenti', '◆', 'Strumenti']] as [Tab, string, string][]).map(([v, icon, label]) =>
-        <button key={v} className={tab === v ? 'on' : ''} onClick={() => setTab(v)}><span>{icon}</span>{label}</button>)}
+        <button key={v} disabled={recording && v !== 'registra'} aria-pressed={tab === v} className={tab === v ? 'on' : ''} onClick={() => setTab(v)}><span aria-hidden="true">{icon}</span>{label}</button>)}
     </nav>
   </div>;
 }

@@ -87,8 +87,7 @@ describe('audit dati corrotti e backup', () => {
     expect(() => parseBackup('{rotto')).toThrow(/JSON/);
     const p = project();
     p.tracks[0].clips = [{ id: 'c1', sourceId: 'manca', name: 'Voce', start: 0, duration: 1, sourceStart: 0, fadeIn: 0, fadeOut: 0 }];
-    const missing = await makeBackup(p, beat(), []);
-    expect(() => parseBackup(JSON.stringify(missing))).toThrow(/manca una registrazione/);
+    await expect(makeBackup(p, beat(), [])).rejects.toThrow(/manca una registrazione/);
     const corrupt = await makeBackup(project(), beat(), []);
     corrupt.beat.base64 = '!!!';
     expect(() => parseBackup(JSON.stringify(corrupt))).toThrow(/corrotto/);
@@ -136,4 +135,48 @@ describe('integrazione attacchi + Auto-Tune', () => {
     expect(medianFreq(10.4, 11.6)).toBeGreaterThan(218); // barra 2: tirata verso La 220 Hz
     expect(rendered.analysis.correctedNotes).toBeGreaterThan(0);
   }, 30000);
+});
+
+describe('regressioni audit 2.2.1', () => {
+  it('scope ritornello riconosce Hook/Chorus e target default resta contiguo', async () => {
+    const { autotuneActiveAt, parseLyrics } = await import('./core');
+    const { defaultRecordTarget, grammarForTarget, targetForBars } = await import('./alignment');
+    const s = { ...defaultStudioSettings(), autotuneScope: 'ritornello' as const };
+    expect(autotuneActiveAt(s, 'Hook', 1)).toBe(true);
+    expect(autotuneActiveAt(s, 'Chorus 2', 1)).toBe(true);
+    const parsed = parseLyrics('[Strofa]\nalfa beta\ngamma delta\n\n[Ritornello]\ntorna il ritornello\n\n[Strofa]\nultima uno\nultima due');
+    expect(defaultRecordTarget(parsed, 1).bars).toEqual([1, 2]);
+    const grammar = grammarForTarget(parsed, targetForBars(parsed, [1, 2, 3, 4, 5]));
+    expect(grammar).toContain('[unk]');
+    expect(grammar.indexOf('alfa')).toBeLessThan(grammar.indexOf('alfa beta'));
+  });
+  it('manuale vince su alignment confermata e unlock manuale persiste', async () => {
+    const { normalizeAttacks, parseLyrics } = await import('./core');
+    const { buildTimeline } = await import('./attacks');
+    const parsed = parseLyrics('[Strofa]\nprima\nseconda');
+    const timeline = buildTimeline(parsed, 120, [
+      { id:'b', kind:'beat', time:0, origin:'manuale', confidence:1, locked:true },
+      { id:'m', kind:'barra', bar:1, time:20, origin:'manuale', confidence:1, locked:false },
+    ], 0, [{ bar:1, section:'Strofa', groupIndex:0, text:'prima', start:10, end:12, confidence:1, coverage:1, status:'confermata', words:[], conflicts:[] }]);
+    expect(timeline.bars[0].start).toBe(20);
+    expect(normalizeAttacks([{kind:'gruppo',groupIndex:0,time:3,origin:'manuale',confidence:1,locked:false}]).find(a=>a.kind==='gruppo')?.locked).toBe(false);
+  });
+  it('cache Studio cambia con beatEdit e alignment; mix version preserva Auto-Tune', async () => {
+    const { studioCacheKey } = await import('./studioFx');
+    const { mixVersionSettings } = await import('./enhancements');
+    const p = project();
+    const a = studioCacheKey({ project:p, mode:'mix', sourceIds:[] });
+    const b = studioCacheKey({ project:{...p, beatEdit:{trimStart:0,repeatCount:0,fadeIn:5,fadeOut:0}}, mode:'mix', sourceIds:[] });
+    expect(b).not.toBe(a);
+    const tuned = { ...defaultStudioSettings(), tuneAmount:0.31, tuneSpeed:0.22 };
+    const mix = mixVersionSettings(tuned, 'trap');
+    expect(mix.tuneAmount).toBe(0.31); expect(mix.tuneSpeed).toBe(0.22);
+  });
+  it('[yeah] resta barra e split non crea take alternative', async () => {
+    const { parseLyrics, splitClip } = await import('./core');
+    expect(parseLyrics('[yeah]\nbarra vera').bars).toBe(2);
+    const parts = splitClip({id:'c',sourceId:'s',name:'take',start:0,duration:4,sourceStart:0,fadeIn:1,fadeOut:1,takeGroup:'g'},2);
+    expect(parts.every(x=>!x.takeGroup)).toBe(true);
+    expect(parts[1].fadeIn).toBe(0);
+  });
 });

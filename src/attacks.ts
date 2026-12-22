@@ -71,7 +71,7 @@ export function buildTimeline(
     ...[...alignedByBar.values()].map(b=>({
       id:`allineamento-barra-${b.bar}`, kind:'barra' as const, bar:b.bar, groupIndex:b.groupIndex,
       section:b.section, label:`Barra ${b.bar} · ${b.section}`, time:b.start,
-      origin:b.status==='confermata'?'manuale' as const:'automatico' as const,
+      origin:'automatico' as const,
       confidence:b.confidence, locked:b.status==='confermata',
     })),
   ], legacyOffset);

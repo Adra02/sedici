@@ -283,7 +283,7 @@ describe('versioni mix', () => {
     settings.autotuneTracks.Adlib = false;
     const version = mixVersionSettings(settings, 'trap');
     expect(version.preset).toBe('trap');
-    expect(version.tuneAmount).toBe(1);
+    expect(version.tuneAmount).toBe(0.1); // le versioni mix non cambiano l'Auto-Tune scelto
     expect(version.mixMaster).toBe(0.92);
     expect(version.enabled).toBe(false);
     expect(version.autotuneEnabled).toBe(false);

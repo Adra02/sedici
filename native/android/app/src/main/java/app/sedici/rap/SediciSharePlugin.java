@@ -58,7 +58,8 @@ import org.json.JSONObject;
 public class SediciSharePlugin extends Plugin {
     static final int MAX_FILES = 20;
     static final long MAX_FILE_BYTES = 250L * 1024L * 1024L;
-    static final int MAX_CHUNK_BYTES = 1024 * 1024;
+    static final long MAX_TOTAL_PENDING_BYTES = 750L * 1024L * 1024L;
+    static final int MAX_CHUNK_BYTES = 96 * 1024;
     private static final long PENDING_TTL_MS = 7L * 24L * 60L * 60L * 1000L;
     private static final long COLD_REDELIVERY_WINDOW_MS = 10L * 60L * 1000L;
     private static final String SHARE_DIR = "sedici-shared-audio";
@@ -148,8 +149,7 @@ public class SediciSharePlugin extends Plugin {
         // sono gia' in cache (o gia' importati e cancellati da JS).
         String fingerprint = fingerprint(action, intentType, uris);
         if (!fromNewIntent && isRecentDuplicate(app, fingerprint)) return;
-        rememberFingerprint(app, fingerprint);
-        EXECUTOR.submit(() -> importUris(app, uris, intentType, flags));
+        EXECUTOR.submit(() -> { int imported = importUris(app, uris, intentType, flags); if (imported > 0) rememberFingerprint(app, fingerprint); });
     }
 
     @Override
@@ -189,9 +189,8 @@ public class SediciSharePlugin extends Plugin {
     @PluginMethod
     public void readSharedAudioChunk(PluginCall call) {
         String id = call.getString("id", "");
-        Long offsetBoxed = call.getLong("offset", 0L);
+        long offset = call.getData().optLong("offset", 0L);
         Integer lengthBoxed = call.getInt("length", MAX_CHUNK_BYTES);
-        long offset = offsetBoxed == null ? 0L : offsetBoxed;
         int length = lengthBoxed == null ? MAX_CHUNK_BYTES : lengthBoxed;
         if (!isValidId(id)) {
             call.reject("Identificativo audio condiviso non valido");
@@ -284,7 +283,8 @@ public class SediciSharePlugin extends Plugin {
 
     // ------------------------------------------------------------- import
 
-    private static void importUris(Context app, List<Uri> uris, String intentType, int flags) {
+    private static int importUris(Context app, List<Uri> uris, String intentType, int flags) {
+        int imported = 0;
         List<String> errors = new ArrayList<>();
         try {
             ensureScanned(app);
@@ -295,8 +295,10 @@ public class SediciSharePlugin extends Plugin {
             int count = Math.min(uris.size(), MAX_FILES);
             for (int i = 0; i < count; i++) {
                 try {
+                    long pendingBytes = 0; synchronized (PENDING) { for (SharedEntry e: PENDING.values()) pendingBytes += e.size; }
+                    if (pendingBytes >= MAX_TOTAL_PENDING_BYTES) { errors.add("Troppo audio condiviso in attesa: importa o ignora i file precedenti prima di aggiungerne altri."); break; }
                     SharedEntry entry = copyOne(app, uris.get(i), intentType, flags);
-                    PENDING.put(entry.id, entry);
+                    PENDING.put(entry.id, entry); imported++;
                 } catch (ShareException e) {
                     errors.add(e.getMessage());
                 } catch (Exception e) {
@@ -308,6 +310,7 @@ public class SediciSharePlugin extends Plugin {
         }
         recordErrors(errors);
         notifySharedAudio();
+        return imported;
     }
 
     private static SharedEntry copyOne(Context app, Uri uri, String intentType, int flags)
@@ -350,6 +353,8 @@ public class SediciSharePlugin extends Plugin {
                     + "» non sembra un file audio supportato: non l'ho importato.");
             }
             if (name == null) name = "audio-condiviso" + extensionForMime(mime);
+            long pendingBytes = 0; synchronized (PENDING) { for (SharedEntry e: PENDING.values()) pendingBytes += e.size; }
+            if (declaredSize > 0 && pendingBytes + declaredSize > MAX_TOTAL_PENDING_BYTES) throw new ShareException("Troppo audio condiviso in attesa: importa o ignora i precedenti.");
             if (declaredSize > MAX_FILE_BYTES) {
                 throw new ShareException("«" + displayLabel(name) + "» supera il limite di 250 MB"
                     + " per file condiviso: non l'ho importato.");
@@ -539,11 +544,12 @@ public class SediciSharePlugin extends Plugin {
     /** Ricostruisce la lista pending dalla cache (processo riavviato). */
     private static synchronized void ensureScanned(Context app) {
         if (scannedCache || app == null) return;
-        scannedCache = true;
         try {
             File dir = shareDir(app);
             File[] metas = dir.listFiles((d, name) -> name.endsWith(".json"));
-            if (metas == null) return;
+            File[] audios = dir.listFiles((d, name) -> name.endsWith(".audio"));
+            if (audios != null) for (File audio: audios) { String id=audio.getName().substring(0,audio.getName().length()-6); if(!new File(dir,id+".json").isFile() && System.currentTimeMillis()-audio.lastModified()>PENDING_TTL_MS) audio.delete(); }
+            if (metas == null) { scannedCache = true; return; }
             long now = System.currentTimeMillis();
             for (File meta : metas) {
                 String id = meta.getName().substring(0, meta.getName().length() - 5);
@@ -573,8 +579,9 @@ public class SediciSharePlugin extends Plugin {
                     audio.delete();
                 }
             }
+            scannedCache = true;
         } catch (Exception ignored) {
-            // Cache non leggibile: pending resta quella in memoria.
+            // Cache non leggibile: pending resta quella in memoria e si riprova.
         }
     }
 

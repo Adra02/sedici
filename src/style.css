@@ -403,3 +403,133 @@ input[type=range]{transition:filter .18s ease}input[type=range]:hover{filter:dro
 .transport{padding:7px 10px 9px;border-radius:20px;box-shadow:0 14px 36px rgba(0,0,0,.42),0 0 18px rgba(183,255,46,.06)}
 .transport .seek{min-height:16px;height:16px}
 .studio{padding-bottom:132px}
+
+/* ZENO 2.2.1 audit: NOIR minimal, lime solo accento */
+:root{--fixed-stack:196px;--muted:var(--dim);--text:var(--ink)}
+body{background:radial-gradient(620px 340px at 92% -8%,rgba(183,255,46,.055),transparent 62%),linear-gradient(180deg,#141519,var(--bg) 360px)}
+.primary{background:linear-gradient(92deg,var(--silver),#dfffc2);box-shadow:0 8px 22px rgba(0,0,0,.32)}
+.card .primary,.beat-card .primary,.project-card .primary{background:rgba(183,255,46,.08);color:var(--lime);border:1px solid rgba(183,255,46,.55);box-shadow:none}
+.studio-plugin,.alignment-panel,.attack-panel,.remix-hero{background:rgba(255,255,255,.035)!important}
+.studio{padding-bottom:calc(var(--fixed-stack) + env(safe-area-inset-bottom))}
+.segmented button{font-size:.92rem;padding-inline:6px;min-width:0;overflow-wrap:anywhere}
+.home-tabs{grid-template-columns:repeat(3,minmax(0,1fr))!important}
+.home-tabs button{min-width:0;white-space:normal;line-height:1.15}
+.badge{display:inline-flex;align-items:center;min-height:28px;padding:3px 9px;border:1px solid var(--line);border-radius:999px;color:var(--dim);font-size:.8rem;font-weight:800}
+.chip,.primary.small,.bar-toggle,.word,summary{min-height:44px}
+.transport .chip{min-width:44px;min-height:44px}
+.transport .seek{height:44px;min-height:44px;padding-block:14px}
+.project-title{min-height:44px;text-overflow:ellipsis}
+::placeholder{color:#98a0ac;opacity:1}
+.group-strip,.autotune-map,.attack-list,.lyric-now{scrollbar-width:none}
+.group-strip::-webkit-scrollbar{display:none}
+.clip{min-width:44px}
+button:disabled{opacity:.52}
+.toast-stack{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:90;display:grid;gap:8px;pointer-events:none}
+.toast-stack .alert,.toast-stack .notice{pointer-events:auto;box-shadow:var(--shadow);display:flex;justify-content:space-between;gap:12px;align-items:center}
+.toast-stack button{min-height:44px;flex:0 0 auto}
+.demo-home{border:1px solid rgba(183,255,46,.38);border-radius:24px;padding:18px;margin:14px 0;background:linear-gradient(145deg,rgba(255,255,255,.06),rgba(183,255,46,.045))}
+.demo-home h2{font-size:clamp(1.65rem,7vw,2.35rem)}
+.demo-home .primary{width:100%;min-height:58px;font-size:1.05rem}
+.choice-grid{display:grid;gap:10px}
+.choice{display:flex;gap:12px;align-items:flex-start;text-align:left;width:100%;padding:14px;border-radius:18px;background:rgba(255,255,255,.035)}
+.choice input{width:26px;height:26px;flex:0 0 auto;accent-color:var(--lime);margin-top:2px}
+.choice small{margin-top:2px}
+.choice.on{border-color:rgba(183,255,46,.65);background:rgba(183,255,46,.055)}
+.preset-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.preset-grid button{min-height:52px}
+.preset-grid button.on{background:var(--silver);color:#0a0c05}
+.summary-box{border:1px solid var(--line);border-radius:18px;padding:14px;background:rgba(0,0,0,.28)}
+@media(max-width:560px){.segmented button{font-size:.86rem}.preset-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:360px){main{padding-inline:10px}.preset-grid{grid-template-columns:1fr}.segmented button{font-size:.8rem;padding-inline:3px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+body:not(.playing) .waveform-bar,body:not(.playing) .brand-mark{animation:none!important}
+
+/* Giro 2 screenshot: meno lime, header compatto, Registra raggiungibile */
+.eyebrow{letter-spacing:.11em;font-size:.68rem}
+.upload{background:rgba(255,255,255,.055)!important;color:var(--ink)!important;border:1px solid rgba(183,255,46,.45)!important;box-shadow:none!important}
+.upload small{color:var(--dim)!important}
+.home-tabs button.on,.bottom-nav button.on,.segmented button.on{background:var(--silver)!important;color:#0a0c05!important;box-shadow:none!important}
+.bottom-nav button.on span{color:#0a0c05}
+.choice.on{background:rgba(255,255,255,.045);border-color:rgba(183,255,46,.5)}
+.studio-head small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.studio-head .min0{overflow:hidden}
+.record-btn{min-height:64px!important;font-size:1.05rem!important}
+.headphone{padding:10px 12px}
+.manual-track{border:1px solid var(--line);border-radius:18px;padding:13px;margin:12px 0;background:rgba(255,255,255,.03)}
+.production-choices{border:1px solid var(--line);border-radius:22px;padding:16px;margin:14px 0;background:rgba(255,255,255,.025)}
+.record-btn{width:92px!important;height:92px!important;border-radius:50%!important}
+.preset-grid button.on small{color:#343a42}
+
+/* Giro finale: NOIR minimal, niente riempimenti neon o testo tagliato. */
+input[type=range]{accent-color:var(--silver);width:100%}
+.production-choices label:not(.choice){display:grid;gap:8px}
+.group-chip.on{background:var(--silver)!important;color:#0a0c05;border-color:transparent}
+.studio-toggle.on,.toggle.on{background:#20242a!important;color:var(--ink)!important;border:1px solid rgba(183,255,46,.65)!important;box-shadow:none!important}
+.record-btn,.record-button{width:112px!important;height:112px!important;min-width:112px!important;border-radius:50%!important;font-size:.95rem!important;padding:10px!important;white-space:normal!important}
+.bottom-nav button{overflow-wrap:normal!important;word-break:normal!important}
+@media(max-width:360px){.bottom-nav button{font-size:.78rem!important}.transport-pos small{display:block;white-space:nowrap;font-size:.72rem}.transport .chip{min-width:40px;padding-inline:5px}}
+.studio-power.on{background:#20242a!important;color:var(--ink)!important;border:1px solid rgba(183,255,46,.65)!important;box-shadow:none!important}
+
+/* Giro 2: player/nav/toast non devono coprire azioni o contenuto. */
+main{padding-top:calc(16px + env(safe-area-inset-top))}
+.studio{padding-bottom:calc(224px + env(safe-area-inset-bottom))}
+.toast-stack{top:calc(10px + env(safe-area-inset-top));bottom:auto;left:50%;right:auto;transform:translateX(-50%);width:min(832px,calc(100% - 24px))}
+.save-pill{flex:0 0 auto;border:1px solid var(--line);border-radius:999px;padding:5px 8px;font-size:.72rem;font-weight:900;color:var(--dim);white-space:nowrap}
+.save-pill.ok{color:var(--mint);border-color:rgba(66,255,158,.45)}
+.save-pill.bad{color:#ffb4b4;border-color:rgba(255,107,107,.65)}
+.project-head-meta{display:grid;min-width:0}
+.project-beat-line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.missing-beat{display:grid;gap:9px;border:1px solid rgba(255,196,86,.55);border-radius:16px;padding:12px;margin:10px 0;background:rgba(255,196,86,.07)}
+.missing-beat label{display:grid;gap:6px}
+.choice.disabled,.choice:has(input:disabled){opacity:.58}
+.center-hint{text-align:center}
+.alignment-bar-edit{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:end;border-top:1px solid var(--line);padding:9px 0}
+.alignment-bar-edit label{display:grid;gap:5px}
+.mix-version.chosen{border-color:rgba(183,255,46,.75);box-shadow:0 0 0 1px rgba(183,255,46,.25)}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.home-tabs{grid-template-columns:1fr 1fr 1.25fr}
+.home-tabs button{white-space:nowrap;min-width:0;padding-inline:6px}
+.demo-home{padding:16px}
+.demo-home h2{margin:2px 0 6px}
+.demo-home p{margin:6px 0 12px}
+@media(max-width:420px){
+  .alignment-bar-edit{grid-template-columns:1fr 1fr}
+  .alignment-bar-edit strong{grid-column:1/-1}
+}
+@media(max-width:360px){
+  .studio{padding-bottom:calc(232px + env(safe-area-inset-bottom))}
+  .transport{flex-wrap:nowrap;gap:4px;padding:5px 7px 7px}
+  .transport .seek{position:absolute;left:10px;right:10px;top:-13px;width:auto;height:18px;min-height:18px}
+  .transport .play{min-width:46px;min-height:46px}
+  .transport .chip{min-width:38px;min-height:44px;padding-inline:4px}
+  .transport-pos{min-width:0;flex:1 1 auto}
+  .transport-pos strong{font-size:.9rem}
+  .transport-pos small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.68rem}
+  .bottom-nav button{font-size:.74rem;padding-inline:1px}
+  .home-tabs button{font-size:.86rem}
+  .save-pill{font-size:.66rem;padding:4px 6px}
+}
+body.keyboard-open .transport,body.keyboard-open .bottom-nav{display:none!important}
+body.keyboard-open .studio{padding-bottom:24px}
+
+/* Giro 2 final visual QA: tab home e transport 320px leggibili. */
+.home-tabs{grid-template-columns:minmax(0,.85fr) minmax(0,1fr) minmax(0,1.3fr)}
+.home-tabs button{overflow:hidden;text-overflow:ellipsis;font-size:.94rem}
+.backup-reminder{display:grid;gap:10px;align-items:start}
+.backup-reminder button{justify-self:start}
+@media(max-width:360px){
+  .home-tabs button{font-size:.82rem;padding-inline:3px}
+  .transport{flex-wrap:wrap;gap:5px;padding:6px 8px 8px}
+  .transport .seek{position:static;order:-1;flex:1 1 100%;width:100%;height:20px;min-height:20px}
+  .transport .play{min-width:46px;min-height:46px}
+  .transport .chip{min-width:38px;min-height:44px;padding-inline:4px}
+  .transport-pos{min-width:82px}
+  .studio{padding-bottom:calc(258px + env(safe-area-inset-bottom))}
+}
+.home-tabs{grid-template-columns:minmax(0,.72fr) minmax(0,1fr) minmax(0,1.48fr)!important}
+.home-tabs button{font-size:.9rem;padding-inline:2px;letter-spacing:-.02em}
+@media(max-width:360px){
+  .transport .chip{min-width:36px;padding-inline:3px}
+  .transport-pos{flex:1 1 68px;min-width:68px}
+  .transport-pos small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}

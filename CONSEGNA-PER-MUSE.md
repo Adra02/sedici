@@ -1,3 +1,26 @@
+## Verifica locale finale 2.2.1 (2026-12-22)
+
+- Giro 2 indipendente: corrette promesse UI false, spunte DSP indipendenti da mix/master, A/B non distruttivo, stem Originale demo esatto, salvataggio Demo idempotente, versioni coerenti con export/progetto, separazione spenta onesta anche in web, player/nav/tastiera 320/390 px, toast errori persistenti, beat mancante recuperabile, cancel nativo per job, workflow che su push main costruisce artifact ma pubblica release solo da tag `v2.2.1` o avvio manuale.
+
+- Tre giri: audit 2.2.0 e correzioni Fase 1; Demo pronta/pagina scelte/progetto modificabile Fase 2; ricontrollo completo UI/funzionale/native/workflow.
+- Test: `npm test` 137/137 in 10 file. TypeScript e `npm run build` verdi; resta solo avviso chunk rimario lazy >500 kB.
+- Preview mobile 390×844 e 320 px: home, Demo pronta, scelte, progetti, Scrivi, Registra, Strumenti, Beat; overflow orizzontale 0 nelle schermate controllate. Screenshot finali `screenshots/zeno221-giro2-final-*.png`, inclusi risultato Demo web senza separazione e tastiera aperta.
+- Transport headless: click Play→stato circa 2,5 ms, Pausa→stato circa 0,6 ms (misura UI, non latenza acustica telefono).
+- APK atteso: circa 202,3 MB rimuovendo x86_64 dai 244.231.372 byte della 2.2.0; solo arm64-v8a, emulatore x86_64 non supportato.
+- Limiti da telefono vero: microfono/latenza/monitoraggio, Vosk su voce reale, tempi/memoria/termica separazione, share da altre app, firma installata. Workflow usa ancora build debug: se il secret stabile manca, la firma può cambiare e l'aggiornamento sopra la vecchia app può essere rifiutato; backup completo prima di installare.
+
+# Consegna per Muse — ZENO 2.2.1 locale pronta per pubblicazione parent
+
+Ordine seguito: Fase 1 audit/correzione 2.2.0, Fase 2 Demo pronta/pagina selezioni/progetto modificabile, poi giri completi di ricontrollo. Non pubblicare versioni intermedie ad Alessandro.
+
+## 2.2.1 in breve
+- Demo pronta evidente in home, pagina “Cosa vuoi che faccia?”, sporche sempre se spunta attiva, doppie/armonie/effetti/mix/master, tre versioni, controllo finale, stem WAV/MP3.
+- Progetto modificabile salvato in background senza rubare A/B/export, con tracce separate, rigenerazione singola, sostituzione import/registrazione, controlli manuali per traccia e lock.
+- Bridge nativo a blocchi 96 KB per separazione/share/allineamento; Vosk chunked; unknownWords reali da [unk].
+- UI NOIR minimal corretta da screenshot: lime ridotto, player/padding, Registra primaria subito, toast, conferme, touch/tastiera.
+- Versione 2.2.1/versionCode 7/release v2.2.1/artifact zeno-v2.2.1-apk, ABI arm64-v8a.
+- Limiti telefono vero separati nel report finale del subagent: microfono/voce reale, separazione MDX, Vosk, share intent, prestazioni e firma APK vanno provati nell’APK sul telefono.
+
 # Consegna per Muse — ZENO 2.2.0 NOIR pronta in locale
 
 ZENO 2.2.0 (nome visibile scelto da Alessandro; package/dati legacy Sedici invariati) è pronta in `~/workspace/projects/sedici`, partendo dalla 2.1.1. **Non è stata pubblicata su GitHub da questo lavoro**: caricamento, Actions, APK e verifica release restano all'agente principale.

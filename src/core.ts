@@ -29,10 +29,58 @@ export type Clip = {
   sourceStart: number; fadeIn: number; fadeOut: number; takeGroup?: string; active?: boolean;
   target?: RecordTarget; alignment?: TakeAlignment;
 };
+export type GeneratedKind = 'doppie' | 'sporche' | 'armonie' | 'originale';
+export type TrackManual = {
+  locked?: boolean; generatedKind?: GeneratedKind;
+  clean?: number; presence?: number; compression?: number; saturation?: number;
+  delay?: number; reverb?: number; width?: number; tuneAmount?: number;
+  /** Slider davvero toccati: anche 50% è una scelta manuale esplicita. */
+  touched?: string[];
+};
 export type Track = {
   id: string; name: string; kind: TrackKind; color: string; volume: number; pan: number;
-  muted: boolean; solo: boolean; clips: Clip[];
+  muted: boolean; solo: boolean; clips: Clip[]; manual?: TrackManual;
 };
+export type ProductionPreset = 'tutto' | 'naturale' | 'trap' | 'solo-mix-master' | 'personalizzato';
+export type SporcheAmount = 'poche' | 'normali' | 'tante';
+export type ProductionSettings = {
+  preset: ProductionPreset;
+  separate: boolean; clean: boolean; doubles: boolean; doublesAmount: number; doublesWidth: number;
+  sporche: boolean; sporcheAmount: SporcheAmount; harmonies: boolean; harmoniesAmount: number;
+  adlibEnhance: boolean; voiceEffects: boolean; delay: boolean; reverb: boolean;
+  balanceDucking: boolean; mix: boolean; master: boolean; finalCheck: boolean;
+  exportWav: boolean; exportMp3: boolean; exportStems: boolean; saveProject: boolean;
+};
+export const defaultProductionSettings = (demo = false): ProductionSettings => ({
+  preset: demo ? 'tutto' : 'personalizzato', separate: true, clean: true,
+  doubles: demo, doublesAmount: 0.65, doublesWidth: 0.75,
+  sporche: demo, sporcheAmount: 'normali', harmonies: demo, harmoniesAmount: 0.45,
+  adlibEnhance: true, voiceEffects: true, delay: true, reverb: true,
+  balanceDucking: true, mix: true, master: true, finalCheck: true,
+  exportWav: true, exportMp3: true, exportStems: true, saveProject: true,
+});
+export function productionPresetSettings(preset: ProductionPreset): ProductionSettings {
+  const d = defaultProductionSettings(true);
+  if (preset === 'naturale') return { ...d, preset, doublesAmount: .38, doublesWidth: .45, sporcheAmount: 'poche', harmoniesAmount: .25 };
+  if (preset === 'trap') return { ...d, preset, doublesAmount: .9, doublesWidth: .95, sporcheAmount: 'tante', harmoniesAmount: .65 };
+  if (preset === 'solo-mix-master') return { ...d, preset, doubles: false, sporche: false, harmonies: false, adlibEnhance: false };
+  return { ...d, preset: preset === 'personalizzato' ? 'personalizzato' : 'tutto' };
+}
+export function normalizeProductionSettings(input?: Partial<ProductionSettings> | null, demo = false): ProductionSettings {
+  const d = defaultProductionSettings(demo); const c01=(v:unknown,f:number)=>Math.min(1,Math.max(0,Number.isFinite(Number(v))?Number(v):f));
+  const bool=(v:unknown,f:boolean)=>typeof v==='boolean'?v:f;
+  const presets: ProductionPreset[]=['tutto','naturale','trap','solo-mix-master','personalizzato'];
+  return { preset: input?.preset&&presets.includes(input.preset)?input.preset:d.preset,
+    separate:bool(input?.separate,d.separate), clean:bool(input?.clean,d.clean),
+    doubles:bool(input?.doubles,d.doubles), doublesAmount:c01(input?.doublesAmount,d.doublesAmount), doublesWidth:c01(input?.doublesWidth,d.doublesWidth),
+    sporche:bool(input?.sporche,d.sporche), sporcheAmount:['poche','normali','tante'].includes(input?.sporcheAmount??'')?input!.sporcheAmount!:d.sporcheAmount,
+    harmonies:bool(input?.harmonies,d.harmonies), harmoniesAmount:c01(input?.harmoniesAmount,d.harmoniesAmount),
+    adlibEnhance:bool(input?.adlibEnhance,d.adlibEnhance), voiceEffects:bool(input?.voiceEffects,d.voiceEffects),
+    delay:bool(input?.delay,d.delay), reverb:bool(input?.reverb,d.reverb), balanceDucking:bool(input?.balanceDucking,d.balanceDucking),
+    mix:bool(input?.mix,d.mix), master:bool(input?.master,d.master), finalCheck:bool(input?.finalCheck,d.finalCheck),
+    exportWav:bool(input?.exportWav,d.exportWav), exportMp3:bool(input?.exportMp3,d.exportMp3),
+    exportStems:bool(input?.exportStems,d.exportStems), saveProject:bool(input?.saveProject,d.saveProject) };
+}
 export type StudioPreset = 'naturale' | 'professionale' | 'trap';
 export type StudioScale = 'minore' | 'maggiore' | 'minore-armonica' | 'dorica' | 'cromatica';
 export type AutotuneScope = 'tutto' | 'ritornello' | 'strofe' | 'personalizzato' | 'nessuna';
@@ -44,8 +92,9 @@ export type StudioSettings = {
   autotuneTracks: Record<TrackKind, boolean>;
   tuneAmount: number; tuneSpeed: number; mixMaster: number; space: number;
   keyMode: 'automatica' | 'manuale'; root: number; scale: StudioScale;
+  production: ProductionSettings;
 };
-export const STUDIO_PRESETS: Record<StudioPreset, Omit<StudioSettings, 'enabled' | 'preset' | 'autotuneEnabled' | 'autotuneScope' | 'autotuneBars' | 'autotuneTracks' | 'keyMode' | 'root' | 'scale'>> = {
+export const STUDIO_PRESETS: Record<StudioPreset, Omit<StudioSettings, 'enabled' | 'preset' | 'autotuneEnabled' | 'autotuneScope' | 'autotuneBars' | 'autotuneTracks' | 'keyMode' | 'root' | 'scale' | 'production'>> = {
   naturale: { tuneAmount: 0.72, tuneSpeed: 0.38, mixMaster: 0.62, space: 0.28 },
   professionale: { tuneAmount: 0.92, tuneSpeed: 0.68, mixMaster: 0.85, space: 0.45 },
   trap: { tuneAmount: 1, tuneSpeed: 0.96, mixMaster: 0.92, space: 0.58 },
@@ -56,13 +105,13 @@ export const defaultAutotuneTracks = (): Record<TrackKind, boolean> => ({
 export const defaultStudioSettings = (): StudioSettings => ({
   enabled: true, preset: 'professionale', ...STUDIO_PRESETS.professionale,
   autotuneEnabled: true, autotuneScope: 'tutto', autotuneBars: [], autotuneTracks: defaultAutotuneTracks(),
-  keyMode: 'automatica', root: 9, scale: 'minore',
+  keyMode: 'automatica', root: 9, scale: 'minore', production: defaultProductionSettings(false),
 });
 /** True solo dove Alessandro ha deciso di accendere l'Auto-Tune. */
 export function autotuneActiveAt(settings: StudioSettings, section: string, bar: number, kind?: TrackKind): boolean {
   if (!settings.autotuneEnabled) return false;
   if (kind && settings.autotuneTracks?.[kind] === false) return false;
-  const chorus = /^ritornello(?:\s*\d+)?$/i.test(section.trim());
+  const chorus = /^(ritornello|hook|chorus)(?:\s*\d+)?$/i.test(section.trim());
   switch (settings.autotuneScope) {
     case 'tutto': return true;
     case 'ritornello': return chorus;
@@ -93,7 +142,24 @@ export function normalizeStudioSettings(input?: Partial<StudioSettings> | null):
     keyMode: input?.keyMode === 'manuale' ? 'manuale' : 'automatica',
     root: ((Math.round(finite(input?.root, d.root)) % 12) + 12) % 12,
     scale: input?.scale && scales.includes(input.scale) ? input.scale : d.scale,
+    production: normalizeProductionSettings(input?.production, false),
   };
+}
+/**
+ * `enabled` è l'interruttore generale della produzione automatica.
+ * Le singole spunte restano indipendenti: mix/master spenti non devono
+ * spegnere in silenzio pulizia, effetti, delay, riverbero o layer creati.
+ */
+export function productionProcessingActive(settings: StudioSettings): boolean {
+  const s = normalizeStudioSettings(settings);
+  if (!s.enabled) return false;
+  const p = s.production;
+  return p.clean || p.doubles || p.sporche || p.harmonies || p.adlibEnhance
+    || p.voiceEffects || p.delay || p.reverb || p.balanceDucking || p.mix || p.master;
+}
+export function studioProcessingActive(settings: StudioSettings): boolean {
+  const s = normalizeStudioSettings(settings);
+  return s.autotuneEnabled || productionProcessingActive(s);
 }
 export type AttackKind = 'beat' | 'voce' | 'gruppo' | 'barra';
 export type AttackOrigin = 'automatico' | 'manuale' | 'predefinito';
@@ -134,9 +200,9 @@ export function normalizeAttacks(input: unknown, offset = 0): AttackAnchor[] {
       const origin = a.origin && origins.includes(a.origin) ? a.origin : 'predefinito';
       const anchor: AttackAnchor = {
         id: typeof a.id === 'string' && a.id ? a.id : `attacco-${attackKey({ kind: a.kind, groupIndex, bar }).replace(':', '-')}`,
-        kind: a.kind, time: Math.max(0, Number.isFinite(Number(a.time)) ? Number(a.time) : 0),
+        kind: a.kind, time: Math.min(7200, Math.max(0, Number.isFinite(Number(a.time)) ? Number(a.time) : 0)),
         origin, confidence: Math.min(1, Math.max(0, Number.isFinite(Number(a.confidence)) ? Number(a.confidence) : 0.25)),
-        locked: a.locked === true || origin === 'manuale', groupIndex, bar,
+        locked: a.locked === true || (a.locked === undefined && origin === 'manuale'), groupIndex, bar,
         section: typeof a.section === 'string' ? a.section : undefined,
         label: typeof a.label === 'string' ? a.label : undefined,
         candidates: Array.isArray(a.candidates)
@@ -206,7 +272,7 @@ type LegacySection = { id?: string; name: string; quartine: string[][] };
 type LegacyProject = Partial<Project> & Pick<Project, 'id' | 'title' | 'beatId' | 'bpm' | 'offset' | 'key'> & { sections?: LegacySection[] };
 
 export const emptyMaterial = (): Material => ({ filo: '', immagini: '', direzioni: '', frasi: '', note: '' });
-export const uid = (): string => crypto.randomUUID();
+export const uid = (): string => globalThis.crypto?.randomUUID?.() ?? `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,12)}-${Math.random().toString(36).slice(2,8)}`;
 export const barSeconds = (bpm: number) => 240 / Math.max(1, bpm);
 export const barAt = (t: number, bpm: number, offset: number) => Math.floor((t - offset) / barSeconds(bpm)) + 1;
 export const TRACK_KINDS: TrackKind[] = ['Voce principale', 'Doppia', 'Sporche', 'Adlib', 'Cori', 'Altra voce'];
@@ -298,9 +364,9 @@ export function normalizeProject(input: LegacyProject): Project {
         return {
           id: clipId, sourceId: c.sourceId,
           name: safeString(c.name, 'Clip'),
-          start: Math.min(86400, Math.max(0, finite(c.start, 0))),
+          start: Math.min(7200, Math.max(0, finite(c.start, 0))),
           duration,
-          sourceStart: Math.min(86400, Math.max(0, finite(c.sourceStart, 0))),
+          sourceStart: Math.min(7200, Math.max(0, finite(c.sourceStart, 0))),
           fadeIn: Math.min(duration, Math.max(0, finite(c.fadeIn, 0))),
           fadeOut: Math.min(duration, Math.max(0, finite(c.fadeOut, 0))),
           takeGroup: typeof c.takeGroup === 'string' ? c.takeGroup : undefined,
@@ -317,6 +383,22 @@ export function normalizeProject(input: LegacyProject): Project {
       volume: Math.min(1.5, Math.max(0, finite(t.volume, 0.9))),
       pan: Math.min(1, Math.max(-1, finite(t.pan, 0))),
       muted: t.muted === true, solo: t.solo === true, clips,
+      manual: t.manual && typeof t.manual === 'object' ? {
+        locked: t.manual.locked === true,
+        generatedKind: ['doppie','sporche','armonie','originale'].includes(t.manual.generatedKind ?? '') ? t.manual.generatedKind : undefined,
+        clean: Math.min(1, Math.max(0, finite(t.manual.clean, .5))),
+        presence: Math.min(1, Math.max(0, finite(t.manual.presence, .5))),
+        compression: Math.min(1, Math.max(0, finite(t.manual.compression, .5))),
+        saturation: Math.min(1, Math.max(0, finite(t.manual.saturation, .5))),
+        delay: Math.min(1, Math.max(0, finite(t.manual.delay, .5))),
+        reverb: Math.min(1, Math.max(0, finite(t.manual.reverb, .5))),
+        width: Math.min(1, Math.max(0, finite(t.manual.width, .5))),
+        tuneAmount: Math.min(1, Math.max(0, finite(t.manual.tuneAmount, .92))),
+        touched: Array.isArray(t.manual.touched)
+          ? [...new Set(t.manual.touched.filter((x): x is string => typeof x === 'string'
+            && ['clean','presence','compression','saturation','delay','reverb','width','tuneAmount'].includes(x)))]
+          : undefined,
+      } : undefined,
     };
   }) : defaultTracks();
   const attacks = normalizeAttacks(input.attacks, Math.max(0, finite(input.offset, 0)));
@@ -361,7 +443,7 @@ export function normalizeBeat(b: Beat): Beat {
 export function duplicateProject(p: Project): Project {
   const now = Date.now();
   return { ...structuredClone(p), id: uid(), title: `${p.title || 'Senza titolo'} (copia)`, createdAt: now, updatedAt: now,
-    tracks: p.tracks.map(t => ({ ...structuredClone(t), id: uid(), clips: t.clips.map(c => ({ ...c, id: uid() })) })) };
+    tracks: p.tracks.map(t => ({ ...structuredClone(t), id: uid(), clips: t.clips.map(c => ({ ...structuredClone(c), id: uid() })) })) };
 }
 export const toText = (p: Project) => `${p.title}\n\n${p.text.replace(/\r\n?/g, '\n')}`;
 
@@ -376,7 +458,7 @@ const SECTION_RE = /^(intro|strofa|ritornello|bridge|outro|pre[-\s]?ritornello|h
 export function headingName(raw: string): string | null {
   const line = raw.trim();
   const bracket = line.match(/^\[(.+)\]$/);
-  if (bracket?.[1]?.trim()) return bracket[1].trim();
+  if (bracket?.[1]?.trim() && SECTION_RE.test(bracket[1].trim())) return bracket[1].trim();
   if (SECTION_RE.test(line)) return line.replace(/:$/, '').trim();
   return null;
 }
@@ -631,17 +713,17 @@ export function splitClip(clip: Clip, at: number): Clip[] {
   if (at <= clip.start + 0.01 || at >= clip.start + clip.duration - 0.01) return [clip];
   const firstDur = at - clip.start;
   return [
-    { ...clip, duration: firstDur, fadeOut: Math.min(clip.fadeOut, firstDur) },
-    { ...clip, id: uid(), name: `${clip.name} (2)`, start: at, duration: clip.duration - firstDur, sourceStart: clip.sourceStart + firstDur, fadeIn: Math.min(clip.fadeIn, clip.duration - firstDur) },
+    { ...clip, duration: firstDur, fadeOut: Math.min(clip.fadeOut, firstDur), takeGroup: undefined },
+    { ...clip, id: uid(), name: `${clip.name} (2)`, start: at, duration: clip.duration - firstDur, sourceStart: clip.sourceStart + firstDur, fadeIn: 0, takeGroup: undefined },
   ];
 }
 export function trimClip(clip: Clip, edge: 'start' | 'end', delta: number, sourceDuration: number): Clip {
   if (edge === 'end') {
     const available = Number.isFinite(sourceDuration) ? Math.max(0.05, sourceDuration - clip.sourceStart) : clip.duration;
-    return { ...clip, duration: Math.max(0.05, Math.min(available, clip.duration + delta)) };
+    const duration = Math.max(0.05, Math.min(available, clip.duration + delta)); return { ...clip, duration, fadeIn: Math.min(clip.fadeIn, duration), fadeOut: Math.min(clip.fadeOut, duration) };
   }
   const move = Math.max(-clip.sourceStart, -clip.start, Math.min(clip.duration - 0.05, delta));
-  return { ...clip, start: Math.max(0, clip.start + move), sourceStart: clip.sourceStart + move, duration: clip.duration - move };
+  const duration = clip.duration - move; return { ...clip, start: Math.max(0, clip.start + move), sourceStart: clip.sourceStart + move, duration, fadeIn: Math.min(clip.fadeIn, duration), fadeOut: Math.min(clip.fadeOut, duration) };
 }
 
 /* ---------------- Backup v2 + lettura v1 ---------------- */
@@ -663,6 +745,7 @@ export function base64ToBytes(b64: string): Uint8Array {
 }
 const encodeBlob = async (blob: Blob): Promise<EncodedBlob> => ({ mime: blob.type || 'audio/*', base64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())) });
 export async function makeBackup(p: Project, b: Beat, sources: AudioSource[] = []): Promise<BackupV2> {
+  const have = new Set(sources.map(x=>x.id)); const missing = p.tracks.flatMap(t=>t.clips).find(c=>!have.has(c.sourceId)); if (missing) throw new Error('Backup non completo: manca una registrazione usata da una clip. Non consegno un backup falso.');
   const { blob, ...beatRest } = b;
   return {
     format: 'sedici-backup', version: 2, exportedAt: new Date().toISOString(), project: structuredClone(p),
@@ -717,6 +800,7 @@ export function parseBackup(json: string): { project: Project; beat: Beat; sourc
       blob: new Blob([bytes.buffer as ArrayBuffer], { type: typeof sm === 'string' ? sm : 'audio/*' }),
     } as AudioSource;
   });
+  const rawTracks = Array.isArray(data.project.tracks) ? data.project.tracks : []; if (rawTracks.length > 64 || rawTracks.some(t=>Array.isArray(t?.clips)&&t.clips.length>1000)) throw new Error('Backup troppo grande: troppe tracce o clip, non lo tronco in silenzio.');
   const normalized = normalizeProject({ ...data.project, id: projectId, beatId: beat.id, updatedAt: Date.now() });
   const missing = normalized.tracks.flatMap(t => t.clips)
     .find(c => !sourceIdMap.has(c.sourceId));

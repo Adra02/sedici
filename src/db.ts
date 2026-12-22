@@ -2,8 +2,7 @@ const open = () => new Promise<IDBDatabase>((ok, ko) => {
   const r = indexedDB.open('sedici', 4);
   r.onupgradeneeded = () => {
     const db = r.result;
-    // V2: registrazioni grezze in recordings; il vecchio store takes resta eliminato.
-    if (db.objectStoreNames.contains('takes')) db.deleteObjectStore('takes');
+    // Non eliminare mai store legacy con possibili take utente: resta leggibile/migrabile.
     ['beats', 'projects', 'versions', 'recordings'].forEach(n => db.objectStoreNames.contains(n) || db.createObjectStore(n, { keyPath: 'id' }));
   };
   r.onsuccess = () => {
@@ -14,7 +13,11 @@ const open = () => new Promise<IDBDatabase>((ok, ko) => {
   r.onerror = () => ko(r.error);
   r.onblocked = () => ko(new Error('Archivio locale occupato da un’altra finestra: chiudila e riprova.'));
 });
+const queues = new Map<string, Promise<unknown>>();
 async function run<T>(store: string, mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+  const previous = queues.get(store) ?? Promise.resolve(); let release!: () => void; const gate = new Promise<void>(r=>{release=r}); queues.set(store, previous.then(()=>gate)); await previous.catch(()=>{}); try { return await runNow<T>(store, mode, op); } finally { release(); }
+}
+async function runNow<T>(store: string, mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRequest): Promise<T> {
   const db = await open();
   return new Promise<T>((ok, ko) => {
     let t: IDBTransaction; let r: IDBRequest;

@@ -22,6 +22,7 @@
  */
 import {
   autotuneActiveAt, barSeconds, normalizeStudioSettings, parseLyrics,
+  productionProcessingActive, studioProcessingActive,
   type AttackAnchor, type Clip, type LyricGroup, type Project, type StudioScale,
   type StudioSettings, type Track, type TrackKind,
 } from './core';
@@ -601,7 +602,7 @@ export function autotunePcm(pcm: Pcm, args: {
   key: DetectedKey; amount: number; speed: number;
   sectionAt?: (time: number) => string;
   autotuneAt?: (time: number, section: string) => boolean;
-  trackKind?: TrackKind;
+  trackKind?: TrackKind; harmonySteps?: number;
 }): { pcm: Pcm; analysis: Omit<StudioAnalysis, 'key'> } {
   const amount = clamp01(args.amount);
   const speed = clamp01(args.speed);
@@ -647,9 +648,19 @@ export function autotunePcm(pcm: Pcm, args: {
       if (amount <= 0 || !activeAt((f + 0.5) * hopSec)) continue;
       if (!(track.frequency[f] > 0 && track.confidence[f] >= 0.55)) continue;
       const frameMidi = 69 + 12 * Math.log2(track.frequency[f] / 440);
-      const base = (seg.targetMidi - seg.medianMidi) * amount;
+      let harmonyTarget = seg.targetMidi;
+      if (args.harmonySteps) {
+        const steps = SCALE_STEPS[args.key.scale];
+        const pc = ((Math.round(seg.targetMidi) - args.key.root) % 12 + 12) % 12;
+        let degree = steps.indexOf(pc);
+        if (degree < 0) degree = steps.reduce((best, step, i) => Math.abs(step - pc) < Math.abs(steps[best] - pc) ? i : best, 0);
+        const moved = degree + args.harmonySteps;
+        harmonyTarget = seg.targetMidi - steps[degree] + steps[((moved % steps.length) + steps.length) % steps.length]
+          + 12 * Math.floor(moved / steps.length);
+      }
+      const base = (harmonyTarget - seg.medianMidi) * amount;
       const expr = (seg.medianMidi - frameMidi) * amount * flatten;
-      desired[f] = clamp(base + expr, -2, 2);
+      desired[f] = clamp(base + expr, args.harmonySteps ? -12 : -2, args.harmonySteps ? 12 : 2);
       maskFrame[f] = 1;
     }
   }
@@ -1133,18 +1144,28 @@ export function processVoiceClip(args: {
     // Traccia pronta senza testo: non esistono barre, ma se Alessandro ha
     // scelto "Tutto il brano" l'Auto-Tune deve lavorare su tutta la voce
     // separata. Con testo presente, intro/pausa fuori barra restano protette.
-    if (bar === 0 && timeline.bars.length === 0)
-      return autotuneActiveAt(settings, section, 1, track.kind) && settings.autotuneScope === 'tutto';
+    if (settings.autotuneScope === 'tutto') return autotuneActiveAt(settings, section, Math.max(1,bar), track.kind);
     return bar > 0 && autotuneActiveAt(settings, section, bar, track.kind);
   };
 
-  const tuned = autotunePcm(extracted, {
-    key: args.key, amount: settings.tuneAmount, speed: settings.tuneSpeed,
-    sectionAt, autotuneAt, trackKind: track.kind,
-  });
+  const generatedKind = track.manual?.generatedKind;
+  const manualTouched = (key: string, value?: number, neutral = 0.5) =>
+    !!track.manual && (track.manual.touched?.includes(key)
+      || (value !== undefined && Math.abs(value - neutral) > 0.0001));
+  const manualTune = track.manual?.tuneAmount;
+  const tuneAmount = manualTouched('tuneAmount', manualTune, 0.92)
+    && (!generatedKind || track.manual?.locked || track.manual?.touched?.includes('tuneAmount'))
+    ? manualTune! : settings.tuneAmount;
+  const tuned = generatedKind === 'originale' || generatedKind === 'armonie'
+    ? { pcm: extracted, analysis: { notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 } }
+    : autotunePcm(extracted, {
+      key: args.key, amount: tuneAmount, speed: settings.tuneSpeed,
+      sectionAt, autotuneAt, trackKind: track.kind,
+    });
 
-  if (!settings.enabled) {
-    // Solo Auto-Tune (dove acceso): nessuna catena mix, nessun tail.
+  if (!settings.enabled || generatedKind === 'originale') {
+    // Produzione automatica in pausa oppure originale demo: solo
+    // l'eventuale Auto-Tune scelto, nessuna catena nascosta.
     const [l, r] = stereoOf(tuned.pcm, frames);
     return { pcm: { sampleRate: sr, channels: [l, r] }, tail: 0, analysis: tuned.analysis };
   }
@@ -1152,21 +1173,105 @@ export function processVoiceClip(args: {
   const baseSection = sectionAt(clip.duration / 2);
   const mono = monoOf(extracted);
   const p = trackChainParams(track.kind, baseSection, settings, spectralAnalysis(mono, sr));
+  const base = { ...p };
+  const prod = settings.production;
+  const m = track.manual;
+  const adlibBoost = track.kind === 'Adlib' && prod.adlibEnhance;
 
+  // Ogni spunta agisce da sola. Mix spento toglie solo gain staging,
+  // doubler di mix e ducking: non spegne pulizia/effetti/delay/riverbero.
+  if (!prod.clean && !manualTouched('clean', m?.clean)) {
+    p.gateRangeDb = 0; p.deesserAmount = 0; p.highpassHz = 10;
+  }
+  if (!prod.voiceEffects && !adlibBoost
+    && !manualTouched('presence', m?.presence)
+    && !manualTouched('compression', m?.compression)
+    && !manualTouched('saturation', m?.saturation)) {
+    p.lowShelfDb = 0; p.mudCutDb = 0; p.presenceDb = 0; p.airDb = 0;
+    p.compRatio = 1; p.compMakeupDb = 0; p.saturation = 0;
+  }
+  if (!prod.delay && !manualTouched('delay', m?.delay)) p.delayMix = 0;
+  if (!prod.reverb && !manualTouched('reverb', m?.reverb)) p.reverbMix = 0;
+  if (!prod.mix && !adlibBoost && !manualTouched('width', m?.width)) {
+    p.doublerMix = 0; p.gainDb = 0;
+  }
+  if (adlibBoost) {
+    // Valorizzazione adlib indipendente dagli effetti voce generali.
+    p.presenceDb = Math.max(p.presenceDb, base.presenceDb * 1.15);
+    p.airDb = Math.max(p.airDb, base.airDb * 1.15);
+    p.compRatio = Math.max(p.compRatio, 1 + (base.compRatio - 1) * 0.9);
+    p.compMakeupDb = Math.max(p.compMakeupDb, base.compMakeupDb * 0.8);
+    p.saturation = Math.max(p.saturation, base.saturation);
+    p.doublerMix = Math.max(p.doublerMix, base.doublerMix * 0.9);
+    p.width = Math.max(p.width, base.width);
+    if (prod.voiceEffects) {
+      p.presenceDb *= 1.18; p.airDb *= 1.15; p.doublerMix = clamp01(p.doublerMix * 1.2);
+    }
+  }
+  if (generatedKind) {
+    // Doppie/sporche/armonie nascono già trattate dalla voce: seconda
+    // passata leggera, mai gate/EQ/compressione/doubler raddoppiati.
+    p.gainDb = 0;
+    if (generatedKind !== 'sporche') { p.gateRangeDb = 0; p.deesserAmount = 0; }
+    else { p.gateRangeDb *= 0.45; p.deesserAmount *= 0.45; }
+    p.lowShelfDb *= 0.35; p.mudCutDb *= 0.35; p.presenceDb *= 0.35; p.airDb *= 0.35;
+    p.compRatio = 1 + (p.compRatio - 1) * 0.35;
+    p.compMakeupDb *= 0.35; p.saturation *= 0.35;
+    p.doublerMix *= generatedKind === 'sporche' ? 0.45 : 0;
+    p.delayMix *= 0.5; p.reverbMix *= 0.5;
+  }
+  if (m) {
+    // Uno slider manuale toccato può accendere il suo effetto anche se la
+    // spunta globale è spenta; 50% non toccato resta neutro.
+    if (manualTouched('clean', m.clean)) {
+      p.gateRangeDb = base.gateRangeDb * (m.clean ?? 0.5) * 2;
+      p.deesserAmount = clamp01(base.deesserAmount * (m.clean ?? 0.5) * 2);
+      p.highpassHz = base.highpassHz;
+    }
+    if (manualTouched('presence', m.presence)) {
+      p.lowShelfDb = base.lowShelfDb; p.mudCutDb = base.mudCutDb; p.airDb = base.airDb;
+      p.presenceDb = base.presenceDb * (m.presence ?? 0.5) * 2;
+    }
+    if (manualTouched('compression', m.compression)) {
+      p.compRatio = 1 + (base.compRatio - 1) * (m.compression ?? 0.5) * 2;
+      p.compMakeupDb = base.compMakeupDb * (m.compression ?? 0.5) * 2;
+    }
+    if (manualTouched('saturation', m.saturation))
+      p.saturation = clamp01(base.saturation * (m.saturation ?? 0.5) * 2);
+    if (manualTouched('delay', m.delay))
+      p.delayMix = clamp01(base.delayMix * (m.delay ?? 0.5) * 2);
+    if (manualTouched('reverb', m.reverb))
+      p.reverbMix = clamp01(base.reverbMix * (m.reverb ?? 0.5) * 2);
+    if (manualTouched('width', m.width)) {
+      p.width = clamp01(m.width ?? 0.5);
+      p.doublerMix = clamp01(base.doublerMix * (0.25 + 1.5 * (m.width ?? 0.5)));
+    }
+  }
+  const chainActive = p.gateRangeDb > 0 || p.deesserAmount > 0 || p.highpassHz > 35
+    || Math.abs(p.lowShelfDb) > 0.01 || Math.abs(p.mudCutDb) > 0.01
+    || Math.abs(p.presenceDb) > 0.01 || Math.abs(p.airDb) > 0.01
+    || p.compRatio > 1.01 || p.saturation > 0.01 || p.doublerMix > 0.01
+    || p.delayMix > 0.01 || p.reverbMix > 0.01 || Math.abs(p.gainDb) > 0.01;
+  if (!chainActive) {
+    const [l, r] = stereoOf(tuned.pcm, frames);
+    return { pcm: { sampleRate: sr, channels: [l, r] }, tail: 0, analysis: tuned.analysis };
+  }
   const delaySec = (60 / Math.max(1, bpm)) * p.delayDivisionBeats;
   const hasSpace = p.delayMix > 0.01 || p.reverbMix > 0.01;
   const tail = hasSpace
     ? clamp(Math.max(p.reverbDecaySec * 0.55, delaySec * (1 + p.delayFeedback * 3))
       * (0.45 + settings.space), 0.25, 2)
-    : 0.04;
+    : 0;
   const totalFrames = frames + Math.round(tail * sr);
   const dry = stereoOf(tuned.pcm, frames);
 
   // Catena dry: gate → HPF → de-esser → EQ → compressore → saturazione.
-  applyGate(dry, sr, p);
-  const hpf = biquadCoeffs('highpass', sr, p.highpassHz, 0.707);
-  runBiquad(dry[0], hpf); runBiquad(dry[1], hpf);
-  applyDeesser(dry, sr, p);
+  if (p.gateRangeDb > 0) applyGate(dry, sr, p);
+  if (p.highpassHz > 20) {
+    const hpf = biquadCoeffs('highpass', sr, p.highpassHz, 0.707);
+    runBiquad(dry[0], hpf); runBiquad(dry[1], hpf);
+  }
+  if (p.deesserAmount > 0) applyDeesser(dry, sr, p);
   const eq: Biquad[] = [
     biquadCoeffs('lowshelf', sr, p.lowShelfHz, 0.707, p.lowShelfDb),
     biquadCoeffs('peaking', sr, p.mudFreqHz, p.mudQ, p.mudCutDb),
@@ -1519,6 +1624,8 @@ export async function renderStudioMix(args: {
 
   const anySolo = project.tracks.some(t => t.solo);
   const audibleTracks = project.tracks.filter(t => {
+    if (onlyTrackId?.startsWith('generated:'))
+      return t.manual?.generatedKind === onlyTrackId.slice('generated:'.length);
     if (onlyTrackId) return t.id === onlyTrackId;
     if (mode === 'stem') return true;
     return !t.muted && (!anySolo || t.solo);
@@ -1543,14 +1650,48 @@ export async function renderStudioMix(args: {
     }
     return src;
   };
+  // Stem Originale demo: copia esatta delle clip sorgente, senza
+  // Auto-Tune, effetti, limiter, volume/pan o fade della traccia.
+  if (mode === 'stem' && audibleTracks.length === 1
+      && audibleTracks[0].manual?.generatedKind === 'originale') {
+    const frames = Math.round(duration * sampleRate);
+    const channels = [new Float32Array(frames), new Float32Array(frames)];
+    for (const { clip } of audibleClips) {
+      const src = sourceOf(clip.sourceId);
+      const startFrame = Math.round(clip.start * sampleRate);
+      const sourceFrame = Math.round(clip.sourceStart * sampleRate);
+      const clipFrames = Math.round(clip.duration * sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const source = src.channels[Math.min(ch, src.channels.length - 1)];
+        for (let i = 0; i < clipFrames; i++) {
+          const at = startFrame + i;
+          if (at >= 0 && at < frames) channels[ch][at] += source[sourceFrame + i] ?? 0;
+        }
+      }
+    }
+    const pcm: Pcm = { sampleRate, channels };
+    const measured = measureLoudness(pcm);
+    const loud = { lufs: measured.lufs, truePeakDb: measured.truePeakDb };
+    const key = detectKey({ beat: beat ?? undefined, voices: [], keyText: project.key, settings });
+    progress('fatto', 1);
+    return {
+      pcm, key,
+      analysis: { key, notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 },
+      loudness: { before: loud, after: { ...loud } }, tail: 0,
+    };
+  }
   const voiceSources = [...new Set(audibleClips.map(c => c.clip.sourceId))].map(sourceOf);
   const key = detectKey({
     beat: beat ?? undefined, voices: voiceSources, keyText: project.key, settings,
   });
   await tick(); checkAbort();
 
+  const manualProcessing = settings.enabled && project.tracks.some(t =>
+    (t.manual?.touched?.length ?? 0) > 0
+    || ['clean','presence','compression','saturation','delay','reverb','width']
+      .some(key => Math.abs(Number(t.manual?.[key as keyof typeof t.manual] ?? 0.5) - 0.5) > 0.0001));
   // Bypass grezzo vero: nessuna alterazione oltre volume/pan/fade/tagli.
-  if (!settings.enabled && !settings.autotuneEnabled) {
+  if (!studioProcessingActive(settings) && !manualProcessing) {
     progress('mix-grezzo', 0.6);
     const pcm = mixPcm({
       sampleRate, duration, beat: beat ?? undefined,
@@ -1571,6 +1712,68 @@ export async function renderStudioMix(args: {
   const parsed = parseLyrics(project.text ?? '');
   const groups = parsed.groups;
   const timeline = buildTimeline(parsed, project.bpm, project.attacks, project.offset, activeAlignmentBars(project));
+  // Livelli generati richiesti dalle spunte: se il progetto Demo li ha già
+  // come tracce modificabili non duplicarli; altrimenti creali dalla voce
+  // principale per questo render/export.
+  const virtualGenerated = onlyTrackId?.startsWith('generated:')
+    ? onlyTrackId.slice('generated:'.length) : undefined;
+  const generatedWanted = settings.enabled && (virtualGenerated
+    ? ['doppie','sporche','armonie'].includes(virtualGenerated)
+    : mode !== 'stem' && (settings.production.doubles || settings.production.sporche || settings.production.harmonies));
+  if (generatedWanted) {
+    // Una traccia generata vuota/inattiva/senza sorgente non conta come
+    // presente. Mute/solo/volume invece sono scelte manuali e vincono.
+    const existing = new Set(project.tracks
+      .filter(t => t.manual?.generatedKind && t.clips.some(c => c.active !== false && args.sources.has(c.sourceId)))
+      .map(t => t.manual!.generatedKind));
+    const need = virtualGenerated ? {
+      doubles: virtualGenerated === 'doppie' && !existing.has('doppie'),
+      sporche: virtualGenerated === 'sporche' && !existing.has('sporche'),
+      harmonies: virtualGenerated === 'armonie' && !existing.has('armonie'),
+    } : {
+      doubles: settings.production.doubles && !existing.has('doppie'),
+      sporche: settings.production.sporche && !existing.has('sporche'),
+      harmonies: settings.production.harmonies && !existing.has('armonie'),
+    };
+    const soloBlocksGenerated = !virtualGenerated && anySolo
+      && !project.tracks.some(t => t.solo && t.manual?.generatedKind);
+    // Nel mix i layer virtuali ereditano mute/solo della voce principale:
+    // mutare la voce non deve lasciare doppie/sporche fantasma. Lo stem
+    // virtuale invece li crea sempre, perché è un export esplicito.
+    const mainAudible = project.tracks.some(t => t.kind === 'Voce principale'
+      && !t.muted && (!anySolo || t.solo)
+      && t.clips.some(c => c.active !== false && args.sources.has(c.sourceId)));
+    const muteBlocksGenerated = !virtualGenerated && !mainAudible;
+    if (!soloBlocksGenerated && !muteBlocksGenerated && (need.doubles || need.sporche || need.harmonies)) {
+      const mainTracks = project.tracks
+        .filter(t => t.kind === 'Voce principale' && t.clips.some(c => c.active !== false && args.sources.has(c.sourceId)))
+        .map(t => ({ ...t, muted: false, solo: false, volume: 1, pan: 0 }));
+      if (!mainTracks.length) {
+        const wanted = [need.doubles && 'doppie', need.sporche && 'sporche', need.harmonies && 'armonie'].filter(Boolean).join(', ');
+        throw new Error(`Hai scelto di creare ${wanted}, ma non c’è una Voce principale attiva da usare: registra o importa la voce, oppure spegni quelle spunte. Non consegno un risultato senza.`);
+      }
+      progress('produzione', 0.06);
+      const vocal = mixPcm({ sampleRate, duration, tracks: mainTracks, sources: args.sources, voicesOnly: true });
+      const chorusRanges = timeline.groups.filter(g => isChorusSection(g.group.section)).map(g => ({ start: g.start, end: g.end }));
+      const alignment = mainTracks.flatMap(t => t.clips).find(c => c.active !== false && c.alignment)?.alignment;
+      const { generateProductionLayers } = await import('./production');
+      const layers = generateProductionLayers({
+        vocal, key, bpm: project.bpm, alignment, chorusRanges,
+        settings: { ...settings.production, doubles: need.doubles, sporche: need.sporche, harmonies: need.harmonies },
+      });
+      const addLayer = (kind: 'doppie' | 'sporche' | 'armonie', name: string, trackKind: TrackKind, pcm: Pcm, volume: number) => {
+        const sourceId = `generated-${kind}-${studioCacheKey({ project, mode, sourceIds: [...args.sources.keys()] })}`;
+        sourceCache.set(sourceId, pcm);
+        const track: Track = { id: `generated-track-${kind}`, name, kind: trackKind, color: '#b7ff2e', volume, pan: 0, muted: false, solo: false,
+          manual: { generatedKind: kind }, clips: [{ id: `generated-clip-${kind}`, sourceId, name, start: 0, duration, sourceStart: 0, fadeIn: 0.005, fadeOut: 0.01, active: true }] };
+        audibleClips.push({ track, clip: track.clips[0] });
+      };
+      if (need.doubles) addLayer('doppie', 'Doppie L/R', 'Doppia', layers.doubles, 0.9);
+      if (need.sporche) addLayer('sporche', 'Sporche create', 'Sporche', layers.sporche, 0.95);
+      if (need.harmonies) addLayer('armonie', 'Armonie / Cori', 'Cori', layers.harmonies, 0.9);
+      checkAbort();
+    }
+  }
   const maxFrames = Math.ceil((duration + 2) * sampleRate);
   const voiceBus: [Float32Array, Float32Array] = [new Float32Array(maxFrames), new Float32Array(maxFrames)];
   let tail = 0;
@@ -1630,8 +1833,8 @@ export async function renderStudioMix(args: {
     const beatFrames = Math.min(
       Math.round(duration * sampleRate), beat?.channels[0]?.length ?? 0, outFrames);
     const beatL = beat?.channels[0]; const beatR = beat?.channels[1] ?? beatL;
-    if (settings.enabled) {
-      // Ducking leggero del beat sotto la voce (solo con mix attivo).
+    if (settings.enabled && settings.production.balanceDucking) {
+      // Ducking leggero del beat sotto la voce: spunta indipendente dal mix.
       const depth = 0.3 * settings.mixMaster;
       const att = envCoef(6, sampleRate); const rel = envCoef(190, sampleRate);
       let env = 0; let duck = 1;
@@ -1657,7 +1860,7 @@ export async function renderStudioMix(args: {
   progress('master', 0.9);
   let before: { lufs: number; truePeakDb: number };
   let after: { lufs: number; truePeakDb: number };
-  if (mode !== 'stem' && settings.enabled) {
+  if (mode !== 'stem' && settings.enabled && settings.production.master) {
     const mastered = masterPcm(pcm, settings);
     pcm = mastered.pcm;
     before = mastered.before;
@@ -1666,8 +1869,12 @@ export async function renderStudioMix(args: {
     const beforeM = measureLoudness(pcm);
     before = { lufs: beforeM.lufs, truePeakDb: beforeM.truePeakDb };
     after = { ...before };
-    if (mode === 'stem' && (settings.enabled || beforeM.truePeakDb > -1)) {
-      // Stem: limiter di sicurezza, niente loudness master aggressivo.
+    const originalStem = mode === 'stem' && audibleTracks.length === 1
+      && audibleTracks[0].manual?.generatedKind === 'originale';
+    if (!originalStem && beforeM.truePeakDb > -1
+      && (mode === 'stem' || studioProcessingActive(settings) || manualProcessing)) {
+      // Limiter di sicurezza anche con master spento: niente clipping
+      // nascosto, ma nessuna loudness master imposta.
       applyLimiter(mix, sampleRate, -1.35);
       const m = measureLoudness(pcm);
       after = { lufs: m.lufs, truePeakDb: m.truePeakDb };
@@ -1702,16 +1909,16 @@ export function studioCacheKey(args: {
 }): string {
   const p = args.project;
   const payload = JSON.stringify({
-    v: 'sedici-studio-2.1.1',
+    v: 'zeno-studio-2.2.1-giro2',
     mode: args.mode, onlyTrackId: args.onlyTrackId ?? null,
     sourceIds: [...args.sourceIds].sort(),
-    beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text,
-    attacks: p.attacks ?? [],
+    beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text, beatEdit: p.beatEdit ?? null,
+    attacks: p.attacks ?? [], alignment: p.tracks.flatMap(t=>t.clips.map(c=>c.alignment?{clip:c.id,status:c.alignment.status,bars:c.alignment.bars.map(b=>[b.bar,b.start,b.end,b.status])}:null)),
     beatVolume: p.beatVolume, beatPan: p.beatPan,
     studio: normalizeStudioSettings(p.studio),
     tracks: p.tracks.map(t => ({
       id: t.id, kind: t.kind, volume: t.volume, pan: t.pan,
-      muted: t.muted, solo: t.solo,
+      name:t.name, manual:t.manual ?? null, muted: t.muted, solo: t.solo,
       clips: t.clips.map(c => ({
         id: c.id, sourceId: c.sourceId, start: c.start, duration: c.duration,
         sourceStart: c.sourceStart, fadeIn: c.fadeIn, fadeOut: c.fadeOut,

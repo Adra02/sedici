@@ -51,3 +51,15 @@ Il motore in `src/studioFx.ts` è codice locale del progetto ZENO: analisi pitch
 ## Caveat licenza pesi separazione
 
 Per UVR-MDX-NET Voc FT non è stata trovata una dichiarazione ufficiale specifica e inequivocabile che i pesi siano MIT/redistribuibili: il README UVR limita MIT al codice e rimanda ai singoli modelli. Molte fonti secondarie lo etichettano MIT con attribuzione, ma per distribuzione pubblica ampia serve chiarimento o sostituzione con un modello dai pesi dichiarati MIT dall’autore, ad esempio SCNet int8 ONNX da valutare con A/B e benchmark Android reale.
+
+
+## Capacitor e runtime web
+
+- Pacchetti: `@capacitor/core`, `@capacitor/android`, `@capacitor/cli` e `@capacitor/assets` in CI.
+- Licenza: MIT, Ionic/Capacitor contributors.
+- Uso: WebView Android, bridge plugin nativi locali e generazione icone/splash in CI.
+- Nessun servizio cloud Capacitor viene usato per audio, testo o progetti.
+
+## Nota licenze nell’APK
+
+Il workflow copia questo file in `assets/licenses/THIRD_PARTY_LICENSES.md` dentro l’APK e ne verifica la presenza. Resta il caveat sopra sui pesi UVR-MDX-NET per distribuzione pubblica ampia.

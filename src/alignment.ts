@@ -162,8 +162,7 @@ export function defaultRecordTarget(parsed: ParsedLyrics, playheadBar = 1): Reco
     ?? parsed.groups.find(g => g.startBar >= playheadBar) ?? parsed.groups[0];
   // Se il gruppo fa parte di una sezione consecutiva, il default naturale è
   // tutta la sezione (strofa/ritornello), non una quartina isolata.
-  const sectionGroups = parsed.groups.filter(g => g.section === group.section);
-  const consecutive = sectionGroups.filter(g => Math.abs(g.index - group.index) <= sectionGroups.length);
+  let lo=group.index, hi=group.index; while(lo>0 && parsed.groups[lo-1].section===group.section) lo--; while(hi<parsed.groups.length-1 && parsed.groups[hi+1].section===group.section) hi++; const consecutive=parsed.groups.slice(lo,hi+1);
   const bars = consecutive.flatMap(g => g.lines.map(l => l.barNumber));
   return targetForBars(parsed, bars, 'automatico');
 }
@@ -185,7 +184,7 @@ export function grammarForTarget(
     entry.heardAs.forEach(w => words.add(w));
   }
   for (const word of [...words]) ENGLISH_HEARD[word]?.forEach(w => words.add(w));
-  return [...phrases, ...words, '[unk]'].slice(0, 4000);
+  return [...words, '[unk]', ...phrases].slice(0, 4000);
 }
 
 type ExpectedToken = { text: string; bar: number; section: string; groupIndex: number; lineText: string; indexInBar: number };
@@ -402,7 +401,7 @@ export function forcedAlignTake(input: AlignmentInput): TakeAlignment {
     conflicts: allConflicts,
     recognizedWords: bars.reduce((s, b) => s + b.words.filter(w => w.matched).length, 0),
     expectedWords: expected.length,
-    unknownWords: [...new Set(input.unknownWords ?? [])].slice(0, 100),
+    unknownWords: [...new Set([...(input.unknownWords ?? []), ...(asr.some(w => normalizeWord(w.word) === 'unk' || w.word === '[unk]') ? bars.flatMap(b => b.words.filter(w => !w.matched).map(w => w.text)) : [])])].slice(0, 100),
   };
 }
 
@@ -439,7 +438,7 @@ export function applyAlignmentToAttacks(
     if (bar.status === 'da-confermare') continue;
     const key = `barra:${bar.bar}`;
     const existing = byKey.get(key);
-    if (existing?.locked && existing.origin === 'manuale' && !confirmed) continue;
+    if (existing?.origin === 'manuale') continue;
     byKey.set(key, {
       id: existing?.id ?? `attacco-barra-${bar.bar}`, kind: 'barra', bar: bar.bar,
       groupIndex: bar.groupIndex, section: bar.section, label: `Barra ${bar.bar} · ${bar.section}`,
@@ -451,7 +450,7 @@ export function applyAlignmentToAttacks(
     const group = parsed.groups[bar.groupIndex];
     if (group && bar.bar === group.startBar) {
       const existingGroup = byKey.get(groupKey);
-      if (!(existingGroup?.locked && existingGroup.origin === 'manuale' && !confirmed)) {
+      if (existingGroup?.origin !== 'manuale') {
         byKey.set(groupKey, {
           id: existingGroup?.id ?? `attacco-gruppo-${bar.groupIndex}`, kind: 'gruppo',
           groupIndex: bar.groupIndex, section: bar.section,
@@ -465,7 +464,7 @@ export function applyAlignmentToAttacks(
   const first = alignment.bars[0];
   if (first) {
     const existingVoice = byKey.get('voce');
-    if (!(existingVoice?.locked && existingVoice.origin === 'manuale' && !confirmed)) {
+    if (existingVoice?.origin !== 'manuale') {
       byKey.set('voce', {
         id: existingVoice?.id ?? 'attacco-voce', kind: 'voce', time: first.start,
         origin: confirmed ? 'manuale' : 'automatico',
@@ -496,7 +495,7 @@ export function learnFromConfirmedAlignment(
     for (const word of bar.words) {
       const expected = normalizeWord(word.text);
       const heard = normalizeWord(word.heard ?? '');
-      if (!expected || !heard || expected === heard || heard === 'unk') continue;
+      if (!word.matched || !expected || !heard || expected === heard || heard === 'unk') continue;
       const entry = byWord.get(expected) ?? { word: expected, heardAs: [], count: 0, updatedAt: Date.now() };
       if (!entry.heardAs.includes(heard)) entry.heardAs.push(heard);
       entry.count++; entry.updatedAt = Date.now();
@@ -535,20 +534,20 @@ export function trainingSummary(profile: VoiceTrainingProfile): string[] {
   return out;
 }
 export function activeAlignmentBars(project: Project): AlignedBar[] {
-  const bars: AlignedBar[] = [];
+  const bars: {bar:AlignedBar;rank:number}[] = []; const anySolo=project.tracks.some(t=>t.solo);
   for (const track of project.tracks) {
+    if (track.muted || (anySolo && !track.solo)) continue;
     if (track.kind !== 'Voce principale' && track.kind !== 'Cori') continue;
     for (const clip of track.clips) {
       if (clip.active === false || !clip.alignment) continue;
       if (clip.alignment.status !== 'pronta' && clip.alignment.status !== 'confermata') continue;
-      bars.push(...clip.alignment.bars.filter(b => b.status !== 'da-confermare'));
+      const rank=(clip.alignment.status==='confermata'?4:0)+(track.kind==='Voce principale'?2:0); clip.alignment.bars.filter(b => b.status !== 'da-confermare').forEach(bar=>bars.push({bar,rank}));
     }
   }
   // In caso di take sovrapposte vince l'ultima attiva nel progetto; le
   // altre restano salvate sulla clip e tornano se la riattivi.
-  const byBar = new Map<number, AlignedBar>();
-  bars.forEach(b => byBar.set(b.bar, b));
-  return [...byBar.values()].sort((a, b) => a.bar - b.bar);
+  const byBar = new Map<number, {bar:AlignedBar;rank:number}>(); bars.forEach(x=>{const old=byBar.get(x.bar.bar); if(!old||x.rank>=old.rank) byBar.set(x.bar.bar,x)});
+  return [...byBar.values()].map(x=>x.bar).sort((a, b) => a.bar - b.bar);
 }
 export function shiftAlignment(alignment: TakeAlignment | undefined, delta: number): TakeAlignment | undefined {
   if (!alignment || !delta) return alignment;

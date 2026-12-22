@@ -414,7 +414,10 @@ export function mixVersionSettings(settings: StudioSettings, preset: StudioPrese
   return {
     ...settings,
     preset: safePreset,
-    ...STUDIO_PRESETS[safePreset],
+    mixMaster: STUDIO_PRESETS[safePreset].mixMaster,
+    space: STUDIO_PRESETS[safePreset].space,
+    tuneAmount: settings.tuneAmount,
+    tuneSpeed: settings.tuneSpeed,
     autotuneBars: [...settings.autotuneBars],
     autotuneTracks: { ...settings.autotuneTracks },
   };

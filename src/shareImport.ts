@@ -46,8 +46,8 @@ type SediciSharePlugin = {
 
 const NativeShare = registerPlugin<SediciSharePlugin>('SediciShare');
 
-/** Chunk richiesti al nativo: sotto il massimo di 1 MB del plugin. */
-export const SHARED_AUDIO_CHUNK_BYTES = 512 * 1024;
+/** Chunk richiesti al nativo: piccoli per il bridge Capacitor (base64 ~128 KB). */
+export const SHARED_AUDIO_CHUNK_BYTES = 96 * 1024;
 export const SHARED_AUDIO_MAX_FILES = 20;
 export const SHARED_AUDIO_MAX_FILE_BYTES = 250 * 1024 * 1024;
 

@@ -2,8 +2,8 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { APP_NAME } from './branding';
 import type { Pcm } from './audio';
 import {
-  AttackAnchor, AutotuneScope, Project, RecordTarget, StudioPreset, TakeAlignment,
-  defaultAttacks, defaultAutotuneTracks, defaultStudioSettings, emptyMaterial,
+  AttackAnchor, AutotuneScope, ProductionSettings, Project, RecordTarget, StudioPreset, TakeAlignment,
+  defaultAttacks, defaultAutotuneTracks, defaultProductionSettings, defaultStudioSettings, emptyMaterial, normalizeProductionSettings,
   makeTrack, normalizeProject, parseLyrics, uid,
 } from './core';
 
@@ -22,13 +22,13 @@ export type RemixSettings = {
   autotuneEnabled: boolean;
   autotuneScope: AutotuneScope;
   tuneAmount: number; tuneSpeed: number; mixMaster: number; space: number;
-  voiceBalance: number; beatBalance: number; doubler: boolean;
+  voiceBalance: number; beatBalance: number; doubler: boolean; production: ProductionSettings;
 };
 export const defaultRemixSettings = (): RemixSettings => ({
   quality: 'professionale', preset: 'professionale', autotuneEnabled: true,
   autotuneScope: 'tutto', tuneAmount: 0.92, tuneSpeed: 0.68,
   mixMaster: 0.85, space: 0.45, voiceBalance: 1, beatBalance: 0.92,
-  doubler: false,
+  doubler: true, production: defaultProductionSettings(true),
 });
 
 export type SeparationMetrics = {
@@ -47,12 +47,12 @@ type NativeSeparation = {
   writeChunk(options: { jobId: string; offset: number; dataBase64: string }): Promise<void>;
   process(options: { jobId: string }): Promise<{ chunks: number; reusedChunks: number; frames: number; engine: string }>;
   readStemChunk(options: { jobId: string; stem: 'vocals' | 'beat'; offset: number; length: number }): Promise<{ dataBase64: string; bytes: number }>;
-  cancel(): Promise<void>;
+  cancel(options?: { jobId?: string }): Promise<void>;
   finish(options: { jobId: string }): Promise<void>;
   addListener(event: 'separationProgress', listener: (e: { ratio: number; phase: string }) => void): Promise<{ remove: () => Promise<void> }>;
 };
 const Native = registerPlugin<NativeSeparation>('SediciSeparation');
-export const separationAvailable = () => Capacitor.isNativePlatform();
+export const separationAvailable = () => Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('SediciSeparation');
 export async function prepareSeparationModel() {
   if (!separationAvailable())
     throw new Error(`La separazione beat/voce è disponibile nell’app Android ${APP_NAME}: in anteprima web non invio la traccia online.`);
@@ -182,11 +182,12 @@ function base64Bytes(b64: string): Uint8Array {
   return bytes;
 }
 async function cacheKeyFor(bytes: Uint8Array, quality: SeparationQuality): Promise<string> {
-  const suffix = new TextEncoder().encode(`|${SEPARATION_MODEL}|${quality}`);
-  const all = new Uint8Array(bytes.length + suffix.length);
-  all.set(bytes); all.set(suffix, bytes.length);
-  const digest = await crypto.subtle.digest('SHA-256', all);
-  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  // Niente copia integrale del PCM solo per aggiungere il suffisso:
+  // su tracce lunghe raddoppiava la memoria. Qualità/modello restano
+  // parte della chiave cache in forma leggibile e limitata.
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 56)}-${quality}`;
 }
 
 export async function separateTrack(args: {
@@ -202,26 +203,30 @@ export async function separateTrack(args: {
   validateRemixFile({ name: 'traccia.wav', size: frames * 4 }, frames / MDX.sampleRate);
   const bytes = encodePcm16Stereo(original441);
   const cacheKey = await cacheKeyFor(bytes, args.quality);
-  const jobId = cacheKey.slice(0, 32);
+  const jobId = `${cacheKey.slice(0, 24)}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
   await prepareSeparationModel(); check();
-  const listener = await Native.addListener('separationProgress', e =>
-    args.onProgress?.(clamp(e.ratio, 0, 1), e.phase));
-  const onAbort = () => { void Native.cancel().catch(() => {}); };
+  let maxProgress = 0;
+  const report = (ratio: number, phase: string) => {
+    maxProgress = Math.max(maxProgress, clamp(ratio, 0, 1));
+    args.onProgress?.(maxProgress, phase);
+  };
+  const listener = await Native.addListener('separationProgress', e => report(e.ratio, e.phase));
+  const onAbort = () => { void Native.cancel({ jobId }).catch(() => {}); };
   args.signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const begun = await Native.begin({ jobId, cacheKey, frames, quality: args.quality });
     if (!begun.cached) {
-      const chunkBytes = 384 * 1024;
+      const chunkBytes = 96 * 1024; // bridge Capacitor: base64 resta ~128 KB
       for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
         check();
         await Native.writeChunk({ jobId, offset, dataBase64: bytesBase64(bytes.subarray(offset, offset + chunkBytes)) });
-        args.onProgress?.(0.05 + 0.1 * (offset / bytes.length), 'Copio la traccia nel motore offline');
+        report(0.05 + 0.1 * (offset / bytes.length), 'Copio la traccia nel motore offline');
       }
     }
     check();
     const processed = await Native.process({ jobId }); check();
     const readStem = async (stem: 'vocals' | 'beat', base: number) => {
-      const out = new Uint8Array(frames * 4); const chunkBytes = 512 * 1024;
+      const out = new Uint8Array(frames * 4); const chunkBytes = 96 * 1024;
       for (let offset = 0; offset < out.length; offset += chunkBytes) {
         check();
         const length = Math.min(chunkBytes, out.length - offset);
@@ -229,13 +234,13 @@ export async function separateTrack(args: {
         const decoded = base64Bytes(part.dataBase64);
         if (decoded.length !== length) throw new Error(`Stem ${stem} incompleto dal motore offline.`);
         out.set(decoded, offset);
-        args.onProgress?.(base + 0.05 * (offset / out.length), stem === 'vocals' ? 'Recupero la voce separata' : 'Recupero il beat separato');
+        report(base + 0.05 * (offset / out.length), stem === 'vocals' ? 'Recupero la voce separata' : 'Recupero il beat separato');
       }
       return decodePcm16Stereo(out);
     };
     const vocals = await readStem('vocals', 0.88);
     const beat = await readStem('beat', 0.93);
-    args.onProgress?.(1, 'Separazione completata');
+    report(1, 'Separazione completata');
     return {
       vocals, beat, original441, cacheKey,
       metrics: separationMetrics(original441, vocals, beat),
@@ -263,7 +268,7 @@ export function makeRemixProject(args: {
     active: true, target: args.target, alignment: args.alignment,
   }];
   const tracks = [vocal];
-  if (args.settings.doubler) {
+  if (false) {
     const doubler = makeTrack('Doubler automatico', 'Doppia', 1);
     doubler.volume = 0.16;
     doubler.clips = [{ ...vocal.clips[0], id: uid(), name: 'Doubler automatico' }];
@@ -277,10 +282,11 @@ export function makeRemixProject(args: {
     tuneSpeed: clamp(args.settings.tuneSpeed, 0, 1),
     mixMaster: clamp(args.settings.mixMaster, 0, 1),
     space: clamp(args.settings.space, 0, 1),
-    autotuneTracks: { ...defaultAutotuneTracks(), 'Voce principale': true, Doppia: args.settings.doubler },
+    autotuneTracks: { ...defaultAutotuneTracks(), 'Voce principale': true, Doppia: true, Sporche: true, Cori: true },
+    production: normalizeProductionSettings(args.settings.production, true),
   };
   return normalizeProject({
-    id: uid(), title: args.title || 'Traccia pronta', beatId: args.beatId,
+    id: uid(), title: args.title || 'Demo pronta', beatId: args.beatId,
     bpm: clamp(args.bpm || 140, 40, 260), offset: 0, key: args.keyText ?? '',
     text: args.lyrics ?? '', material: emptyMaterial(), tracks,
     beatVolume: clamp(args.settings.beatBalance, 0.2, 1.6), beatPan: 0,

@@ -9,13 +9,15 @@ type NativeResult = {
 };
 type SediciAlignmentPlugin = {
   prepareModel(): Promise<{ ready: boolean; model: string; bytes: number }>;
-  align(options: { pcmBase64: string; sampleRate: number; grammar: string[] }): Promise<NativeResult>;
-  cancel(): Promise<void>;
+  alignBegin(options: { jobId: string; sampleRate: number; grammar: string[]; totalBytes: number }): Promise<void>;
+  alignWrite(options: { offset: number; dataBase64: string }): Promise<void>;
+  alignFinish(options: { jobId: string }): Promise<NativeResult>;
+  cancel(options?: { jobId?: string }): Promise<void>;
   addListener(event: 'alignmentProgress', listener: (event: { ratio: number; phase: string }) => void): Promise<{ remove: () => Promise<void> }>;
 };
 const NativeAlignment = registerPlugin<SediciAlignmentPlugin>('SediciAlignment');
 
-export const alignmentEngineAvailable = () => Capacitor.isNativePlatform();
+export const alignmentEngineAvailable = () => Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('SediciAlignment');
 export async function prepareAlignmentModel() {
   if (!alignmentEngineAvailable())
     throw new Error(`Il riconoscimento parole offline è disponibile nell’app Android ${APP_NAME}: in anteprima web non invio la voce online.`);
@@ -38,13 +40,17 @@ function mono16k(pcm: Pcm): Float32Array {
   }
   return out;
 }
-function pcm16Base64(samples: Float32Array): string {
+export const ALIGNMENT_CHUNK_BYTES = 96 * 1024;
+function pcm16Bytes(samples: Float32Array): Uint8Array {
   const bytes = new Uint8Array(samples.length * 2);
   const view = new DataView(bytes.buffer);
   samples.forEach((sample, i) => {
     const v = Math.max(-1, Math.min(1, sample));
     view.setInt16(i * 2, Math.round(v * 32767), true);
   });
+  return bytes;
+}
+function bytesBase64(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000)
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -57,23 +63,27 @@ export async function recognizeTargetWords(args: {
   if (!alignmentEngineAvailable())
     throw new Error(`Il riconoscimento parole offline è disponibile nell’app Android ${APP_NAME}: in anteprima web non invio la voce online.`);
   if (args.signal?.aborted) throw new DOMException('Analisi annullata', 'AbortError');
-  await prepareAlignmentModel();
-  const listener = await NativeAlignment.addListener('alignmentProgress', event => {
-    args.onProgress?.(Math.min(1, Math.max(0, event.ratio)), event.phase);
-  });
-  const onAbort = () => { void NativeAlignment.cancel().catch(() => {}); };
+  const jobId = `align-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const onAbort = () => { void NativeAlignment.cancel({ jobId }).catch(() => {}); };
   args.signal?.addEventListener('abort', onAbort, { once: true });
+  let listener: {remove:()=>Promise<void>} | undefined;
   try {
-    const result = await NativeAlignment.align({
-      pcmBase64: pcm16Base64(mono16k(args.pcm)),
-      sampleRate: 16000,
-      grammar: args.grammar,
-    });
+    await prepareAlignmentModel();
+    if (args.signal?.aborted) throw new DOMException('Analisi annullata', 'AbortError');
+    listener = await NativeAlignment.addListener('alignmentProgress', event => { args.onProgress?.(Math.min(1, Math.max(0, event.ratio)), event.phase); });
+    const bytes = pcm16Bytes(mono16k(args.pcm));
+    await NativeAlignment.alignBegin({ jobId, sampleRate: 16000, grammar: args.grammar, totalBytes: bytes.length });
+    for (let offset = 0; offset < bytes.length; offset += ALIGNMENT_CHUNK_BYTES) {
+      if (args.signal?.aborted) throw new DOMException('Analisi annullata', 'AbortError');
+      await NativeAlignment.alignWrite({ offset, dataBase64: bytesBase64(bytes.subarray(offset, offset + ALIGNMENT_CHUNK_BYTES)) });
+      args.onProgress?.(0.05 + 0.1 * (offset / Math.max(1, bytes.length)), 'Copio la voce nel motore offline');
+    }
+    const result = await NativeAlignment.alignFinish({ jobId });
     if (args.signal?.aborted) throw new DOMException('Analisi annullata', 'AbortError');
     return result;
   } finally {
     args.signal?.removeEventListener('abort', onAbort);
-    await listener.remove().catch(() => {});
+    await listener?.remove().catch(() => {});
   }
 }
 export async function cancelAlignment() {
