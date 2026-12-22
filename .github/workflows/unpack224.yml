@@ -1,0 +1,45 @@
+name: Unpack ZENO 2.2.4
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Replace repository content with ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f zeno-2.2.4-repository.zip
+          rm -rf /tmp/unpack && mkdir -p /tmp/unpack
+          unzip -q zeno-2.2.4-repository.zip -d /tmp/unpack
+          rm -rf /tmp/unpack/__MACOSX
+          src=/tmp/unpack
+          shopt -s dotglob nullglob
+          entries=(/tmp/unpack/*)
+          if [ ${#entries[@]} -eq 1 ] && [ -d "${entries[0]}" ]; then
+            if [ -e "${entries[0]}/package.json" ] || [ -e "${entries[0]}/.github/workflows/android.yml" ] || [ -e "${entries[0]}/index.html" ]; then
+              src="${entries[0]}"
+            fi
+          fi
+          echo "Source: $src"
+          ls -la "$src"
+          test -f "$src/.github/workflows/android.yml"
+          grep -q "v2.2.4" "$src/.github/workflows/android.yml"
+          if find "$src" -type f \( -name ".env" -o -name "*.pem" -o -name "*.key" -o -name "*.keystore" -o -name "*.jks" \) | grep -q .; then
+            echo "Potential secret file found in ZIP" >&2
+            exit 1
+          fi
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$src"/. .
+          rm -f zeno-2.2.4-repository.zip .github/workflows/unpack224.yml
+          git config user.name "Adra02"
+          git config user.email "Adra02@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "ZENO 2.2.4 produzione online"
+          git push origin HEAD:main
