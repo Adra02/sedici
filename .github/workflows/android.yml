@@ -2,9 +2,13 @@ name: APK Android
 on:
   push:
     branches: [main]
+    tags: ['v2.2.1']
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: zeno-android-main
+  cancel-in-progress: false
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -35,11 +39,17 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx cap add android
-      - name: Imposta versione 2.2.0, branding e plugin nativi offline
+      - name: Imposta versione 2.2.1, branding e plugin nativi offline
         run: |
-          sed -i 's/versionCode 1/versionCode 6/' android/app/build.gradle
-          sed -i 's/versionName "1.0"/versionName "2.2.0"/' android/app/build.gradle
-          grep -E 'versionCode|versionName|applicationId' android/app/build.gradle
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          gradle=Path('android/app/build.gradle'); text=gradle.read_text()
+          text2=re.sub(r'versionCode\s+\d+', 'versionCode 7', text, count=1)
+          text2=re.sub(r'versionName\s+"[^"]+"', 'versionName "2.2.1"', text2, count=1)
+          if 'versionCode 7' not in text2 or 'versionName "2.2.1"' not in text2: raise SystemExit('Versione Android non impostata')
+          gradle.write_text(text2); print([l for l in text2.splitlines() if 'version' in l or 'applicationId' in l])
+          PY
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -113,6 +123,8 @@ jobs:
           curl -fL --retry 3 -o android/app/src/main/assets/separation/UVR-MDX-NET-Voc_FT.onnx https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx
           echo "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111  android/app/src/main/assets/separation/UVR-MDX-NET-Voc_FT.onnx" | sha256sum -c -
           test "$(stat -c%s android/app/src/main/assets/separation/UVR-MDX-NET-Voc_FT.onnx)" = "66762490"
+          mkdir -p android/app/src/main/assets/licenses
+          cp THIRD_PARTY_LICENSES.md android/app/src/main/assets/licenses/THIRD_PARTY_LICENSES.md
           du -sh android/app/src/main/assets/model-it android/app/src/main/assets/separation
           python3 - <<'PY'
           from pathlib import Path
@@ -124,9 +136,12 @@ jobs:
           if 'vosk-android' not in text:
               text = text.replace('dependencies {', 'dependencies {\n' + deps, 1)
           if 'abiFilters' not in text:
-              text = text.replace('versionName "2.2.0"', 'versionName "2.2.0"\n        ndk { abiFilters "arm64-v8a", "x86_64" }', 1)
+              text = text.replace('versionName "2.2.1"', 'versionName "2.2.1"\n        ndk { abiFilters "arm64-v8a" }', 1)
           if 'noCompress' not in text:
               text = text.replace('buildTypes {', 'androidResources { noCompress "onnx", "mdl", "fst" }\n    buildTypes {', 1)
+          for marker in ('vosk-android','onnxruntime-android','abiFilters "arm64-v8a"','noCompress'):
+              if marker not in text: raise SystemExit(f'Patch Gradle incompleta: manca {marker}')
+          if 'x86_64' in text: raise SystemExit('ABI x86_64 non deve entrare nell APK telefono')
           gradle.write_text(text)
           print(gradle.read_text())
 
@@ -235,7 +250,6 @@ jobs:
           PY
       - name: Genera icone Android
         run: npx --yes @capacitor/assets@3.0.5 generate --android
-        continue-on-error: true
       - run: npx cap sync android
       - name: Costruisci APK
         run: cd android && ./gradlew assembleDebug
@@ -243,6 +257,13 @@ jobs:
         run: |
           test -s android/app/build/outputs/apk/debug/app-debug.apk
           unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E 'assets/model-it/am/final.mdl|assets/separation/UVR-MDX-NET-Voc_FT.onnx|lib/arm64-v8a/'
+          if unzip -Z1 android/app/build/outputs/apk/debug/app-debug.apk | grep -q '^lib/x86_64/'; then echo 'ERRORE: APK contiene x86_64'; exit 1; fi
+          unzip -p android/app/build/outputs/apk/debug/app-debug.apk assets/separation/UVR-MDX-NET-Voc_FT.onnx > /tmp/mdx-in-apk.onnx
+          echo "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111  /tmp/mdx-in-apk.onnx" | sha256sum -c -
+          for plugin in SediciAlignmentPlugin SediciSeparationPlugin SediciSharePlugin; do
+            found=0; for dex in $(unzip -Z1 android/app/build/outputs/apk/debug/app-debug.apk 'classes*.dex'); do unzip -p android/app/build/outputs/apk/debug/app-debug.apk "$dex" > /tmp/classes.dex; grep -a -q "$plugin" /tmp/classes.dex && found=1; done
+            test "$found" = 1 || { echo "ERRORE: $plugin assente dai dex"; exit 1; }
+          done
           # Share intent: plugin compilato nel dex e intent-filter audio nel
           # manifest unito dell'APK (non solo in quello sorgente).
           share_in_dex=0
@@ -266,20 +287,43 @@ jobs:
           grep -q '"android.intent.category.DEFAULT"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "android.intent.category.DEFAULT"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
           grep -q '"audio/\*"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "audio/\*"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
           grep -Eq 'android:launchMode\(0x[0-9a-f]+\)=(\(type 0x10\)0x[12]|[12])' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: launchMode non singleTop/singleTask'; grep -E 'launchMode|MainActivity' /tmp/merged-manifest.txt || true; exit 1; }
+          grep -q 'app.sedici.rap' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: package app.sedici.rap assente'; exit 1; }
+          grep -q 'android.permission.RECORD_AUDIO' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: RECORD_AUDIO assente'; exit 1; }
+          grep -q 'android.permission.MODIFY_AUDIO_SETTINGS' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: MODIFY_AUDIO_SETTINGS assente'; exit 1; }
           echo "Share intent audio presente nell'APK"
+          "$AAPT2" dump badging android/app/build/outputs/apk/debug/app-debug.apk > /tmp/badging.txt
+          grep -q "package: name='app.sedici.rap' versionCode='7' versionName='2.2.1'" /tmp/badging.txt || { echo 'ERRORE APK: package/versionCode/versionName non  app.sedici.rap/7/2.2.1'; cat /tmp/badging.txt; exit 1; }
+          grep -q "application-label:'ZENO'" /tmp/badging.txt || { echo 'ERRORE APK: label ZENO assente'; cat /tmp/badging.txt; exit 1; }
+          grep -Eq "application: label='ZENO' icon='res/[^']+'" /tmp/badging.txt || { echo 'ERRORE APK: icona applicazione assente'; cat /tmp/badging.txt; exit 1; }
+          if grep -q 'android:debuggable.*true' /tmp/merged-manifest.txt; then echo 'ERRORE APK: debuggable=true'; exit 1; fi
+          unzip -Z1 android/app/build/outputs/apk/debug/app-debug.apk > /tmp/apk-files.txt
+          for required in assets/model-it/am/final.mdl assets/model-it/graph/HCLr.fst assets/model-it/graph/Gr.fst assets/separation/UVR-MDX-NET-Voc_FT.onnx assets/licenses/THIRD_PARTY_LICENSES.md; do
+            grep -qx "$required" /tmp/apk-files.txt || { echo "ERRORE APK: manca $required"; exit 1; }
+          done
+          if grep -qx 'assets/model-it/graph/words.txt' /tmp/apk-files.txt; then echo 'Nota: words.txt presente nel modello Vosk'; else echo 'Nota verificata: words.txt assente nel modello Vosk italiano; OOV gestito con [unk]/copertura'; fi
+          APKSIGNER=$(ls "$SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs android/app/build/outputs/apk/debug/app-debug.apk | tee /tmp/apksigner.txt
+          grep -q 'Verifies' /tmp/apksigner.txt || { echo 'ERRORE APK: firma non verificata'; exit 1; }
           cp android/app/build/outputs/apk/debug/app-debug.apk zeno.apk
           sha256sum zeno.apk | tee zeno.apk.sha256
           ls -lh zeno.apk
       - name: Pubblica APK nella release
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           APP_NAME=$(python3 -c "import re; print(re.search(r\"APP_NAME = '([^']+)'\", open('src/branding.ts').read()).group(1))")
-          gh release view v2.2.0 >/dev/null 2>&1 || gh release create v2.2.0 --title "$APP_NAME 2.2.0" --notes "Testo e voce offline: scegli prima sezione/barre, registra e ZENO collega ogni barra con Vosk italiano vincolato al testo, gate anti-errore e allenamento personale locale. Nuova Traccia pronta / Remix automatico: separa beat e voce con UVR-MDX-NET offline, effetti automatici, Auto-Tune solo sulla voce, mix/master e traccia completa WAV/MP3. APK più grande per i modelli inclusi; fai backup prima di installare."
-          gh release upload v2.2.0 zeno.apk zeno.apk.sha256 --clobber
+          NOTES="Audit completo e Demo pronta: pagina Cosa vuoi che faccia, separazione beat/voce offline, pulizia, Auto-Tune solo voce, doppie, sporche create se spunta attiva, armonie, effetti, mix/master, A/B senza cambiare le impostazioni salvate e progetto modificabile traccia per traccia. Solo arm64-v8a. Fai backup completo prima di installare."
+          if gh release view v2.2.1 >/dev/null 2>&1; then
+            gh release edit v2.2.1 --title "$APP_NAME 2.2.1" --notes "$NOTES"
+          else
+            gh release create v2.2.1 --title "$APP_NAME 2.2.1" --notes "$NOTES"
+          fi
+          gh release upload v2.2.1 zeno.apk zeno.apk.sha256 --clobber
       - uses: actions/upload-artifact@v4
         with:
-          name: zeno-v2.2.0-apk
+          name: zeno-v2.2.1-apk
           path: |
             zeno.apk
             zeno.apk.sha256
