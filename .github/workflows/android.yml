@@ -264,7 +264,7 @@ jobs:
                   super.onNewIntent(intent);
                   // A freddo bridgeReady e' false: il plugin applica la
                   // deduplicazione anti-riconsegna dello stesso share.
-                  SediciSharePlugin.handleShareIntent(this, intent, bridgeReady)
+                  SediciSharePlugin.handleShareIntent(this, intent, bridgeReady);
                   ZenoBackgroundPlugin.handleNotificationIntent(this, intent);
                   setIntent(new Intent());
               }}
