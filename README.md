@@ -1,35 +1,57 @@
-# Sedici — studio di scrittura sul beat (Android Capacitor)
+# Sedici 2.0.0 — beat, blocco note e voce grezza
 
-App personale, mobile-first, senza registrazione: prima si carica/sceglie il beat, poi si scrive il testo in sezioni, quartine e barre. Beat, progetti, materiale e versioni restano in locale sul dispositivo (IndexedDB). Nessuna chiave API nel client e nessun invio online dei testi.
+App Android Capacitor personale e mobile-first. Flusso semplice: **prima il beat, poi il testo, poi la registrazione**. Beat, progetti, testi, tracce e registrazioni restano in locale sul dispositivo (IndexedDB). Nessun account, nessuna community, nessun costo, nessuna chiave API nel client e nessun invio online dei testi o delle voci.
 
-## Funzioni reali
+## Editor blocco note
 
-- **Libreria beat**: caricamento multiplo dei beat personali (deduplica SHA-256), waveform, durata, stima BPM correggibile, ricerca per nome/cartella/tag/BPM, filtro cartella, preferiti, rinomina, cartella e tag modificabili, eliminazione con conferma esplicita (se il beat è usato, avvisa ed elimina anche progetti/versioni collegati solo dopo conferma).
-- **Progetti**: ricerca, apertura, duplicazione, eliminazione (il beat resta), avanzamento barre, data aggiornamento. Un progetto nasce sempre da un beat.
-- **Editor Scrivi / Struttura / Focus**: sezioni (Intro, Strofa, Pre-ritornello, Ritornello, Bridge, Outro o nomi liberi), quartine, barre numerate, sillabe stimate, rime finali colorate per suono approssimato, duplicazione/spostamento/eliminazione sezioni e quartine, panoramica struttura con progressi, Focus su una quartina con navigazione.
-- **Player e metronomo**: waveform cliccabile, seek, salti ±1/±4 barre, attacco dell'1, loop per quartina, volume beat, metronomo Web Audio allineato a BPM/offset con accento sulla prima battuta e volume click separato; funziona anche da solo senza play.
-- **Import testo dopo il beat**: incolla o carica TXT, anteprima con sezioni/quartine riconosciute (`[Strofa]`, `Ritornello:` ecc.), aggiunta in coda o sostituzione con conferma e annulla.
-- **Materiale del brano**: filo, immagini, direzioni, frasi/punchline e note, salvati col progetto.
-- **Assistente locale guidato**: non è un'AI e non scrive al posto dell'utente; usa materiale, misura sillabe, struttura, finali ripetuti e rimario, tutto sul dispositivo.
-- **Rimario offline**: indice reale mostrato in app (123.435 parole nella build verificata: 123.143 italiane indicizzate dal pacchetto MIT `an-array-of-italian-words` 1.2.0 + inglesismi rap/trap curati in `src/rimario.ts`, deduplicati). Rime e assonanze per suono approssimato (es. cuore/amore, night/light), filtro sillabe, inclusione/esclusione inglesismi, inserimento nella barra selezionata con annulla. Fonte/licenza in `THIRD_PARTY_LICENSES.md` e nel pannello Rimario. Il dataset si carica solo aprendo Rimario/Assistente.
-- **Salvataggio e versioni**: autosave locale con stato visibile, annulla/ripeti, versioni salvate/ripristinate/eliminate.
-- **Export/backup**: testo TXT (condivisione nativa su Android), backup `.sedici.json` con progetto + beat incorporato, import backup dalla scheda Progetti (crea un nuovo progetto, non sovrascrive; beat già presente viene riusato). Su Android il backup viene scritto in cache e condiviso come file tramite Capacitor Filesystem + Share.
+- Una sola area di testo libero è la fonte di verità: niente caselle fisse e niente quartine forzate.
+- Ogni riga non vuota è una barra; una riga vuota separa un gruppo.
+- Gruppi di qualsiasi dimensione: singola, coppia, terzina, quartina, gruppo da 5, sestina, gruppo da 7, ottava o più barre.
+- `[Strofa]`, `[Ritornello]`, `Strofa:`, `Ritornello 2:` sono intestazioni e non occupano numeri di barra.
+- Chip dei gruppi, barra corrente, sillabe stimate, Struttura e Focus derivano dal testo senza riscriverlo.
+- Loop di gruppo con durata esatta di N barre. Import TXT/incolla con anteprima dei gruppi, aggiunta in coda o sostituzione con annulla.
+- Migrazione automatica dei progetti 1.0.0 e lettura dei backup v1 senza perdere le barre scritte.
 
-## Tolto su richiesta (non reintrodurre)
+## Registra senza plugin
 
-Registrazione, microfono, take, Auto-Tune, effetti, export audio, modalità Flow, modalità Prova, community/Discovery. Il vecchio codice `src/dsp` è stato eliminato e lo store IndexedDB `takes` viene rimosso nella migrazione alla versione 3 del database.
+La voce resta grezza e naturale. **Non ci sono** Auto-Tune, EQ, compressore, gate, de-esser, saturazione, riverbero, delay, doubler artificiale, pulizia AI o mix/master automatico.
+
+- 12 tracce predefinite (fino a 24): Voce principale, Doppia, Sporche, Adlib, Cori, Altra voce.
+- Registrazione sul beat con conto 4 battiti, loop gruppo, punch-in/out, metronomo, testo/gruppo corrente, livello microfono, avviso clipping e avviso cuffie.
+- Permesso microfono richiesto solo da Registra/Prova microfono/monitoraggio. Monitoraggio grezzo opzionale con avviso eco/feedback.
+- Correzioni latenza manuale in millisecondi, salvata sul dispositivo.
+- Take originali intoccabili in archivio separato; clip non distruttive con waveform, trascinamento, snap al battito, taglio inizio/fine, divisione al playhead, duplicazione, eliminazione con conferma, fade in/out.
+- Volume, pan, mute e solo per traccia, con ascolto aggiornato durante la riproduzione; import audio esistente su traccia alla posizione del playhead.
+- Scelta take: in loop resta attiva solo l'ultima take dello stesso giro; ogni clip può essere mutata/riattivata senza cancellare l'originale.
+- Autosave locale e recupero di tracce/clip/take alla riapertura.
+
+## Export reali
+
+- Mix completo WAV e MP3 (beat + voci con volume/pan/fade/mute/solo/tagli).
+- Sole voci WAV e MP3.
+- Stem WAV separati per ogni traccia con clip.
+- Testo TXT.
+- Backup `.sedici.json` v2 completo: beat, testo libero, materiale, tracce, clip e registrazioni originali. L'import crea un nuovo progetto e non sovrascrive nulla; i backup v1 restano leggibili.
+
+L'MP3 è codificato localmente con `@breezystack/lamejs` 1.2.7 (LGPL-3.0), caricato solo quando serve. Vedi `THIRD_PARTY_LICENSES.md`.
+
+## Beat, progetti e strumenti
+
+- Libreria beat personali: caricamento multiplo, deduplica SHA-256, waveform, durata, BPM stimato correggibile (anche ÷2/×2), tonalità manuale, attacco dell'1, volume/pan beat, ricerca, cartelle, tag, preferiti, rinomina, eliminazione con conferma e avviso progetti collegati.
+- Progetti: ricerca, apertura, duplicazione con registrazioni, eliminazione, barre/gruppi/clip e data aggiornamento.
+- Player compatto: play/pausa, seek, salti ±1 barra, loop gruppo, barra corrente; si nasconde con tastiera aperta.
+- Rimario offline italiano + inglesismi rap/trap, rime/assonanze per suono approssimato, conteggio reale, filtro sillabe e inserimento nella barra corrente.
+- Assistente locale guidato onesto (non è AI), materiale del brano, versioni manuali, annulla/ripeti e autosave.
 
 ## Limiti onesti
 
-- Stima BPM automatica: può sbagliare (anche doppio/metà); va controllata a orecchio e corretta. Tonalità manuale.
-- Sillabe e rime per suono sono approssimazioni utili per scrivere, non analisi fonetica IPA: accenti irregolari e pronunce inglesi particolari possono dare risultati imperfetti.
-- Il dataset italiano contiene anche forme rare/troncate; il rimario mostra rime e assonanze, la scelta resta dell'utente.
-- Loop quartina tramite elemento audio: possibile piccolo stacco a seconda di dispositivo/formato.
-- Dati solo locali: disinstallare l'app o cancellare i dati può perdere beat/progetti; usare il backup progetto+beat.
-- Backup JSON con beat in base64: file più grande del beat originale (~+33%).
-- APK e comportamento su telefono Android vero non verificati in questa copia di lavoro: li gestisce l'agente principale (GitHub/Vercel/APK fuori da questo compito).
+- BPM, sillabe e rime sono stime/approssimazioni: BPM da controllare a orecchio, rime non IPA.
+- La qualità e la latenza della registrazione dipendono da telefono, microfono e WebView Android. Il monitoraggio può avere ritardo: usare cuffie e spegnerlo se crea eco/fischi.
+- Nel loop di registrazione il passaggio tra una take e la successiva può avere un piccolo stacco dovuto a MediaRecorder.
+- Dati solo locali: prima di disinstallare o cambiare telefono fare il backup completo. Il backup JSON con audio in base64 è più grande degli originali (~+33%).
+- Export lunghi con molte tracce richiedono memoria: se il telefono è quasi pieno, liberare spazio ed esportare stem separati.
 
-## Sviluppo
+## Sviluppo e Android
 
 ```bash
 npm install
@@ -38,19 +60,18 @@ npm run build
 npm run preview
 ```
 
-Android (Capacitor): `npm run android:sync` dopo `npx cap add android`. Il workflow `.github/workflows/android.yml` resta quello della consegna originale.
+Package Android invariato: `app.sedici.rap`. Versione app 2.0.0; il workflow GitHub imposta `versionCode 2`, `versionName "2.0.0"` e dichiara nel manifest `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`. Capacitor chiede il permesso runtime quando la WebView richiede il microfono.
+
+La chiave di firma non sta nel repository. Il workflow usa il secret opzionale `ANDROID_DEBUG_KEYSTORE_B64`; senza secret GitHub genera una chiave debug del runner. Per aggiornare sopra la 1.0.0 senza disinstallare, la firma deve coincidere con quella dell'APK installato: verificare prima della pubblicazione e, in caso contrario, far fare backup completo prima di un'eventuale reinstallazione.
 
 ## Struttura
 
-- `src/App.tsx` interfaccia libreria/progetti/editor/player/pannelli
-- `src/core.ts` modello, analisi BPM/waveform, rime per suono, import testo, assistente locale, backup, filtri
-- `src/rimario.ts` inglesismi curati e caricamento lazy del dataset italiano
-- `src/db.ts` IndexedDB (beats/projects/versions, migrazione che elimina `takes`)
-- `src/core.test.ts` test Vitest
-- `screenshots/` screenshot mobile 390×844 della preview locale con dati di prova
-
-## Controlli eseguiti
-
-- `npm test`: 9/9 test superati (BPM sintetico, sillabe/barre/testo, rime italiane per suono, rimario inglesismi/filtri, import testo, assistente locale, backup giro completo/validazione, filtri/duplicazione).
-- `npm run build`: superata (TypeScript + Vite). Avviso noto: chunk dataset rimario ~1,42 MB (gzip ~549 kB), caricato lazy solo per Rimario/Assistente.
-- Preview locale + Chrome headless mobile 390×844: home, libreria con beat di prova, editor, rimario (conteggio reale 123.435), Struttura e Focus verificati senza errori console. Screenshot in `screenshots/`.
+- `src/App.tsx` — home, libreria beat e progetti
+- `src/Studio.tsx` — Beat / Scrivi / Registra / Strumenti, player e multitraccia
+- `src/core.ts` — modello, parser testo libero, migrazione, rime, clip, backup v2/v1
+- `src/audio.ts` — mix grezzo PCM, export WAV/MP3
+- `src/files.ts` — download/condivisione file nativa
+- `src/db.ts` — IndexedDB v4 (`beats`, `projects`, `versions`, `recordings`)
+- `src/rimario.ts` — inglesismi curati e dataset italiano lazy
+- `src/core.test.ts` — test parser/migrazione/audio/export/backup
+- `screenshots/v2-*.png` — screenshot mobile 390×844 con dati di prova

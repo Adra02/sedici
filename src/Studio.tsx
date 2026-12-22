@@ -1,0 +1,716 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AudioSource, Beat, Clip, Material, Project, RhymeEntry, TRACK_KINDS, Track, TrackKind,
+  assistantSuggestions, barAt, barSeconds, groupAtLine, groupLoopRange, lastWord, makeBackup, makeTrack,
+  normalizeProject, parseLyrics, peaks, replaceLastWordOnLine, searchRhymes, snapTime, splitClip,
+  syllables, toText, trimClip, uid,
+} from './core';
+import { bufferToPcm, encodeMp3, encodeWav, mixPcm, type Pcm } from './audio';
+import { ENGLISH_RAP_WORDS, RIMARIO_SOURCE, loadRimario } from './rimario';
+import { deliverFile, deliverFiles, safeName } from './files';
+import * as db from './db';
+
+type Tab = 'beat' | 'scrivi' | 'registra' | 'strumenti';
+type WriteView = 'testo' | 'struttura' | 'focus';
+type Tool = 'rimario' | 'assistente' | 'materiale' | 'importa' | 'versioni';
+type Version = { id: string; projectId: string; at: number; data: Project };
+type LoopRange = { start: number; end: number; label: string };
+const fmt = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
+const fmtMs = (s: number) => `${fmt(s)}.${Math.floor((Math.max(0, s) % 1) * 10)}`;
+
+export default function Studio({ initial, beat, back, fail, notice }: {
+  initial: Project; beat: Beat; back: () => void; fail: (e: unknown) => void; notice: (s: string) => void;
+}) {
+  const [p, setP] = useState<Project>(() => normalizeProject(initial));
+  const [tab, setTab] = useState<Tab>('scrivi');
+  const [writeView, setWriteView] = useState<WriteView>('testo');
+  const [tool, setTool] = useState<Tool>('rimario');
+  const [past, setPast] = useState<Project[]>([]);
+  const [future, setFuture] = useState<Project[]>([]);
+  const [versions, setVersions] = useState<Version[]>([]);
+  const [sources, setSources] = useState<AudioSource[]>([]);
+  const [saveState, setSaveState] = useState('Salvato');
+  const [cursorLine, setCursorLine] = useState(0);
+  const [focusGroup, setFocusGroup] = useState(0);
+  const [playhead, setPlayhead] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [loop, setLoop] = useState<LoopRange>();
+  const [metro, setMetro] = useState(false);
+  const [metroVol, setMetroVol] = useState(0.3);
+  const [countdown, setCountdown] = useState(true);
+  const [selectedTrack, setSelectedTrack] = useState<string | undefined>(p.tracks[0]?.id);
+  const [selectedClip, setSelectedClip] = useState<string>();
+  const [zoom, setZoom] = useState(18);
+  const [snapOn, setSnapOn] = useState(true);
+  const [punchIn, setPunchIn] = useState<number>();
+  const [punchOut, setPunchOut] = useState<number>();
+  const [recording, setRecording] = useState(false);
+  const [count, setCount] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
+  const [clipping, setClipping] = useState(false);
+  const [monitor, setMonitor] = useState(false);
+  const [latencyMs, setLatencyMs] = useState(() => Number(localStorage.getItem('sedici-latency-ms') ?? 0));
+  const [importText, setImportText] = useState('');
+  const [rhymeIndex, setRhymeIndex] = useState<RhymeEntry[] | null>(null);
+  const [rhymeQuery, setRhymeQuery] = useState('');
+  const [includeEnglish, setIncludeEnglish] = useState(true);
+  const [rhymeSyllables, setRhymeSyllables] = useState(0);
+  const [busy, setBusy] = useState('');
+  const parsed = useMemo(() => parseLyrics(p.text), [p.text]);
+  const currentGroup = groupAtLine(parsed, cursorLine);
+  const selectedBarLine = parsed.lines[cursorLine]?.kind === 'bar' ? cursorLine : currentGroup?.lines[0]?.lineIndex ?? cursorLine;
+  const selectedLine = parsed.lines[selectedBarLine]?.raw ?? '';
+  const track = p.tracks.find(t => t.id === selectedTrack) ?? p.tracks[0];
+  const clip = track?.clips.find(c => c.id === selectedClip);
+  const duration = Math.max(beat.duration, ...p.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1);
+  const firstSave = useRef(true);
+  const ctxRef = useRef<AudioContext>();
+  const beatBufRef = useRef<AudioBuffer>();
+  const sourceBufRef = useRef(new Map<string, AudioBuffer>());
+  const nodesRef = useRef<AudioScheduledSourceNode[]>([]);
+  const playRef = useRef<{ startedAt: number; startPos: number; loop?: LoopRange }>();
+  const rafRef = useRef(0);
+  const streamRef = useRef<MediaStream>();
+  const recorderRef = useRef<MediaRecorder>();
+  const chunksRef = useRef<Blob[]>([]);
+  const recRef = useRef<{ trackId: string; startPos: number; loop?: LoopRange; punchOut?: number; takeGroup: string }>();
+  const timersRef = useRef<number[]>([]);
+  const analyserRef = useRef<AnalyserNode>();
+  const monitorGainRef = useRef<GainNode>();
+  const stateRef = useRef({ p, metro, metroVol, recording });
+  stateRef.current = { p, metro, metroVol, recording };
+  const pRef = useRef(p); pRef.current = p;
+  const startingRef = useRef(false);
+  const scheduleTokenRef = useRef(0);
+  const playheadRef = useRef(0);
+  const lyricsRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    db.all<Version>('versions').then(v => setVersions(v.filter(x => x.projectId === p.id).sort((a, b) => b.at - a.at))).catch(fail);
+    db.all<AudioSource>('recordings').then(s => setSources(s.filter(x => x.projectId === p.id))).catch(fail);
+    const vv = window.visualViewport;
+    const onResize = () => document.body.classList.toggle('keyboard-open', !!vv && vv.height < window.innerHeight * 0.72);
+    vv?.addEventListener('resize', onResize); onResize();
+    return () => { vv?.removeEventListener('resize', onResize); document.body.classList.remove('keyboard-open'); stopTransport(); stopMic(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.id]);
+  useEffect(() => {
+    if (firstSave.current) { firstSave.current = false; return; }
+    setSaveState('Salvataggio…');
+    const id = setTimeout(() => db.put(p).then(() => setSaveState('Salvato')).catch(e => { setSaveState('Non salvato'); fail(e); }), 300);
+    return () => clearTimeout(id);
+  }, [p, fail]);
+  useEffect(() => { localStorage.setItem('sedici-latency-ms', String(latencyMs)); }, [latencyMs]);
+  useEffect(() => { window.scrollTo({ top: 0 }); if (tab !== 'registra' && !recording) stopMic(); }, [tab, writeView, tool]);
+  useEffect(() => {
+    if (tab === 'strumenti' && (tool === 'rimario' || tool === 'assistente') && !rhymeIndex)
+      loadRimario().then(setRhymeIndex).catch(fail);
+  }, [tab, tool, rhymeIndex, fail]);
+
+  const snap = () => setPast(h => (h.at(-1) && JSON.stringify(h.at(-1)) === JSON.stringify(pRef.current) ? h : [...h.slice(-99), structuredClone(pRef.current)]));
+  const edit = (fn: (d: Project) => void) => { const d = structuredClone(pRef.current); fn(d); d.updatedAt = Date.now(); pRef.current = d; setP(d); setFuture([]); };
+  const change = (fn: (d: Project) => void) => { snap(); edit(fn); };
+  const undo = () => { const last = past.at(-1); if (!last) return; setFuture(f => [structuredClone(pRef.current), ...f]); pRef.current = last; setP(last); setPast(past.slice(0, -1)); };
+  const redo = () => { const next = future[0]; if (!next) return; setPast(h => [...h, structuredClone(pRef.current)]); pRef.current = next; setP(next); setFuture(future.slice(1)); };
+
+  async function ensureCtx() {
+    ctxRef.current ??= new AudioContext();
+    const ctx = ctxRef.current;
+    if (ctx.state === 'suspended') await ctx.resume();
+    if (!beatBufRef.current) beatBufRef.current = await ctx.decodeAudioData(await beat.blob.arrayBuffer());
+    for (const s of sources) if (!sourceBufRef.current.has(s.id)) {
+      try { sourceBufRef.current.set(s.id, await ctx.decodeAudioData(await s.blob.arrayBuffer())); } catch { /* sorgente corrotta: resta in archivio, non blocca il progetto */ }
+    }
+    return ctx;
+  }
+  function stopNodes() { nodesRef.current.forEach(n => { try { n.stop(); } catch { /* già fermo */ } }); nodesRef.current = []; }
+  function click(ctx: AudioContext, when: number, accent: boolean, vol = stateRef.current.metroVol) {
+    const osc = ctx.createOscillator(); const gain = ctx.createGain();
+    osc.frequency.value = accent ? 1560 : 1040;
+    gain.gain.setValueAtTime(vol * (accent ? 1 : 0.65), when);
+    gain.gain.exponentialRampToValueAtTime(0.001, when + 0.055);
+    osc.connect(gain).connect(ctx.destination); osc.start(when); osc.stop(when + 0.07);
+    nodesRef.current.push(osc);
+  }
+  async function schedule(from: number, loopRange?: LoopRange) {
+    const token = ++scheduleTokenRef.current;
+    const ctx = await ensureCtx();
+    if (token !== scheduleTokenRef.current) return;
+    stopNodes();
+    const proj = stateRef.current.p;
+    const end = loopRange?.end ?? duration;
+    const t0 = ctx.currentTime + 0.06;
+    const addBuffer = (buffer: AudioBuffer, start: number, sourceStart: number, dur: number, volume: number, pan: number, fadeIn = 0, fadeOut = 0) => {
+      if (dur <= 0.01) return;
+      const src = ctx.createBufferSource(); src.buffer = buffer;
+      const gain = ctx.createGain(); const panner = ctx.createStereoPanner(); panner.pan.value = pan;
+      const when = t0 + Math.max(0, start - from);
+      const audible = Math.min(dur, end - Math.max(start, from));
+      if (audible <= 0.01) return;
+      gain.gain.setValueAtTime(fadeIn > 0 && start >= from ? 0 : volume, when);
+      if (fadeIn > 0 && start >= from) gain.gain.linearRampToValueAtTime(volume, when + Math.min(fadeIn, audible));
+      if (fadeOut > 0) { gain.gain.setValueAtTime(volume, Math.max(when, when + audible - fadeOut)); gain.gain.linearRampToValueAtTime(0, when + audible); }
+      src.connect(gain).connect(panner).connect(ctx.destination);
+      src.start(when, sourceStart, audible + 0.02); nodesRef.current.push(src);
+    };
+    if (beatBufRef.current && from < beat.duration)
+      addBuffer(beatBufRef.current, from, from, Math.min(beat.duration, end) - from, proj.beatVolume, proj.beatPan);
+    const anySolo = proj.tracks.some(t => t.solo);
+    for (const tr of proj.tracks) {
+      if (tr.muted || (anySolo && !tr.solo)) continue;
+      for (const c of tr.clips) {
+        const buf = sourceBufRef.current.get(c.sourceId);
+        if (!buf || c.active === false || c.start + c.duration <= from || c.start >= end) continue;
+        const skip = Math.max(0, from - c.start);
+        addBuffer(buf, Math.max(c.start, from), c.sourceStart + skip, c.duration - skip, tr.volume, tr.pan, skip ? 0 : c.fadeIn, c.fadeOut);
+      }
+    }
+    if (stateRef.current.metro) {
+      const beatDur = 60 / proj.bpm;
+      const first = Math.ceil((from - proj.offset) / beatDur - 0.001);
+      for (let i = first; proj.offset + i * beatDur < end; i++)
+        click(ctx, t0 + proj.offset + i * beatDur - from, ((i % 4) + 4) % 4 === 0);
+    }
+    playRef.current = { startedAt: t0, startPos: from, loop: loopRange };
+    setPlaying(true); setPlayhead(from); playheadRef.current = from;
+    cancelAnimationFrame(rafRef.current);
+    const tick = () => {
+      const pr = playRef.current; if (!pr || !ctxRef.current) return;
+      const pos = pr.startPos + ctxRef.current.currentTime - pr.startedAt;
+      if (pr.loop && pos >= pr.loop.end) {
+        if (recRef.current?.loop) { void rotateLoopTake(); }
+        void schedule(pr.loop.start, pr.loop);
+        return;
+      }
+      if (pos >= duration + 0.1) { stopTransport(); setPlayhead(0); return; }
+      setPlayhead(Math.max(0, pos)); playheadRef.current = Math.max(0, pos);
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  }
+  function stopTransport() {
+    scheduleTokenRef.current++;
+    cancelAnimationFrame(rafRef.current); stopNodes(); playRef.current = undefined; setPlaying(false);
+  }
+  const seek = (t: number) => { if (recording) return; const pos = Math.max(0, Math.min(duration, t)); setPlayhead(pos); playheadRef.current = pos; if (playing) void schedule(pos, loop); };
+  const playGroup = (index: number) => {
+    if (recording) { notice('Ferma prima la registrazione.'); return; }
+    const g = parsed.groups[index]; if (!g) return;
+    const range = { ...groupLoopRange(g, p.bpm, p.offset), label: `${g.section} · ${g.label} · barre ${g.startBar}–${g.endBar}` };
+    setLoop(range); setFocusGroup(index); void schedule(range.start, range);
+  };
+
+  async function ensureMic() {
+    if (streamRef.current?.active) return streamRef.current;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined')
+      throw new Error('Registrazione non disponibile in questa WebView: serve il permesso microfono Android e MediaRecorder.');
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    streamRef.current = stream;
+    const ctx = await ensureCtx();
+    const src = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser(); analyser.fftSize = 2048; src.connect(analyser); analyserRef.current = analyser;
+    const gain = ctx.createGain(); gain.gain.value = 0; src.connect(gain).connect(ctx.destination); monitorGainRef.current = gain;
+    const data = new Float32Array(analyser.fftSize);
+    const meter = () => {
+      if (!streamRef.current?.active) return;
+      analyser.getFloatTimeDomainData(data);
+      const peak = Math.max(...data.map(Math.abs));
+      setMicLevel(Math.min(1, peak)); if (peak > 0.98) setClipping(true);
+      requestAnimationFrame(meter);
+    };
+    meter();
+    return stream;
+  }
+  function stopMic() {
+    streamRef.current?.getTracks().forEach(t => t.stop()); streamRef.current = undefined;
+    setMicLevel(0);
+  }
+  useEffect(() => { if (monitorGainRef.current) monitorGainRef.current.gain.value = monitor ? 0.7 : 0; }, [monitor]);
+
+  async function saveTake(blob: Blob, info: NonNullable<typeof recRef.current>, namePrefix: string) {
+    const ctx = await ensureCtx();
+    const buffer = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const source: AudioSource = {
+      id: uid(), projectId: p.id, name: `${namePrefix} ${new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`,
+      blob, duration: buffer.duration, peaks: peaks(buffer.getChannelData(0), 160), createdAt: Date.now(),
+    };
+    await db.add('recordings', source);
+    sourceBufRef.current.set(source.id, buffer);
+    setSources(s => [...s, source]);
+    const start = Math.max(0, info.startPos - latencyMs / 1000);
+    const maxDur = info.loop ? info.loop.end - info.startPos : info.punchOut ? info.punchOut - info.startPos : buffer.duration;
+    const newClip: Clip = { id: uid(), sourceId: source.id, name: source.name, start, duration: Math.min(buffer.duration, Math.max(0.05, maxDur)), sourceStart: 0, fadeIn: 0, fadeOut: 0, takeGroup: info.takeGroup, active: true };
+    change(d => { const t = d.tracks.find(x => x.id === info.trackId); if (!t) return; t.clips.forEach(c => { if (c.takeGroup === info.takeGroup) c.active = false; }); t.clips.push(newClip); });
+    setSelectedTrack(info.trackId); setSelectedClip(newClip.id);
+    notice('Take salvata come originale intoccabile. Puoi tagliarla o spostarla senza modificarla.');
+  }
+  function beginRecorder(info: NonNullable<typeof recRef.current>) {
+    const stream = streamRef.current; if (!stream) return;
+    chunksRef.current = [];
+    const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find(m => MediaRecorder.isTypeSupported(m));
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    recorder.ondataavailable = e => { if (e.data.size) chunksRef.current.push(e.data); };
+    recorder.onstop = () => {
+      const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+      if (blob.size) saveTake(blob, info, pRef.current.tracks.find(t => t.id === info.trackId)?.name ?? 'Voce').catch(fail);
+    };
+    recorderRef.current = recorder; recRef.current = info; recorder.start(250);
+  }
+  async function rotateLoopTake() {
+    const info = recRef.current; const recorder = recorderRef.current;
+    if (!info?.loop || !recorder || recorder.state === 'inactive') return;
+    recorder.stop();
+    setTimeout(() => { if (stateRef.current.recording) beginRecorder({ ...info, takeGroup: info.takeGroup }); }, 80);
+  }
+  async function startRecording() {
+    if (!track || recording || startingRef.current) return;
+    startingRef.current = true;
+    setClipping(false);
+    try { await ensureMic(); } catch (e) { startingRef.current = false; throw e; }
+    const usePunch = punchIn !== undefined && punchOut !== undefined && punchOut > punchIn;
+    const startPos = usePunch ? punchIn : loop ? loop.start : playhead;
+    const info = { trackId: track.id, startPos, loop: !usePunch && loop ? loop : undefined, punchOut: usePunch ? punchOut : undefined, takeGroup: uid() };
+    const bar = barSeconds(p.bpm);
+    const playbackFrom = Math.max(0, startPos - (usePunch || countdown ? bar : 0));
+    setRecording(true); startingRef.current = false;
+    const begin = () => {
+      void schedule(playbackFrom, info.loop);
+      const delay = Math.max(0, (startPos - playbackFrom) * 1000);
+      timersRef.current.push(window.setTimeout(() => beginRecorder(info), delay));
+      if (usePunch) timersRef.current.push(window.setTimeout(() => stopRecording(), delay + (punchOut! - punchIn!) * 1000));
+    };
+    if (countdown) {
+      const ctx = await ensureCtx(); const beatDur = 60 / p.bpm;
+      for (let i = 0; i < 4; i++) {
+        timersRef.current.push(window.setTimeout(() => setCount(4 - i), i * beatDur * 1000));
+        click(ctx, ctx.currentTime + 0.05 + i * beatDur, i === 0, 0.4);
+      }
+      timersRef.current.push(window.setTimeout(() => { setCount(0); begin(); }, 4 * beatDur * 1000));
+    } else begin();
+  }
+  function stopRecording() {
+    startingRef.current = false;
+    timersRef.current.forEach(clearTimeout); timersRef.current = [];
+    setCount(0); setRecording(false);
+    if (recorderRef.current?.state !== 'inactive') recorderRef.current?.stop();
+    recRef.current = undefined;
+    stopTransport();
+  }
+
+  async function decodeAll(): Promise<{ beatPcm: Pcm; sourcePcm: Map<string, Pcm> }> {
+    const ctx = await ensureCtx();
+    const sourcePcm = new Map<string, Pcm>();
+    for (const s of sources) {
+      let buf = sourceBufRef.current.get(s.id);
+      if (!buf) { buf = await ctx.decodeAudioData(await s.blob.arrayBuffer()); sourceBufRef.current.set(s.id, buf); }
+      sourcePcm.set(s.id, bufferToPcm(buf));
+    }
+    return { beatPcm: bufferToPcm(beatBufRef.current!), sourcePcm };
+  }
+  async function exportAudio(kind: 'mix-wav' | 'mix-mp3' | 'voices-wav' | 'voices-mp3' | 'stems') {
+    setBusy('Preparo export…');
+    try {
+      const { beatPcm, sourcePcm } = await decodeAll();
+      const base = { duration, beat: beatPcm, beatVolume: p.beatVolume, beatPan: p.beatPan, tracks: p.tracks, sources: sourcePcm, sampleRate: beatPcm.sampleRate };
+      const name = safeName(p.title);
+      if (kind === 'stems') {
+        const files = [];
+        for (const t of p.tracks.filter(t => t.clips.length))
+          files.push({ name: `${name}-${safeName(t.name)}.wav`, blob: encodeWav(mixPcm({ ...base, onlyTrackId: t.id })) });
+        if (!files.length) throw new Error('Nessuna traccia con clip da esportare.');
+        await deliverFiles(files); notice(`${files.length} stem WAV pronti.`);
+      } else {
+        const voicesOnly = kind.startsWith('voices');
+        const pcm = mixPcm({ ...base, voicesOnly });
+        const mp3 = kind.endsWith('mp3');
+        await deliverFile(`${name}-${voicesOnly ? 'sole-voci' : 'mix'}.${mp3 ? 'mp3' : 'wav'}`, mp3 ? await encodeMp3(pcm) : encodeWav(pcm));
+        notice(mp3 ? 'MP3 pronto: solo volume, pan, fade e tagli, nessun plugin.' : 'WAV pronto: solo volume, pan, fade e tagli, nessun plugin.');
+      }
+    } finally { setBusy(''); }
+  }
+  async function exportBackup() {
+    const backup = await makeBackup(p, beat, sources);
+    await deliverFile(`${safeName(p.title)}.sedici.json`, new Blob([JSON.stringify(backup)], { type: 'application/json' }));
+    notice('Backup completo pronto: beat, testo, tracce e registrazioni.');
+  }
+  async function importAudio(file: File) {
+    if (!track) return;
+    const ctx = await ensureCtx();
+    const buffer = await ctx.decodeAudioData(await file.arrayBuffer());
+    const source: AudioSource = { id: uid(), projectId: p.id, name: file.name, blob: file, duration: buffer.duration, peaks: peaks(buffer.getChannelData(0), 160), createdAt: Date.now() };
+    await db.add('recordings', source); sourceBufRef.current.set(source.id, buffer); setSources(s => [...s, source]);
+    const newClip: Clip = { id: uid(), sourceId: source.id, name: file.name, start: playhead, duration: buffer.duration, sourceStart: 0, fadeIn: 0, fadeOut: 0 };
+    change(d => { d.tracks.find(t => t.id === track.id)?.clips.push(newClip); });
+    setSelectedClip(newClip.id); notice(`Audio importato su ${track.name} alla posizione ${fmtMs(playhead)}.`);
+  }
+
+  const rhymeResults = useMemo(() => rhymeIndex
+    ? searchRhymes(rhymeIndex, rhymeQuery || selectedLine, { includeEnglish, syllables: rhymeSyllables || undefined })
+    : { exact: [], assonant: [] }, [rhymeIndex, rhymeQuery, selectedLine, includeEnglish, rhymeSyllables]);
+  const suggestions = useMemo(() => assistantSuggestions(p, selectedLine,
+    rhymeIndex ? searchRhymes(rhymeIndex, selectedLine, { includeEnglish: true, limit: 12 }).exact.map(e => e.word) : []),
+  [p, selectedLine, rhymeIndex]);
+  const importParsed = useMemo(() => importText.trim() ? parseLyrics(importText) : null, [importText]);
+
+  const mixSignature = JSON.stringify([p.bpm, p.offset, p.beatVolume, p.beatPan, metro, metroVol,
+    p.tracks.map(t => [t.volume, t.pan, t.muted, t.solo, t.clips.map(c => [c.start, c.duration, c.sourceStart, c.fadeIn, c.fadeOut, c.active])])]);
+  const firstMix = useRef(true);
+  useEffect(() => {
+    if (firstMix.current) { firstMix.current = false; return; }
+    if (!playing || recording) return;
+    const id = setTimeout(() => { void schedule(playheadRef.current, loop); }, 250);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mixSignature]);
+  const updateTrack = (id: string, fn: (t: Track) => void, history = false) => (history ? change : edit)(d => { const t = d.tracks.find(x => x.id === id); if (t) fn(t); });
+  const updateClip = (fn: (c: Clip) => void, history = true) => {
+    if (!track || !clip) return;
+    (history ? change : edit)(d => { const c = d.tracks.find(t => t.id === track.id)?.clips.find(x => x.id === clip.id); if (c) fn(c); });
+  };
+  const materialFields: { key: keyof Material; label: string; hint: string }[] = [
+    { key: 'filo', label: 'Filo del brano', hint: 'Di cosa parla, dall’inizio alla fine' },
+    { key: 'immagini', label: 'Immagini raccolte', hint: 'Scene, oggetti, dettagli concreti' },
+    { key: 'direzioni', label: 'Direzioni da sviluppare', hint: 'Angoli, contrasti, svolte' },
+    { key: 'frasi', label: 'Frasi e punchline', hint: 'Una per riga' },
+    { key: 'note', label: 'Note', hint: 'Tutto il resto' },
+  ];
+  const currentBar = playhead < p.offset ? 0 : barAt(playhead, p.bpm, p.offset);
+  const playingGroup = parsed.groups.find(g => currentBar >= g.startBar && currentBar <= g.endBar);
+
+  return <div className="studio">
+    <header className="studio-head">
+      <button className="icon-btn" onClick={() => { stopTransport(); stopMic(); back(); }} aria-label="Torna ai progetti">←</button>
+      <div className="min0">
+        <input className="project-title" aria-label="Titolo progetto" value={p.title} onFocus={snap}
+          onChange={e => edit(d => { d.title = e.target.value; })} />
+        <small>{beat.name} · {p.bpm} BPM{p.key ? ` · ${p.key}` : ''} · <span className="save-dot">{saveState}</span></small>
+      </div>
+      <button className="icon-btn" onClick={undo} disabled={!past.length || recording} aria-label="Annulla">↩</button>
+      <button className="icon-btn" onClick={redo} disabled={!future.length || recording} aria-label="Ripeti">↪</button>
+    </header>
+    {busy && <p className="notice" role="status">{busy}</p>}
+
+    {tab === 'beat' && <section className="screen">
+      <p className="eyebrow">01 · Il beat</p><h2>La base del progetto</h2>
+      <div className="beat-hero">
+        <svg viewBox="0 0 240 72" preserveAspectRatio="none" role="button" aria-label="Cerca posizione nel beat" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); seek(((e.clientX - r.left) / r.width) * beat.duration); }}>
+          {beat.peaks.map((v, i) => <rect key={i} x={i} y={36 - v * 34} width=".72" height={Math.max(1, v * 68)} className={(i / 240) * beat.duration <= playhead ? 'played' : ''} />)}
+        </svg>
+        <div className="row spread"><strong className="wrap">{beat.name}</strong><span>{fmt(beat.duration)}</span></div>
+        <small>BPM stimato {beat.bpm} · confidenza {beat.confidence > 0.4 ? 'alta' : beat.confidence > 0.2 ? 'media' : 'bassa'} · controllalo a orecchio</small>
+      </div>
+      <div className="settings-grid">
+        <label>BPM<input type="number" min="40" max="240" step="0.5" key={p.bpm} defaultValue={p.bpm}
+          onBlur={e => { const v = +e.target.value; if (v >= 40 && v <= 240 && v !== p.bpm) change(d => { d.bpm = v; }); }} /></label>
+        <label>Tonalità<input placeholder="es. La minore" value={p.key} onFocus={snap} onChange={e => edit(d => { d.key = e.target.value; })} /></label>
+        <label>Attacco dell’1 (secondi)<input type="number" min="0" step="0.01" key={p.offset} defaultValue={p.offset}
+          onBlur={e => { const v = Math.max(0, +e.target.value || 0); if (v !== p.offset) change(d => { d.offset = v; }); }} /></label>
+        <label>Volume beat<input type="range" min="0" max="1.2" step="0.01" value={p.beatVolume} onChange={e => edit(d => { d.beatVolume = +e.target.value; })} /></label>
+        <label>Pan beat<input type="range" min="-1" max="1" step="0.01" value={p.beatPan} onChange={e => edit(d => { d.beatPan = +e.target.value; })} /></label>
+      </div>
+      <div className="row">
+        <button onClick={() => change(d => { d.bpm = Math.max(40, d.bpm / 2); })}>BPM ÷2</button>
+        <button onClick={() => change(d => { d.bpm = Math.min(240, d.bpm * 2); })}>BPM ×2</button>
+        <button onClick={() => change(d => { d.offset = playhead; })}>L’1 è qui ({fmtMs(playhead)})</button>
+        <button className={metro ? 'toggle on' : 'toggle'} aria-pressed={metro} onClick={() => setMetro(!metro)}>Metronomo</button>
+      </div>
+      <label className="range-row">Volume click<input type="range" min="0" max="1" step="0.01" value={metroVol} onChange={e => setMetroVol(+e.target.value)} /></label>
+      <p className="hint">Flusso semplice: beat → testo libero → registrazione grezza. Nessun account, nessun costo, dati solo sul telefono.</p>
+    </section>}
+
+    {tab === 'scrivi' && <section className="screen write-screen">
+      <div className="screen-title"><div><p className="eyebrow">02 · Scrivi</p><h2>Blocco note intelligente</h2></div>
+        <span className="count-pill">{parsed.bars} barre · {parsed.groups.length} gruppi</span></div>
+      <nav className="segmented" aria-label="Vista scrittura">
+        {([['testo', 'Testo'], ['struttura', 'Struttura'], ['focus', 'Focus']] as [WriteView, string][]).map(([v, label]) =>
+          <button key={v} className={writeView === v ? 'on' : ''} onClick={() => setWriteView(v)}>{label}</button>)}
+      </nav>
+      {writeView === 'testo' && <>
+        <p className="write-help">Una riga = una barra. <strong>Riga vuota = nuovo gruppo.</strong> Terzine, quartine e gruppi liberi restano esattamente come li scrivi.</p>
+        <div className="group-strip" aria-label="Gruppi riconosciuti">
+          {parsed.groups.map(g => <button key={g.index} className={currentGroup?.index === g.index ? 'group-chip on' : 'group-chip'}
+            onClick={() => { setCursorLine(g.startLine); setFocusGroup(g.index);
+              const ta = lyricsRef.current; if (ta) { const off = p.text.split('\n').slice(0, g.startLine).join('\n').length + (g.startLine ? 1 : 0); ta.focus(); ta.setSelectionRange(off, off); } }}>
+            {g.section} · {g.label}<small>barre {g.startBar}–{g.endBar}</small></button>)}
+          {!parsed.groups.length && <span className="hint">Scrivi la prima barra qui sotto.</span>}
+        </div>
+        <textarea ref={lyricsRef} className="lyrics" aria-label="Testo libero del brano" spellCheck={false} value={p.text}
+          placeholder={'[Strofa]\nprima barra\nseconda barra\nterza barra\n\nquarta barra…'}
+          onFocus={snap}
+          onSelect={e => setCursorLine(e.currentTarget.value.slice(0, e.currentTarget.selectionStart).split('\n').length - 1)}
+          onChange={e => { edit(d => { d.text = e.target.value; }); setCursorLine(e.target.value.slice(0, e.target.selectionStart).split('\n').length - 1); }} />
+        <div className="cursor-bar">
+          <span>{parsed.lines[cursorLine]?.kind === 'bar'
+            ? <>Barra <strong>{parsed.lines[cursorLine].barNumber}</strong> · circa {syllables(selectedLine)} sillabe · {currentGroup?.label}</>
+            : currentGroup ? <>{currentGroup.section} · {currentGroup.label} · barre {currentGroup.startBar}–{currentGroup.endBar}</> : 'Nessun gruppo ancora'}</span>
+          {currentGroup && <button className="primary small" onClick={() => playGroup(currentGroup.index)}>↻ Loop {currentGroup.lines.length} barre</button>}
+        </div>
+      </>}
+      {writeView === 'struttura' && <div className="structure-list">
+        {!parsed.groups.length && <p className="empty">Nessun gruppo: scrivi nel Testo e separa i gruppi con una riga vuota.</p>}
+        {parsed.groups.map(g => <article key={g.index} className="structure-row">
+          <div className="min0"><small>{g.section}</small><strong>{g.label} · barre {g.startBar}–{g.endBar}</strong>
+            <span className="wrap">{g.lines[0]?.text}</span></div>
+          <div className="row tight">
+            <button onClick={() => { setCursorLine(g.startLine); setWriteView('testo'); }}>Scrivi</button>
+            <button className="primary small" onClick={() => playGroup(g.index)}>↻ Loop</button>
+          </div>
+        </article>)}
+      </div>}
+      {writeView === 'focus' && (() => {
+        const g = parsed.groups[Math.min(focusGroup, Math.max(0, parsed.groups.length - 1))];
+        const next = parsed.groups[g ? g.index + 1 : 0];
+        if (!g) return <p className="empty">Nessun gruppo da mostrare: scrivi prima il testo.</p>;
+        return <div className="focus-view">
+          <small>{g.section} · {g.label} · barre {g.startBar}–{g.endBar}</small>
+          {g.lines.map(l => <p key={l.barNumber} className={currentBar === l.barNumber ? 'focus-line active' : 'focus-line'}><b>{l.barNumber}</b>{l.text}</p>)}
+          {next && <div className="next-group"><small>Dopo · {next.section} · {next.label}</small>{next.lines.map(l => <p key={l.barNumber}>{l.text}</p>)}</div>}
+          <div className="row spread">
+            <button disabled={g.index === 0} onClick={() => setFocusGroup(g.index - 1)}>← Prima</button>
+            <button className="primary" onClick={() => playGroup(g.index)}>↻ Loop gruppo</button>
+            <button disabled={g.index >= parsed.groups.length - 1} onClick={() => setFocusGroup(g.index + 1)}>Dopo →</button>
+          </div>
+        </div>;
+      })()}
+    </section>}
+
+    {tab === 'registra' && <section className="screen record-screen">
+      <div className="screen-title"><div><p className="eyebrow">03 · Registra</p><h2>Voce grezza, più tracce</h2></div>
+        <span className="raw-pill">NESSUN PLUGIN</span></div>
+      <p className="headphone">🎧 Usa le cuffie: così il beat non rientra nella voce. La voce resta così come viene; puoi solo tagliarla, spostarla e regolarne volume/pan.</p>
+      <div className="record-panel">
+        <div className="meter" aria-label="Livello microfono"><span style={{ width: `${micLevel * 100}%` }} className={clipping ? 'over' : ''} /></div>
+        <small>{clipping ? '⚠ Picco troppo alto: allontanati dal microfono o abbassa il volume di registrazione del telefono.' : 'Livello microfono reale · nessun effetto correttivo'}</small>
+        <label className="record-track">Registri su
+          <select value={track?.id} disabled={recording} onChange={e => { setSelectedTrack(e.target.value); setSelectedClip(undefined); }}>
+            {p.tracks.map(t => <option key={t.id} value={t.id}>{t.name} · {t.kind}</option>)}
+          </select></label>
+        <div className="record-actions">
+          <button className={recording ? 'record-btn on' : 'record-btn'} onClick={() => recording ? stopRecording() : startRecording().catch(fail)}>
+            {count ? count : recording ? '■ Stop' : '● Registra'}
+          </button>
+          <label className="check"><input type="checkbox" checked={countdown} onChange={e => setCountdown(e.target.checked)} /> Conto 4 battiti</label>
+          <label className="check"><input type="checkbox" checked={monitor} onChange={e => { setMonitor(e.target.checked); if (e.target.checked) ensureMic().catch(fail); }} /> Ascolta la mia voce</label>
+        </div>
+        {monitor && <small>Monitoraggio grezzo: se senti eco, ritardo o fischi, spegnilo subito e usa le cuffie.</small>}
+        <div className="lyric-now">
+          <small>{playingGroup ? `${playingGroup.section} · ${playingGroup.label} · barre ${playingGroup.startBar}–${playingGroup.endBar}` : 'Gruppo corrente'}</small>
+          {(playingGroup ?? currentGroup)?.lines.map(l => <p key={l.barNumber} className={currentBar === l.barNumber ? 'active' : ''}><b>{l.barNumber}</b>{l.text}</p>)
+            ?? <p>Scrivi il testo nella scheda Scrivi.</p>}
+        </div>
+        <div className="row">
+          <button onClick={() => ensureMic().then(() => notice('Microfono pronto. Parla e guarda il livello.')).catch(fail)}>Prova microfono</button>
+          <button onClick={() => { stopMic(); notice('Microfono chiuso.'); }}>Chiudi microfono</button>
+          <label className="upload-btn">Importa voce/audio<input type="file" accept="audio/*,.flac,.m4a" onChange={e => { const f = e.target.files?.[0]; if (f) importAudio(f).catch(fail); e.target.value = ''; }} /></label>
+        </div>
+        <div className="punch-row">
+          <strong>Punch</strong>
+          <button onClick={() => setPunchIn(playhead)}>In {punchIn !== undefined ? fmtMs(punchIn) : ''}</button>
+          <button onClick={() => setPunchOut(playhead)}>Out {punchOut !== undefined ? fmtMs(punchOut) : ''}</button>
+          <button disabled={punchIn === undefined && punchOut === undefined} onClick={() => { setPunchIn(undefined); setPunchOut(undefined); }}>Cancella</button>
+          <small>{punchIn !== undefined && punchOut !== undefined && punchOut > punchIn ? 'Registra solo dentro il punch, con una barra di pre-ascolto.' : 'Imposta In e Out sulla posizione del player.'}</small>
+        </div>
+        <label className="range-row">Correzione ritardo voce {latencyMs} ms
+          <input type="range" min="-500" max="500" step="5" value={latencyMs} onChange={e => setLatencyMs(+e.target.value)} />
+          <small>Se la take risulta sempre in ritardo, aumenta il valore; se è in anticipo, diminuiscilo. Salvato su questo dispositivo.</small>
+        </label>
+      </div>
+
+      <div className="timeline-head">
+        <strong>{p.tracks.length} tracce</strong>
+        <label>Zoom<input type="range" min="6" max="60" step="1" value={zoom} onChange={e => setZoom(+e.target.value)} /></label>
+        <label className="check"><input type="checkbox" checked={snapOn} onChange={e => setSnapOn(e.target.checked)} /> Snap battito</label>
+        <button disabled={p.tracks.length >= 24 || recording} onClick={() => {
+          const t = makeTrack(`Altra voce ${p.tracks.length + 1}`, 'Altra voce', p.tracks.length);
+          change(d => { d.tracks.push(t); }); setSelectedTrack(t.id);
+        }}>+ Traccia</button>
+      </div>
+      <div className="timeline" role="region" aria-label="Timeline multitraccia">
+        <div className="timeline-inner" style={{ width: Math.max(360, duration * zoom + 150) }}>
+          <div className="playhead-line" style={{ left: `calc(var(--head) + ${playhead * zoom}px)` }} />
+          {punchIn !== undefined && punchOut !== undefined && punchOut > punchIn && <div className="punch-region" style={{ left: `calc(var(--head) + ${punchIn * zoom}px)`, width: (punchOut - punchIn) * zoom }} />}
+          {loop && <div className="loop-region" style={{ left: `calc(var(--head) + ${loop.start * zoom}px)`, width: (loop.end - loop.start) * zoom }} />}
+          {p.tracks.map(tr => <div key={tr.id} className={track?.id === tr.id ? 'track-row on' : 'track-row'}>
+            <button className="track-head" style={{ borderLeftColor: tr.color }} onClick={() => { setSelectedTrack(tr.id); setSelectedClip(undefined); }}>
+              <strong>{tr.name}</strong><small>{tr.kind} · {tr.clips.length} clip{tr.muted ? ' · M' : ''}{tr.solo ? ' · S' : ''}</small>
+            </button>
+            <div className="lane" onClick={e => {
+              const r = e.currentTarget.getBoundingClientRect();
+              seek((e.clientX - r.left) / zoom);
+            }}>
+              {tr.clips.map(c => {
+                const src = sources.find(s => s.id === c.sourceId);
+                return <button key={c.id} className={`${selectedClip === c.id ? 'clip on' : 'clip'}${c.active === false ? ' inactive' : ''}`}
+                  style={{ left: c.start * zoom, width: Math.max(28, c.duration * zoom), background: tr.color }}
+                  onClick={e => { e.stopPropagation(); setSelectedTrack(tr.id); setSelectedClip(c.id); }}
+                  onPointerDown={e => {
+                    const startX = e.clientX; const original = c.start; snap();
+                    const move = (ev: PointerEvent) => {
+                      let next = Math.max(0, original + (ev.clientX - startX) / zoom);
+                      if (snapOn) next = snapTime(next, p.bpm, p.offset, 'beat');
+                      edit(d => { const cc = d.tracks.find(t => t.id === tr.id)?.clips.find(x => x.id === c.id); if (cc) cc.start = next; });
+                    };
+                    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+                    addEventListener('pointermove', move); addEventListener('pointerup', up);
+                  }}>
+                  <span>{c.name}</span>
+                  {src && (() => { const a = Math.floor((c.sourceStart / src.duration) * src.peaks.length); const b = Math.max(a + 1, Math.ceil(((c.sourceStart + c.duration) / src.duration) * src.peaks.length)); const slice = src.peaks.slice(a, b);
+                    return <svg viewBox={`0 0 ${slice.length} 28`} preserveAspectRatio="none" aria-hidden="true">{slice.map((v, i) => <rect key={i} x={i} y={14 - v * 13} width=".8" height={Math.max(1, v * 26)} />)}</svg>; })()}
+                </button>;
+              })}
+            </div>
+          </div>)}
+        </div>
+      </div>
+
+      {track && <div className="track-editor">
+        <div className="settings-grid">
+          <label>Nome traccia<input value={track.name} onFocus={snap} onChange={e => updateTrack(track.id, t => { t.name = e.target.value; })} /></label>
+          <label>Tipo<select value={track.kind} onChange={e => updateTrack(track.id, t => { t.kind = e.target.value as TrackKind; }, true)}>
+            {TRACK_KINDS.map(k => <option key={k}>{k}</option>)}</select></label>
+          <label>Volume {Math.round(track.volume * 100)}%<input type="range" min="0" max="1.5" step="0.01" value={track.volume} onChange={e => updateTrack(track.id, t => { t.volume = +e.target.value; })} /></label>
+          <label>Pan {track.pan === 0 ? 'centro' : track.pan < 0 ? `L ${Math.round(-track.pan * 100)}` : `R ${Math.round(track.pan * 100)}`}
+            <input type="range" min="-1" max="1" step="0.01" value={track.pan} onChange={e => updateTrack(track.id, t => { t.pan = +e.target.value; })} /></label>
+        </div>
+        <div className="row">
+          <button className={track.muted ? 'toggle on' : 'toggle'} aria-pressed={track.muted} onClick={() => updateTrack(track.id, t => { t.muted = !t.muted; }, true)}>Mute</button>
+          <button className={track.solo ? 'toggle on' : 'toggle'} aria-pressed={track.solo} onClick={() => updateTrack(track.id, t => { t.solo = !t.solo; }, true)}>Solo</button>
+          <button onClick={() => {
+            const copy: Track = { ...structuredClone(track), id: uid(), name: `${track.name} copia`, clips: track.clips.map(c => ({ ...c, id: uid() })) };
+            change(d => { d.tracks.splice(d.tracks.findIndex(t => t.id === track.id) + 1, 0, copy); }); setSelectedTrack(copy.id);
+          }}>Duplica traccia</button>
+          <button className="danger-ghost" disabled={p.tracks.length <= 1} onClick={() => {
+            if (!confirm(`Eliminare la traccia «${track.name}» e le sue clip? Le registrazioni originali restano nel backup finché non elimini il progetto. Puoi annullare.`)) return;
+            change(d => { d.tracks = d.tracks.filter(t => t.id !== track.id); });
+            setSelectedTrack(p.tracks.find(t => t.id !== track.id)?.id); setSelectedClip(undefined);
+          }}>Elimina traccia</button>
+        </div>
+        {clip ? <div className="clip-editor">
+          <strong>Clip: {clip.name}</strong><small>Inizio {fmtMs(clip.start)} · durata {clip.duration.toFixed(2)}s · {clip.active === false ? 'take muta (non suona)' : 'take attiva'} · originale intoccabile</small>
+          <div className="row">
+            <button onClick={() => updateClip(c => { c.start = Math.max(0, snapOn ? snapTime(c.start - 60 / p.bpm, p.bpm, p.offset) : c.start - 0.1); })}>← Sposta</button>
+            <button onClick={() => updateClip(c => { c.start = snapOn ? snapTime(c.start + 60 / p.bpm, p.bpm, p.offset) : c.start + 0.1; })}>Sposta →</button>
+            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => Object.assign(c, trimClip(c, 'start', 0.1, src?.duration ?? c.duration))); }}>Taglia inizio +0,1s</button>
+            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => Object.assign(c, trimClip(c, 'start', -0.1, src?.duration ?? c.duration))); }}>Allunga inizio</button>
+            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => Object.assign(c, trimClip(c, 'end', -0.1, src?.duration ?? c.duration))); }}>Taglia fine −0,1s</button>
+            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => Object.assign(c, trimClip(c, 'end', 0.1, src?.duration ?? c.duration))); }}>Allunga fine</button>
+            <button className={clip.active === false ? 'toggle on' : 'toggle'} onClick={() => updateClip(c => { c.active = c.active === false; })}>
+              {clip.active === false ? 'Riattiva take' : 'Muta take'}</button>
+            <button onClick={() => change(d => {
+              const t = d.tracks.find(x => x.id === track.id); if (!t) return;
+              t.clips = t.clips.flatMap(c => c.id === clip.id ? splitClip(c, playhead) : [c]);
+            })}>Dividi al playhead</button>
+            <button onClick={() => change(d => {
+              const t = d.tracks.find(x => x.id === track.id);
+              t?.clips.push({ ...clip, id: uid(), name: `${clip.name} copia`, start: clip.start + clip.duration });
+            })}>Duplica clip</button>
+            <button className="danger-ghost" onClick={() => {
+              if (!confirm('Eliminare questa clip dalla timeline? L’originale resta salvato e puoi annullare.')) return;
+              change(d => { const t = d.tracks.find(x => x.id === track.id); if (t) t.clips = t.clips.filter(c => c.id !== clip.id); });
+              setSelectedClip(undefined);
+            }}>Elimina clip</button>
+          </div>
+          <div className="settings-grid">
+            <label>Fade in {clip.fadeIn.toFixed(2)}s<input type="range" min="0" max="2" step="0.01" value={clip.fadeIn} onChange={e => updateClip(c => { c.fadeIn = +e.target.value; }, false)} /></label>
+            <label>Fade out {clip.fadeOut.toFixed(2)}s<input type="range" min="0" max="2" step="0.01" value={clip.fadeOut} onChange={e => updateClip(c => { c.fadeOut = +e.target.value; }, false)} /></label>
+          </div>
+        </div> : <p className="hint">Tocca una clip per tagliarla, dividerla, duplicarla o darle fade. Trascinala per spostarla.</p>}
+      </div>}
+      <div className="export-box">
+        <h3>Esporta senza plugin</h3>
+        <div className="row">
+          <button className="primary" disabled={recording} onClick={() => exportAudio('mix-wav').catch(fail)}>Mix WAV</button>
+          <button disabled={recording} onClick={() => exportAudio('mix-mp3').catch(fail)}>Mix MP3</button>
+          <button disabled={recording} onClick={() => exportAudio('voices-wav').catch(fail)}>Sole voci WAV</button>
+          <button disabled={recording} onClick={() => exportAudio('voices-mp3').catch(fail)}>Sole voci MP3</button>
+          <button disabled={recording} onClick={() => exportAudio('stems').catch(fail)}>Stem per traccia</button>
+        </div>
+        <small>Export reale con beat, volume, pan, fade, mute/solo e tagli. Nessuna correzione o effetto sulla voce.</small>
+      </div>
+    </section>}
+
+    {tab === 'strumenti' && <section className="screen">
+      <p className="eyebrow">04 · Strumenti</p><h2>Aiuti, senza confusione</h2>
+      <nav className="segmented wrap-seg" aria-label="Strumenti">
+        {([['rimario', 'Rimario'], ['assistente', 'Assistente'], ['materiale', 'Materiale'], ['importa', 'Importa testo'], ['versioni', 'Versioni/export']] as [Tool, string][]).map(([v, label]) =>
+          <button key={v} className={tool === v ? 'on' : ''} onClick={() => setTool(v)}>{label}</button>)}
+      </nav>
+      {tool === 'rimario' && <div className="tool-panel">
+        <h3>Rimario offline</h3>
+        <p className="hint">{rhymeIndex ? `${rhymeIndex.length.toLocaleString('it-IT')} parole reali nell’indice` : 'Carico l’indice…'} · barra corrente: <strong>{selectedLine || 'nessuna'}</strong></p>
+        <div className="row">
+          <input className="grow" aria-label="Parola da rimare" placeholder={lastWord(selectedLine) || 'Parola da rimare'} value={rhymeQuery} onChange={e => setRhymeQuery(e.target.value)} />
+          <select aria-label="Sillabe" value={rhymeSyllables} onChange={e => setRhymeSyllables(+e.target.value)}>
+            <option value={0}>Sillabe: tutte</option>{[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+          <label className="check"><input type="checkbox" checked={includeEnglish} onChange={e => setIncludeEnglish(e.target.checked)} /> Inglesismi</label>
+        </div>
+        <h4>Rime</h4><div className="words">{rhymeResults.exact.map(e =>
+          <button key={e.word} className="word" onClick={() => { change(d => { d.text = replaceLastWordOnLine(d.text, selectedBarLine, e.word); }); notice(`«${e.word}» inserita nella barra corrente.`); }}>
+            {e.word}{e.english ? ' 🇬🇧' : ''}<small>{e.syllables}</small></button>)}
+          {!rhymeResults.exact.length && <span className="hint">Nessuna rima piena: prova le assonanze.</span>}</div>
+        <h4>Assonanze</h4><div className="words">{rhymeResults.assonant.map(e =>
+          <button key={e.word} className="word alt" onClick={() => { change(d => { d.text = replaceLastWordOnLine(d.text, selectedBarLine, e.word); }); notice(`«${e.word}» inserita nella barra corrente.`); }}>
+            {e.word}{e.english ? ' 🇬🇧' : ''}<small>{e.syllables}</small></button>)}
+          {!rhymeResults.assonant.length && <span className="hint">Nessuna assonanza trovata.</span>}</div>
+        <p className="hint">{RIMARIO_SOURCE} Inglesismi curati: {ENGLISH_RAP_WORDS.length} termini prima della deduplica.</p>
+      </div>}
+      {tool === 'assistente' && <div className="tool-panel">
+        <h3>Assistente locale guidato</h3>
+        <p className="hint">Non è un’AI e non scrive al posto tuo: usa materiale, sillabe, struttura e rimario sul dispositivo. Nessun testo viene inviato fuori.</p>
+        {suggestions.map(s => <article className="suggestion" key={s.title}><strong>{s.title}</strong><p>{s.body}</p></article>)}
+      </div>}
+      {tool === 'materiale' && <div className="tool-panel"><h3>Materiale del brano</h3>
+        {materialFields.map(f => <label className="field" key={f.key}>{f.label}<small>{f.hint}</small>
+          <textarea rows={3} value={p.material[f.key]} onFocus={snap} onChange={e => edit(d => { d.material[f.key] = e.target.value; })} /></label>)}
+      </div>}
+      {tool === 'importa' && <div className="tool-panel">
+        <h3>Importa testo sul beat</h3>
+        <p className="hint">Il testo resta libero: una riga è una barra, una riga vuota separa il gruppo. Prima vedi i gruppi riconosciuti, poi decidi.</p>
+        <label className="upload-btn">Carica TXT<input type="file" accept=".txt,text/plain" onChange={e => {
+          const f = e.target.files?.[0]; if (f) f.text().then(setImportText).catch(fail); e.target.value = '';
+        }} /></label>
+        <textarea className="import" rows={9} aria-label="Testo da importare" placeholder={'[Strofa]\nprima barra\nseconda barra\nterza barra\n\nquarta barra…'}
+          value={importText} onChange={e => setImportText(e.target.value)} />
+        {importParsed && <div className="preview"><strong>Anteprima: {importParsed.bars} barre</strong>
+          {importParsed.groups.map(g => <p key={g.index}>{g.section} · {g.label} · barre {g.startBar}–{g.endBar}</p>)}
+          <div className="row">
+            <button className="primary" onClick={() => { change(d => { d.text = `${d.text.replace(/\s*$/, '')}\n\n${importText.replace(/\r\n?/g, '\n')}`; }); notice('Testo aggiunto in coda senza spostare le barre.'); }}>Aggiungi in coda</button>
+            <button onClick={() => confirm('Sostituire tutto il testo attuale? Puoi annullare.') && change(d => { d.text = importText.replace(/\r\n?/g, '\n'); })}>Sostituisci tutto</button>
+          </div></div>}
+      </div>}
+      {tool === 'versioni' && <div className="tool-panel">
+        <h3>Versioni, export e backup</h3>
+        <div className="row">
+          <button className="primary" onClick={async () => {
+            const v: Version = { id: uid(), projectId: p.id, at: Date.now(), data: structuredClone(p) };
+            await db.add('versions', v); setVersions(vs => [v, ...vs]); notice('Versione salvata in locale.');
+          }}>Salva versione</button>
+          <button onClick={() => deliverFile(`${safeName(p.title)}.txt`, new Blob([toText(p)], { type: 'text/plain;charset=utf-8' })).catch(fail)}>Esporta TXT</button>
+          <button onClick={() => exportBackup().catch(fail)}>Backup completo</button>
+        </div>
+        <p className="hint">Il backup contiene beat, testo libero, materiale, tracce, clip e registrazioni originali. Importandolo nasce un nuovo progetto: non sovrascrive nulla.</p>
+        {!versions.length && <p className="hint">Nessuna versione manuale. L’autosalvataggio locale è sempre attivo.</p>}
+        <ul className="plain">{versions.map(v => <li key={v.id}><span>{new Date(v.at).toLocaleString('it-IT')}</span>
+          <span className="row tight">
+            <button className="chip" onClick={() => { snap(); setP(normalizeProject({ ...structuredClone(v.data), updatedAt: Date.now() })); notice('Versione ripristinata.'); }}>Ripristina</button>
+            <button className="chip danger" onClick={() => confirm('Eliminare questa versione?') && db.remove('versions', v.id).then(() => setVersions(vs => vs.filter(x => x.id !== v.id))).catch(fail)}>Elimina</button>
+          </span></li>)}</ul>
+      </div>}
+    </section>}
+
+    <div className="transport">
+      <button className="play" disabled={recording} aria-label={playing ? 'Pausa' : 'Play'} onClick={() => playing ? stopTransport() : void schedule(playhead, loop)}>{playing ? '❚❚' : '▶'}</button>
+      <button className="chip" onClick={() => seek(playhead - barSeconds(p.bpm))} aria-label="Indietro una barra">−1</button>
+      <button className="chip" onClick={() => seek(playhead + barSeconds(p.bpm))} aria-label="Avanti una barra">+1</button>
+      <div className="transport-pos"><strong>{fmtMs(playhead)}</strong><small>{currentBar ? `Barra ${currentBar}` : 'Prima dell’1'} · {fmt(duration)}</small></div>
+      {loop ? <button className="chip on" onClick={() => { setLoop(undefined); if (playing) void schedule(playhead); }} aria-label="Ferma loop">↻ ✕</button>
+        : currentGroup && <button className="chip" onClick={() => playGroup(currentGroup.index)} aria-label="Loop gruppo corrente">↻</button>}
+      <input className="seek" type="range" aria-label="Posizione nel progetto" min="0" max={duration} step="0.01" value={Math.min(playhead, duration)} onChange={e => seek(+e.target.value)} />
+    </div>
+    <nav className="bottom-nav" aria-label="Sezioni progetto">
+      {([['beat', '♪', 'Beat'], ['scrivi', '✎', 'Scrivi'], ['registra', '●', 'Registra'], ['strumenti', '◆', 'Strumenti']] as [Tab, string, string][]).map(([v, icon, label]) =>
+        <button key={v} className={tab === v ? 'on' : ''} onClick={() => setTab(v)}><span>{icon}</span>{label}</button>)}
+    </nav>
+  </div>;
+}

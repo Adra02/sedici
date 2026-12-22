@@ -1,10 +1,10 @@
 const open = () => new Promise<IDBDatabase>((ok, ko) => {
-  const r = indexedDB.open('sedici', 3);
+  const r = indexedDB.open('sedici', 4);
   r.onupgradeneeded = () => {
     const db = r.result;
-    // Registrazione rimossa su richiesta: lo store takes viene eliminato, non nascosto.
+    // V2: registrazioni grezze in recordings; il vecchio store takes resta eliminato.
     if (db.objectStoreNames.contains('takes')) db.deleteObjectStore('takes');
-    ['beats', 'projects', 'versions'].forEach(n => db.objectStoreNames.contains(n) || db.createObjectStore(n, { keyPath: 'id' }));
+    ['beats', 'projects', 'versions', 'recordings'].forEach(n => db.objectStoreNames.contains(n) || db.createObjectStore(n, { keyPath: 'id' }));
   };
   r.onsuccess = () => ok(r.result);
   r.onerror = () => ko(r.error);
@@ -19,7 +19,7 @@ async function run<T>(store: string, mode: IDBTransactionMode, op: (s: IDBObject
     t.onerror = () => { db.close(); ko(t.error ?? new Error('Salvataggio locale non riuscito.')); };
   });
 }
-export type Store = 'beats' | 'projects' | 'versions';
+export type Store = 'beats' | 'projects' | 'versions' | 'recordings';
 export const all = <T>(s: Store) => run<T[]>(s, 'readonly', o => o.getAll());
 export const get = <T>(s: Store, id: string) => run<T | undefined>(s, 'readonly', o => o.get(id));
 export const putIn = (s: Store, v: object) => run(s, 'readwrite', o => o.put(v));
