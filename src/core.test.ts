@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import {
-  AudioSource, Beat, Project, assistantSuggestions, barAt, buildRhymeIndex, defaultTracks, duplicateProject,
-  emptyMaterial, estimateBpm, filterBeats, filterProjects, groupLabel, groupLoopRange, makeBackup,
+  AudioSource, Beat, Project, assistantSuggestions, autotuneActiveAt, barAt, buildRhymeIndex, defaultTracks, duplicateProject,
+  defaultStudioSettings, emptyMaterial, estimateBpm, filterBeats, filterProjects, groupLabel, groupLoopRange, makeBackup,
   normalizeProject, parseBackup, parseLyrics, peaks, phonetic, replaceLastWordOnLine, rhyme, rhymeKey,
   searchRhymes, snapTime, splitClip, syllables, toText, trimClip,
 } from './core';
@@ -12,7 +12,7 @@ const project = (): Project => ({
   id: 'p1', title: 'Prova', beatId: 'b1', bpm: 140, offset: 0, key: 'La minore',
   text: '[Strofa]\ncorro nella notte\ncerco la mia strada\n\n[Ritornello]\nresto qui',
   material: { ...emptyMaterial(), immagini: 'luci del porto' }, tracks: defaultTracks(),
-  beatVolume: 0.9, beatPan: 0, createdAt: 1, updatedAt: 2,
+  beatVolume: 0.9, beatPan: 0, studio: defaultStudioSettings(), createdAt: 1, updatedAt: 2,
 });
 const beat = (): Beat => ({
   id: 'b1', name: 'beat.mp3', blob: new Blob(['fake-audio'], { type: 'audio/mpeg' }), duration: 120,
@@ -222,4 +222,36 @@ test('filtri libreria, ricerca progetti e duplicazione con tracce', () => {
   expect(copy.tracks[0].id).not.toBe(project().tracks[0].id);
   expect(filterProjects([project(), copy], 'copia')).toHaveLength(1);
   expect(defaultTracks()).toHaveLength(12);
+});
+
+
+test('Studio automatico: default attivo, impostazioni manuali in backup e migrazione', async () => {
+  const p = project();
+  expect(p.studio.enabled).toBe(true);
+  expect(p.studio.preset).toBe('professionale');
+  p.studio = { ...p.studio, preset: 'trap', autotuneScope: 'personalizzato', autotuneBars: [2, 5, 6], autotuneTracks: { ...p.studio.autotuneTracks, Adlib: false }, tuneAmount: 0.83, tuneSpeed: 0.91, mixMaster: 0.77, space: 0.66, keyMode: 'manuale', root: 6, scale: 'minore-armonica' };
+  const restored = parseBackup(JSON.stringify(await makeBackup(p, beat(), [])));
+  expect(restored.project.studio).toEqual(p.studio);
+  const legacy = normalizeProject({ id: 'x', title: 'X', beatId: 'b1', bpm: 140, offset: 0, key: '', text: 'barra' });
+  expect(legacy.studio).toEqual(defaultStudioSettings());
+  const malformed = normalizeProject({ ...p, studio: { ...p.studio, tuneAmount: 9, root: 19 } });
+  expect(malformed.studio.tuneAmount).toBe(1);
+  expect(malformed.studio.root).toBe(7);
+});
+
+
+test('Auto-Tune: decide Alessandro dove accenderlo, separato da mix/master', () => {
+  const base = defaultStudioSettings();
+  expect(autotuneActiveAt(base, 'Ritornello', 9)).toBe(true);
+  expect(autotuneActiveAt({ ...base, autotuneEnabled: false }, 'Ritornello', 9)).toBe(false);
+  expect(autotuneActiveAt({ ...base, autotuneScope: 'ritornello' }, 'Strofa', 1)).toBe(false);
+  expect(autotuneActiveAt({ ...base, autotuneScope: 'ritornello' }, 'Ritornello 2', 17)).toBe(true);
+  expect(autotuneActiveAt({ ...base, autotuneScope: 'strofe' }, 'Ritornello', 9)).toBe(false);
+  expect(autotuneActiveAt({ ...base, autotuneScope: 'strofe' }, 'Strofa 2', 13)).toBe(true);
+  const custom = { ...base, autotuneScope: 'personalizzato' as const, autotuneBars: [3, 9] };
+  expect([1, 3, 9, 10].map(bar => autotuneActiveAt(custom, 'Ritornello', bar))).toEqual([false, true, true, false]);
+  expect(autotuneActiveAt({ ...base, autotuneScope: 'nessuna' }, 'Strofa', 1)).toBe(false);
+  expect(autotuneActiveAt({ ...base, autotuneTracks: { ...base.autotuneTracks, Sporche: false } }, 'Strofa', 1, 'Sporche')).toBe(false);
+  // Mix/master spenti non spengono la scelta Auto-Tune, e viceversa.
+  expect(autotuneActiveAt({ ...base, enabled: false }, 'Strofa', 1)).toBe(true);
 });

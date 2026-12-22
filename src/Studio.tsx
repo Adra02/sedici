@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AudioSource, Beat, Clip, Material, Project, RhymeEntry, TRACK_KINDS, Track, TrackKind,
-  assistantSuggestions, barAt, barSeconds, groupAtLine, groupLoopRange, lastWord, makeBackup, makeTrack,
-  normalizeProject, parseLyrics, peaks, replaceLastWordOnLine, searchRhymes, snapTime, splitClip,
-  syllables, toText, trimClip, uid,
+  AudioSource, AutotuneScope, Beat, Clip, Material, Project, RhymeEntry, STUDIO_PRESETS, StudioPreset, StudioScale,
+  TRACK_KINDS, Track, TrackKind, assistantSuggestions, barAt, barSeconds, defaultStudioSettings,
+  autotuneActiveAt, groupAtLine, groupLoopRange, lastWord, makeBackup, makeTrack, normalizeProject, parseLyrics, peaks,
+  replaceLastWordOnLine, searchRhymes, snapTime, splitClip, syllables, toText, trimClip, uid,
 } from './core';
+import { renderStudioMix, studioCacheKey, type StudioAnalysis } from './studioFx';
 import { bufferToPcm, encodeMp3, encodeWav, mixPcm, type Pcm } from './audio';
 import { ENGLISH_RAP_WORDS, RIMARIO_SOURCE, loadRimario } from './rimario';
 import { deliverFile, deliverFiles, safeName } from './files';
@@ -12,7 +13,7 @@ import * as db from './db';
 
 type Tab = 'beat' | 'scrivi' | 'registra' | 'strumenti';
 type WriteView = 'testo' | 'struttura' | 'focus';
-type Tool = 'rimario' | 'assistente' | 'materiale' | 'importa' | 'versioni';
+type Tool = 'studio' | 'rimario' | 'assistente' | 'materiale' | 'importa' | 'versioni';
 type Version = { id: string; projectId: string; at: number; data: Project };
 type LoopRange = { start: number; end: number; label: string };
 const fmt = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
@@ -24,7 +25,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const [p, setP] = useState<Project>(() => normalizeProject(initial));
   const [tab, setTab] = useState<Tab>('scrivi');
   const [writeView, setWriteView] = useState<WriteView>('testo');
-  const [tool, setTool] = useState<Tool>('rimario');
+  const [tool, setTool] = useState<Tool>('studio');
   const [past, setPast] = useState<Project[]>([]);
   const [future, setFuture] = useState<Project[]>([]);
   const [versions, setVersions] = useState<Version[]>([]);
@@ -56,6 +57,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const [includeEnglish, setIncludeEnglish] = useState(true);
   const [rhymeSyllables, setRhymeSyllables] = useState(0);
   const [busy, setBusy] = useState('');
+  const [renderProgress, setRenderProgress] = useState<{ phase: string; ratio: number } | null>(null);
+  const [studioInfo, setStudioInfo] = useState<{ analysis: StudioAnalysis; lufs: number; truePeakDb: number } | null>(null);
   const parsed = useMemo(() => parseLyrics(p.text), [p.text]);
   const currentGroup = groupAtLine(parsed, cursorLine);
   const selectedBarLine = parsed.lines[cursorLine]?.kind === 'bar' ? cursorLine : currentGroup?.lines[0]?.lineIndex ?? cursorLine;
@@ -84,6 +87,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const scheduleTokenRef = useRef(0);
   const playheadRef = useRef(0);
   const lyricsRef = useRef<HTMLTextAreaElement>(null);
+  const studioCacheRef = useRef(new Map<string, { pcm: Pcm; buffer?: AudioBuffer; info: { analysis: StudioAnalysis; lufs: number; truePeakDb: number } }>());
+  const renderAbortRef = useRef<AbortController>();
+  const abPreviousRef = useRef<{ enabled: boolean; autotuneEnabled: boolean }>();
 
   useEffect(() => {
     db.all<Version>('versions').then(v => setVersions(v.filter(x => x.projectId === p.id).sort((a, b) => b.at - a.at))).catch(fail);
@@ -132,6 +138,44 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     osc.connect(gain).connect(ctx.destination); osc.start(when); osc.stop(when + 0.07);
     nodesRef.current.push(osc);
   }
+
+  function pcmToBuffer(ctx: AudioContext, pcm: Pcm): AudioBuffer {
+    const buffer = ctx.createBuffer(2, Math.max(1, pcm.channels[0]?.length ?? 1), pcm.sampleRate);
+    buffer.getChannelData(0).set(pcm.channels[0]);
+    buffer.getChannelData(1).set(pcm.channels[1] ?? pcm.channels[0]);
+    return buffer;
+  }
+  async function ensureStudioRender(mode: 'mix' | 'voices' | 'stem' = 'mix', onlyTrackId?: string, proj = pRef.current) {
+    const { beatPcm, sourcePcm } = await decodeAll(proj);
+    const key = studioCacheKey({ project: proj, mode, onlyTrackId, sourceIds: [...sourcePcm.keys()] });
+    const cached = studioCacheRef.current.get(key);
+    if (cached) { setStudioInfo(cached.info); return cached; }
+    renderAbortRef.current?.abort();
+    const controller = new AbortController();
+    renderAbortRef.current = controller;
+    setRenderProgress({ phase: 'Analisi automatica sul telefono', ratio: 0 });
+    try {
+      const result = await renderStudioMix({
+        project: proj, beat: beatPcm, sources: sourcePcm,
+        duration: Math.max(beat.duration, ...proj.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1), mode, onlyTrackId,
+        signal: controller.signal,
+        onProgress: progress => setRenderProgress(progress),
+      });
+      const info = { analysis: result.analysis, lufs: result.loudness.after.lufs, truePeakDb: result.loudness.after.truePeakDb };
+      const entry: { pcm: Pcm; buffer?: AudioBuffer; info: typeof info } = { pcm: result.pcm, info };
+      studioCacheRef.current.set(key, entry);
+      if (studioCacheRef.current.size > 8) studioCacheRef.current.delete(studioCacheRef.current.keys().next().value!);
+      setStudioInfo(info);
+      return entry;
+    } finally {
+      if (renderAbortRef.current === controller) { renderAbortRef.current = undefined; setRenderProgress(null); }
+    }
+  }
+  function cancelStudioRender() {
+    renderAbortRef.current?.abort();
+    setRenderProgress(null);
+    notice('Elaborazione Studio automatico annullata. Le registrazioni originali sono intatte.');
+  }
   async function schedule(from: number, loopRange?: LoopRange) {
     const token = ++scheduleTokenRef.current;
     const ctx = await ensureCtx();
@@ -153,16 +197,29 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       src.connect(gain).connect(panner).connect(ctx.destination);
       src.start(when, sourceStart, audible + 0.02); nodesRef.current.push(src);
     };
-    if (beatBufRef.current && from < beat.duration)
-      addBuffer(beatBufRef.current, from, from, Math.min(beat.duration, end) - from, proj.beatVolume, proj.beatPan);
-    const anySolo = proj.tracks.some(t => t.solo);
-    for (const tr of proj.tracks) {
-      if (tr.muted || (anySolo && !tr.solo)) continue;
-      for (const c of tr.clips) {
-        const buf = sourceBufRef.current.get(c.sourceId);
-        if (!buf || c.active === false || c.start + c.duration <= from || c.start >= end) continue;
-        const skip = Math.max(0, from - c.start);
-        addBuffer(buf, Math.max(c.start, from), c.sourceStart + skip, c.duration - skip, tr.volume, tr.pan, skip ? 0 : c.fadeIn, c.fadeOut);
+    if (proj.studio.enabled || proj.studio.autotuneEnabled) {
+      // Ascolto ed export usano lo stesso render processato in cache.
+      let rendered;
+      try { rendered = await ensureStudioRender('mix', undefined, proj); }
+      catch (e) {
+        if ((e as Error)?.name === 'AbortError') return;
+        fail(e); return;
+      }
+      if (token !== scheduleTokenRef.current) return;
+      rendered.buffer ??= pcmToBuffer(ctx, rendered.pcm);
+      addBuffer(rendered.buffer, from, from, Math.min(rendered.buffer.duration, end) - from, 1, 0);
+    } else {
+      if (beatBufRef.current && from < beat.duration)
+        addBuffer(beatBufRef.current, from, from, Math.min(beat.duration, end) - from, proj.beatVolume, proj.beatPan);
+      const anySolo = proj.tracks.some(t => t.solo);
+      for (const tr of proj.tracks) {
+        if (tr.muted || (anySolo && !tr.solo)) continue;
+        for (const c of tr.clips) {
+          const buf = sourceBufRef.current.get(c.sourceId);
+          if (!buf || c.active === false || c.start + c.duration <= from || c.start >= end) continue;
+          const skip = Math.max(0, from - c.start);
+          addBuffer(buf, Math.max(c.start, from), c.sourceStart + skip, c.duration - skip, tr.volume, tr.pan, skip ? 0 : c.fadeIn, c.fadeOut);
+        }
       }
     }
     if (stateRef.current.metro) {
@@ -266,7 +323,10 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     if (!track || recording || startingRef.current) return;
     startingRef.current = true;
     setClipping(false);
-    try { await ensureMic(); } catch (e) { startingRef.current = false; throw e; }
+    try {
+      await ensureMic();
+      if (pRef.current.studio.enabled || pRef.current.studio.autotuneEnabled) await ensureStudioRender('mix');
+    } catch (e) { startingRef.current = false; throw e; }
     const usePunch = punchIn !== undefined && punchOut !== undefined && punchOut > punchIn;
     const startPos = usePunch ? punchIn : loop ? loop.start : playhead;
     const info = { trackId: track.id, startPos, loop: !usePunch && loop ? loop : undefined, punchOut: usePunch ? punchOut : undefined, takeGroup: uid() };
@@ -297,35 +357,51 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     stopTransport();
   }
 
-  async function decodeAll(): Promise<{ beatPcm: Pcm; sourcePcm: Map<string, Pcm> }> {
+  async function decodeAll(proj = pRef.current): Promise<{ beatPcm: Pcm; sourcePcm: Map<string, Pcm> }> {
     const ctx = await ensureCtx();
     const sourcePcm = new Map<string, Pcm>();
-    for (const s of sources) {
-      let buf = sourceBufRef.current.get(s.id);
-      if (!buf) { buf = await ctx.decodeAudioData(await s.blob.arrayBuffer()); sourceBufRef.current.set(s.id, buf); }
-      sourcePcm.set(s.id, bufferToPcm(buf));
+    const needed = new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)));
+    for (const id of needed) {
+      let buf = sourceBufRef.current.get(id);
+      if (!buf) {
+        const s = sources.find(x => x.id === id);
+        if (!s) throw new Error('Una registrazione usata nel progetto non è ancora disponibile: riapri il progetto o importa di nuovo il backup.');
+        buf = await ctx.decodeAudioData(await s.blob.arrayBuffer());
+        sourceBufRef.current.set(id, buf);
+      }
+      sourcePcm.set(id, bufferToPcm(buf));
     }
     return { beatPcm: bufferToPcm(beatBufRef.current!), sourcePcm };
   }
   async function exportAudio(kind: 'mix-wav' | 'mix-mp3' | 'voices-wav' | 'voices-mp3' | 'stems') {
-    setBusy('Preparo export…');
+    setBusy(p.studio.enabled || p.studio.autotuneEnabled ? 'Studio automatico: preparo export processato…' : 'Preparo export grezzo (bypass)…');
     try {
-      const { beatPcm, sourcePcm } = await decodeAll();
-      const base = { duration, beat: beatPcm, beatVolume: p.beatVolume, beatPan: p.beatPan, tracks: p.tracks, sources: sourcePcm, sampleRate: beatPcm.sampleRate };
       const name = safeName(p.title);
+      const suffix = p.studio.enabled ? 'studio' : p.studio.autotuneEnabled ? 'autotune' : 'grezzo';
       if (kind === 'stems') {
         const files = [];
-        for (const t of p.tracks.filter(t => t.clips.length))
-          files.push({ name: `${name}-${safeName(t.name)}.wav`, blob: encodeWav(mixPcm({ ...base, onlyTrackId: t.id })) });
+        for (const t of p.tracks.filter(t => t.clips.some(c => c.active !== false))) {
+          const rendered = await ensureStudioRender('stem', t.id);
+          files.push({ name: `${name}-${safeName(t.name)}-${suffix}.wav`, blob: encodeWav(rendered.pcm) });
+        }
         if (!files.length) throw new Error('Nessuna traccia con clip da esportare.');
-        await deliverFiles(files); notice(`${files.length} stem WAV pronti.`);
+        await deliverFiles(files);
+        notice(`${files.length} stem WAV ${p.studio.enabled ? 'processati con Studio automatico' : p.studio.autotuneEnabled ? 'con solo Auto-Tune dove lo hai acceso' : 'grezzi (bypass)'} pronti.`);
       } else {
         const voicesOnly = kind.startsWith('voices');
-        const pcm = mixPcm({ ...base, voicesOnly });
+        const rendered = await ensureStudioRender(voicesOnly ? 'voices' : 'mix');
         const mp3 = kind.endsWith('mp3');
-        await deliverFile(`${name}-${voicesOnly ? 'sole-voci' : 'mix'}.${mp3 ? 'mp3' : 'wav'}`, mp3 ? await encodeMp3(pcm) : encodeWav(pcm));
-        notice(mp3 ? 'MP3 pronto: solo volume, pan, fade e tagli, nessun plugin.' : 'WAV pronto: solo volume, pan, fade e tagli, nessun plugin.');
+        await deliverFile(`${name}-${voicesOnly ? 'sole-voci' : 'mix'}-${suffix}.${mp3 ? 'mp3' : 'wav'}`,
+          mp3 ? await encodeMp3(rendered.pcm) : encodeWav(rendered.pcm));
+        notice(p.studio.enabled
+          ? `${mp3 ? 'MP3' : 'WAV'} pronto con mix/master automatici${p.studio.autotuneEnabled ? ' e Auto-Tune solo dove lo hai acceso' : ', senza Auto-Tune'}.`
+          : p.studio.autotuneEnabled
+            ? `${mp3 ? 'MP3' : 'WAV'} pronto con solo Auto-Tune dove lo hai acceso, senza mix/master.`
+            : `${mp3 ? 'MP3' : 'WAV'} grezzo pronto: bypass attivo, nessun plugin.`);
       }
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') notice('Export annullato. Originali intatti.');
+      else throw e;
     } finally { setBusy(''); }
   }
   async function exportBackup() {
@@ -352,7 +428,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   [p, selectedLine, rhymeIndex]);
   const importParsed = useMemo(() => importText.trim() ? parseLyrics(importText) : null, [importText]);
 
-  const mixSignature = JSON.stringify([p.bpm, p.offset, p.beatVolume, p.beatPan, metro, metroVol,
+  const mixSignature = JSON.stringify([p.bpm, p.offset, p.beatVolume, p.beatPan, p.studio, p.key, p.text, metro, metroVol,
     p.tracks.map(t => [t.volume, t.pan, t.muted, t.solo, t.clips.map(c => [c.start, c.duration, c.sourceStart, c.fadeIn, c.fadeOut, c.active])])]);
   const firstMix = useRef(true);
   useEffect(() => {
@@ -376,6 +452,179 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   ];
   const currentBar = playhead < p.offset ? 0 : barAt(playhead, p.bpm, p.offset);
   const playingGroup = parsed.groups.find(g => currentBar >= g.startBar && currentBar <= g.endBar);
+
+  const NOTE_NAMES = ['Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa', 'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'];
+  const studioCustom = Object.entries(STUDIO_PRESETS[p.studio.preset]).some(([k, v]) => Math.abs(p.studio[k as keyof typeof STUDIO_PRESETS[StudioPreset]] - v) > 0.001);
+  const applyPreset = (preset: StudioPreset) => {
+    change(d => { d.studio = { ...d.studio, preset, ...STUDIO_PRESETS[preset] }; });
+    notice(`Studio automatico: preset ${preset === 'trap' ? 'Trap forte' : preset}.`);
+  };
+  const studioSlider = (label: string, hint: string, key: 'tuneAmount' | 'tuneSpeed' | 'mixMaster' | 'space') => (
+    <label className="studio-slider">{label} <strong>{Math.round(p.studio[key] * 100)}%</strong>
+      <input type="range" min="0" max="1" step="0.01" value={p.studio[key]} aria-label={label}
+        onChange={e => edit(d => { d.studio[key] = +e.target.value; })} />
+      <small>{hint}</small>
+    </label>
+  );
+  const studioPanel = (
+    <section className={p.studio.enabled ? 'studio-plugin on' : 'studio-plugin'} aria-label="Studio automatico">
+      <div className="studio-plugin-head">
+        <div>
+          <p className="eyebrow">Unico plugin · analisi sul telefono</p>
+          <h3>Studio automatico</h3>
+          <p>Tu decidi se e dove usare l’Auto-Tune, anche barra per barra. Mix e master sono separati. Nessun cloud: l’analisi avviene qui, gli originali restano intoccabili.</p>
+        </div>
+        <button className={p.studio.enabled ? 'studio-power on' : 'studio-power'} aria-pressed={p.studio.enabled}
+          onClick={() => {
+            const next = !p.studio.enabled;
+            change(d => { d.studio.enabled = next; });
+            notice(next ? 'Mix & Master automatici attivi. Auto-Tune resta come lo hai scelto tu.' : 'Mix & Master spenti. Auto-Tune resta come lo hai scelto tu.');
+            if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
+          }}>
+          {p.studio.enabled ? '● MIX & MASTER' : '○ MIX & MASTER'}
+        </button>
+      </div>
+      <div className="studio-ab" role="group" aria-label="Confronto A B">
+        <button className={p.studio.enabled || p.studio.autotuneEnabled ? 'on' : ''} onClick={() => {
+          const prev = abPreviousRef.current ?? { enabled: true, autotuneEnabled: true };
+          change(d => { d.studio.enabled = prev.enabled; d.studio.autotuneEnabled = prev.autotuneEnabled; });
+          if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
+        }}>A · Come ho scelto</button>
+        <button className={!p.studio.enabled && !p.studio.autotuneEnabled ? 'on' : ''} onClick={() => {
+          if (p.studio.enabled || p.studio.autotuneEnabled) abPreviousRef.current = { enabled: p.studio.enabled, autotuneEnabled: p.studio.autotuneEnabled };
+          change(d => { d.studio.enabled = false; d.studio.autotuneEnabled = false; });
+          if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
+        }}>B · Tutto grezzo</button>
+      </div>
+      <div className="studio-presets" role="group" aria-label="Preset Studio automatico">
+        {([['naturale', 'Naturale', 'Correzione dolce'], ['professionale', 'Professionale', 'Consigliato'], ['trap', 'Trap forte', 'Auto-Tune evidente']] as [StudioPreset, string, string][]).map(([preset, label, hint]) =>
+          <button key={preset} className={!studioCustom && p.studio.preset === preset ? 'on' : ''} onClick={() => applyPreset(preset)}>
+            <strong>{label}</strong><small>{hint}</small>
+          </button>)}
+      </div>
+      {studioCustom && <p className="studio-custom">Impostazioni personalizzate: restano salvate nel progetto e nel backup.</p>}
+
+      <div className="autotune-box">
+        <div className="autotune-head">
+          <div><strong>Auto-Tune</strong><small>Decidi tu: acceso/spento, in quali barre e in quali tracce.</small></div>
+          <button className={p.studio.autotuneEnabled ? 'studio-power on' : 'studio-power'} aria-pressed={p.studio.autotuneEnabled}
+            onClick={() => {
+              const next = !p.studio.autotuneEnabled;
+              change(d => { d.studio.autotuneEnabled = next; });
+              notice(next ? 'Auto-Tune acceso dove hai scelto tu.' : 'Auto-Tune spento ovunque. Mix & Master non cambiano.');
+              if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
+            }}>{p.studio.autotuneEnabled ? '● ON' : '○ OFF'}</button>
+        </div>
+        <div className="autotune-scopes" role="group" aria-label="Dove applicare Auto-Tune">
+          {([['tutto', 'Tutto il brano'], ['ritornello', 'Solo ritornello'], ['strofe', 'Solo strofe'], ['personalizzato', 'Personalizzato'], ['nessuna', 'Nessuna barra']] as [AutotuneScope, string][]).map(([scope, label]) =>
+            <button key={scope} disabled={!p.studio.autotuneEnabled} className={p.studio.autotuneScope === scope ? 'on' : ''}
+              onClick={() => change(d => {
+                if (scope === 'personalizzato' && d.studio.autotuneScope !== 'personalizzato') {
+                  d.studio.autotuneBars = parsed.groups.flatMap(g => g.lines.map(l => l.barNumber)
+                    .filter(bar => autotuneActiveAt(d.studio, g.section, bar)));
+                }
+                d.studio.autotuneScope = scope;
+              })}>{label}</button>)}
+        </div>
+        <p className="autotune-map-hint">Tocca un gruppo o una singola barra per accendere/spegnere lì l’Auto-Tune. Verde = acceso, scuro = spento.</p>
+        <div className="autotune-map" aria-label="Mappa barre Auto-Tune">
+          {parsed.groups.length ? parsed.groups.map(g => {
+            const bars = g.lines.map(l => l.barNumber);
+            const activeCount = bars.filter(bar => autotuneActiveAt(p.studio, g.section, bar)).length;
+            return <div key={g.index} className="autotune-group">
+              <button disabled={!p.studio.autotuneEnabled} className={activeCount === bars.length ? 'group-toggle on' : activeCount ? 'group-toggle partial' : 'group-toggle'}
+                onClick={() => change(d => {
+                  const current = new Set(d.studio.autotuneScope === 'personalizzato' ? d.studio.autotuneBars
+                    : parsed.groups.flatMap(x => x.lines.map(l => l.barNumber).filter(bar => autotuneActiveAt(d.studio, x.section, bar))));
+                  const turnOn = activeCount < bars.length;
+                  bars.forEach(bar => turnOn ? current.add(bar) : current.delete(bar));
+                  d.studio.autotuneScope = 'personalizzato';
+                  d.studio.autotuneBars = [...current].sort((a, b) => a - b);
+                })}>
+                <strong>{g.section} · {g.label}</strong><small>barre {g.startBar}–{g.endBar} · {activeCount}/{bars.length} ON</small>
+              </button>
+              <div className="autotune-bars">
+                {g.lines.map(l => {
+                  const on = autotuneActiveAt(p.studio, g.section, l.barNumber);
+                  return <button key={l.barNumber} disabled={!p.studio.autotuneEnabled} className={on ? 'bar-toggle on' : 'bar-toggle'}
+                    aria-pressed={on} aria-label={`Auto-Tune barra ${l.barNumber} ${on ? 'acceso' : 'spento'}: ${l.text}`}
+                    title={l.text}
+                    onClick={() => change(d => {
+                      const current = new Set(d.studio.autotuneScope === 'personalizzato' ? d.studio.autotuneBars
+                        : parsed.groups.flatMap(x => x.lines.map(y => y.barNumber).filter(bar => autotuneActiveAt(d.studio, x.section, bar))));
+                      if (current.has(l.barNumber)) current.delete(l.barNumber); else current.add(l.barNumber);
+                      d.studio.autotuneScope = 'personalizzato';
+                      d.studio.autotuneBars = [...current].sort((a, b) => a - b);
+                    })}>{l.barNumber}</button>;
+                })}
+              </div>
+            </div>;
+          }) : <p className="hint">Scrivi il testo: qui apparirà la mappa delle barre.</p>}
+        </div>
+        <div className="autotune-tracks" aria-label="Auto-Tune per tipo traccia">
+          <small>Su quali voci</small>
+          <div>{TRACK_KINDS.map(kind =>
+            <button key={kind} disabled={!p.studio.autotuneEnabled} aria-pressed={p.studio.autotuneTracks[kind]}
+              className={p.studio.autotuneTracks[kind] ? 'on' : ''}
+              onClick={() => change(d => { d.studio.autotuneTracks[kind] = !d.studio.autotuneTracks[kind]; })}>
+              {kind} {p.studio.autotuneTracks[kind] ? 'ON' : 'OFF'}
+            </button>)}</div>
+        </div>
+      </div>
+      <div className="studio-sliders">
+        {studioSlider('Intensità Auto-Tune', 'Quanto porta ogni nota nella scala', 'tuneAmount')}
+        {studioSlider('Velocità', 'Bassa naturale, alta effetto trap', 'tuneSpeed')}
+        {studioSlider('Mix & Master', 'Pulizia, presenza, compressione e loudness', 'mixMaster')}
+        {studioSlider('Spazio', 'Riverbero e delay a tempo del beat', 'space')}
+      </div>
+      <div className="settings-grid studio-key-grid">
+        <label>Tonalità
+          <select value={p.studio.keyMode} onChange={e => change(d => { d.studio.keyMode = e.target.value as 'automatica' | 'manuale'; })}>
+            <option value="automatica">Automatica da beat + voce</option>
+            <option value="manuale">Scelgo io</option>
+          </select>
+        </label>
+        <label>Nota
+          <select disabled={p.studio.keyMode !== 'manuale'} value={p.studio.root}
+            onChange={e => change(d => { d.studio.root = +e.target.value; d.key = `${NOTE_NAMES[d.studio.root]} ${d.studio.scale}`; })}>
+            {NOTE_NAMES.map((n, i) => <option key={n} value={i}>{n}</option>)}
+          </select>
+        </label>
+        <label>Scala
+          <select disabled={p.studio.keyMode !== 'manuale'} value={p.studio.scale}
+            onChange={e => change(d => { d.studio.scale = e.target.value as StudioScale; d.key = `${NOTE_NAMES[d.studio.root]} ${d.studio.scale}`; })}>
+            <option value="minore">Minore</option>
+            <option value="maggiore">Maggiore</option>
+            <option value="minore-armonica">Minore armonica</option>
+            <option value="dorica">Dorica</option>
+            <option value="cromatica">Cromatica</option>
+          </select>
+        </label>
+      </div>
+      <div className="studio-metrics" aria-live="polite">
+        {studioInfo ? <>
+          <span><small>Tonalità</small><strong>{studioInfo.analysis.key.label}</strong><em>{Math.round(studioInfo.analysis.key.confidence * 100)}% sicurezza</em></span>
+          <span><small>Note corrette</small><strong>{studioInfo.analysis.correctedNotes}/{studioInfo.analysis.notes}</strong><em>mediana {Math.round(studioInfo.analysis.medianCorrectionCents)} cent</em></span>
+          <span><small>Master</small><strong>{studioInfo.lufs.toFixed(1)} LUFS</strong><em>picco {studioInfo.truePeakDb.toFixed(1)} dBTP</em></span>
+        </> : <p>Premi “Analizza e prepara” oppure Play: rilevo tonalità e note, poi preparo lo stesso render per ascolto ed export.</p>}
+      </div>
+      {renderProgress && <div className="render-progress" role="status">
+        <div><span style={{ width: `${Math.round(renderProgress.ratio * 100)}%` }} /></div>
+        <small>{renderProgress.phase} · {Math.round(renderProgress.ratio * 100)}%</small>
+        <button onClick={cancelStudioRender}>Annulla</button>
+      </div>}
+      <div className="row">
+        <button className="primary" disabled={recording || !!renderProgress}
+          onClick={() => ensureStudioRender('mix').then(() => notice('Studio automatico pronto: ascolto ed export useranno questo render.')).catch(e => { if ((e as Error)?.name !== 'AbortError') fail(e); })}>
+          Analizza e prepara
+        </button>
+        <button disabled={recording} onClick={() => { change(d => { d.studio = defaultStudioSettings(); }); notice('Studio automatico riportato alle impostazioni consigliate.'); }}>
+          Reset automatico
+        </button>
+      </div>
+      <small className="studio-note">L’analisi corregge nota per nota solo dove hai acceso l’Auto-Tune: non decide lei di metterlo nel ritornello o renderlo più forte. Ai confini delle barre la transizione è ammorbidita per evitare click.</small>
+    </section>
+  );
 
   return <div className="studio">
     <header className="studio-head">
@@ -402,7 +651,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       <div className="settings-grid">
         <label>BPM<input type="number" min="40" max="240" step="0.5" key={p.bpm} defaultValue={p.bpm}
           onBlur={e => { const v = +e.target.value; if (v >= 40 && v <= 240 && v !== p.bpm) change(d => { d.bpm = v; }); }} /></label>
-        <label>Tonalità<input placeholder="es. La minore" value={p.key} onFocus={snap} onChange={e => edit(d => { d.key = e.target.value; })} /></label>
+        <label>Tonalità (vuota = automatica)<input placeholder="es. La minore" value={p.key} onFocus={snap} onChange={e => edit(d => { d.key = e.target.value; })} /></label>
         <label>Attacco dell’1 (secondi)<input type="number" min="0" step="0.01" key={p.offset} defaultValue={p.offset}
           onBlur={e => { const v = Math.max(0, +e.target.value || 0); if (v !== p.offset) change(d => { d.offset = v; }); }} /></label>
         <label>Volume beat<input type="range" min="0" max="1.2" step="0.01" value={p.beatVolume} onChange={e => edit(d => { d.beatVolume = +e.target.value; })} /></label>
@@ -415,7 +664,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         <button className={metro ? 'toggle on' : 'toggle'} aria-pressed={metro} onClick={() => setMetro(!metro)}>Metronomo</button>
       </div>
       <label className="range-row">Volume click<input type="range" min="0" max="1" step="0.01" value={metroVol} onChange={e => setMetroVol(+e.target.value)} /></label>
-      <p className="hint">Flusso semplice: beat → testo libero → registrazione grezza. Nessun account, nessun costo, dati solo sul telefono.</p>
+      <p className="hint">Flusso semplice: beat → testo libero → registrazione → Studio automatico. Nessun account, nessun costo, dati solo sul telefono.</p>
     </section>}
 
     {tab === 'scrivi' && <section className="screen write-screen">
@@ -475,9 +724,10 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     </section>}
 
     {tab === 'registra' && <section className="screen record-screen">
-      <div className="screen-title"><div><p className="eyebrow">03 · Registra</p><h2>Voce grezza, più tracce</h2></div>
-        <span className="raw-pill">NESSUN PLUGIN</span></div>
-      <p className="headphone">🎧 Usa le cuffie: così il beat non rientra nella voce. La voce resta così come viene; puoi solo tagliarla, spostarla e regolarne volume/pan.</p>
+      <div className="screen-title"><div><p className="eyebrow">03 · Registra</p><h2>Registra + Studio automatico</h2></div>
+        <span className="raw-pill">{p.studio.autotuneEnabled ? 'AUTO-TUNE: DECIDI TU DOVE' : 'AUTO-TUNE OFF'}</span></div>
+      <p className="headphone">🎧 Usa le cuffie: così il beat non rientra nella voce. Registri l’originale intoccabile; Tu decidi dove applicare l’Auto-Tune; mix e master automatici sono separati.</p>
+      {studioPanel}
       <div className="record-panel">
         <div className="meter" aria-label="Livello microfono"><span style={{ width: `${micLevel * 100}%` }} className={clipping ? 'over' : ''} /></div>
         <small>{clipping ? '⚠ Picco troppo alto: allontanati dal microfono o abbassa il volume di registrazione del telefono.' : 'Livello microfono reale · nessun effetto correttivo'}</small>
@@ -617,7 +867,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         </div> : <p className="hint">Tocca una clip per tagliarla, dividerla, duplicarla o darle fade. Trascinala per spostarla.</p>}
       </div>}
       <div className="export-box">
-        <h3>Esporta senza plugin</h3>
+        <h3>{p.studio.enabled || p.studio.autotuneEnabled ? 'Esporta come hai scelto tu' : 'Esporta grezzo (bypass)'}</h3>
         <div className="row">
           <button className="primary" disabled={recording} onClick={() => exportAudio('mix-wav').catch(fail)}>Mix WAV</button>
           <button disabled={recording} onClick={() => exportAudio('mix-mp3').catch(fail)}>Mix MP3</button>
@@ -625,16 +875,17 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           <button disabled={recording} onClick={() => exportAudio('voices-mp3').catch(fail)}>Sole voci MP3</button>
           <button disabled={recording} onClick={() => exportAudio('stems').catch(fail)}>Stem per traccia</button>
         </div>
-        <small>Export reale con beat, volume, pan, fade, mute/solo e tagli. Nessuna correzione o effetto sulla voce.</small>
+        <small>{p.studio.enabled ? `Mix/master automatici${p.studio.autotuneEnabled ? ' + Auto-Tune solo nelle barre/tracce accese' : ', senza Auto-Tune'}.` : p.studio.autotuneEnabled ? 'Solo Auto-Tune nelle barre/tracce accese, senza mix/master.' : 'Bypass attivo: export grezzo con solo volume, pan, fade, mute/solo e tagli.'}</small>
       </div>
     </section>}
 
     {tab === 'strumenti' && <section className="screen">
       <p className="eyebrow">04 · Strumenti</p><h2>Aiuti, senza confusione</h2>
       <nav className="segmented wrap-seg" aria-label="Strumenti">
-        {([['rimario', 'Rimario'], ['assistente', 'Assistente'], ['materiale', 'Materiale'], ['importa', 'Importa testo'], ['versioni', 'Versioni/export']] as [Tool, string][]).map(([v, label]) =>
+        {([['studio', 'Studio automatico'], ['rimario', 'Rimario'], ['assistente', 'Assistente'], ['materiale', 'Materiale'], ['importa', 'Importa testo'], ['versioni', 'Versioni/export']] as [Tool, string][]).map(([v, label]) =>
           <button key={v} className={tool === v ? 'on' : ''} onClick={() => setTool(v)}>{label}</button>)}
       </nav>
+      {tool === 'studio' && studioPanel}
       {tool === 'rimario' && <div className="tool-panel">
         <h3>Rimario offline</h3>
         <p className="hint">{rhymeIndex ? `${rhymeIndex.length.toLocaleString('it-IT')} parole reali nell’indice` : 'Carico l’indice…'} · barra corrente: <strong>{selectedLine || 'nessuna'}</strong></p>

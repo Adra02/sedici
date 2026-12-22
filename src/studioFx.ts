@@ -1,0 +1,1719 @@
+/**
+ * Motore DSP puro di Sedici 2.1.0 — "Studio automatico".
+ *
+ * Principi (decisioni di Alessandro):
+ * - Mix/master (settings.enabled) e Auto-Tune (settings.autotuneEnabled)
+ *   sono separati: uno può restare attivo senza l'altro.
+ * - L'Auto-Tune NON è imposto ovunque e NON è automaticamente più forte
+ *   nel ritornello: corregge nota per nota solo dove è stato acceso
+ *   (scope tutto/ritornello/strofe/personalizzato/nessuna, singole barre,
+ *   singole tracce). Amount/speed sono quelli scelti da preset/slider,
+ *   uguali ovunque è attivo.
+ * - Le zone non intonate (consonanti, respiri, rumore, silenzio) e le
+ *   zone dove l'Auto-Tune è spento restano identiche all'originale,
+ *   con transizioni pulite di ~21 ms ai confini (niente click).
+ * - Gli originali non vengono mai modificati: ogni funzione lavora su copie.
+ * - Bypass vero: mix/master spenti + Auto-Tune spento = mixPcm grezzo.
+ *
+ * Nessuna libreria nuova: YIN, TD-PSOLA, FFT/chroma, biquad, gate,
+ * de-esser, compressore, saturazione, doubler, delay BPM, riverbero
+ * algoritmico, loudness BS.1770 approssimata e limiter lookahead
+ * sono implementati qui in TypeScript puro.
+ */
+import {
+  autotuneActiveAt, barSeconds, normalizeStudioSettings, parseLyrics,
+  type Clip, type LyricGroup, type Project, type StudioScale,
+  type StudioSettings, type Track, type TrackKind,
+} from './core';
+import { mixPcm, pcmDuration, type Pcm } from './audio';
+
+export type DetectedKey = {
+  root: number; scale: StudioScale; label: string; confidence: number;
+  source: 'manuale' | 'testo' | 'beat+voce' | 'voce' | 'beat' | 'conservativa';
+};
+export type StudioAnalysis = {
+  key: DetectedKey; notes: number; correctedNotes: number;
+  medianCorrectionCents: number; voicedRatio: number;
+};
+export type RenderProgress = { phase: string; ratio: number };
+export type RenderOptions = { signal?: AbortSignal; onProgress?: (p: RenderProgress) => void };
+
+/* ------------------------------------------------------------------ */
+/* Utilità di base                                                     */
+/* ------------------------------------------------------------------ */
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const clamp01 = (v: number) => clamp(Number.isFinite(v) ? v : 0, 0, 1);
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const dbToLin = (db: number) => 10 ** (db / 20);
+const linToDb = (v: number) => (v > 0 ? 20 * Math.log10(v) : -Infinity);
+const smoothstep = (t: number) => { const x = clamp01(t); return x * x * (3 - 2 * x); };
+
+function median(values: number[]): number {
+  if (!values.length) return 0;
+  const s = [...values].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+export const NOTE_NAMES_IT = ['Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa', 'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'];
+const SCALE_LABEL: Record<StudioScale, string> = {
+  minore: 'minore', maggiore: 'maggiore', 'minore-armonica': 'minore armonica',
+  dorica: 'dorica', cromatica: 'cromatica',
+};
+export const SCALE_STEPS: Record<StudioScale, number[]> = {
+  maggiore: [0, 2, 4, 5, 7, 9, 11],
+  minore: [0, 2, 3, 5, 7, 8, 10],
+  'minore-armonica': [0, 2, 3, 5, 7, 8, 11],
+  dorica: [0, 2, 3, 5, 7, 9, 10],
+  cromatica: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+};
+export function keyLabel(root: number, scale: StudioScale): string {
+  return `${NOTE_NAMES_IT[((Math.round(root) % 12) + 12) % 12]} ${SCALE_LABEL[scale]}`;
+}
+const isChorusSection = (section: string) =>
+  /^(ritornello|hook|chorus)(\s*\d+)?$/i.test((section ?? '').trim());
+
+/** Nota MIDI più vicina appartenente alla scala della tonalità. */
+export function nearestScaleMidi(midi: number, key: { root: number; scale: StudioScale }): number {
+  const steps = SCALE_STEPS[key.scale];
+  let best = Math.round(midi); let dist = Infinity;
+  for (let n = Math.floor(midi) - 3; n <= Math.ceil(midi) + 3; n++) {
+    const pc = (((n - key.root) % 12) + 12) % 12;
+    if (!steps.includes(pc)) continue;
+    const d = Math.abs(n - midi);
+    if (d < dist) { dist = d; best = n; }
+  }
+  return best;
+}
+
+const clonePcm = (pcm: Pcm): Pcm => ({
+  sampleRate: pcm.sampleRate, channels: pcm.channels.map(c => c.slice()),
+});
+
+/** Mono per l'analisi: media dei canali (i canali silenziosi non pesano). */
+function monoOf(pcm: Pcm): Float32Array {
+  const chans = pcm.channels.filter(c => c.length);
+  if (!chans.length) return new Float32Array(0);
+  if (chans.length === 1) return chans[0].slice();
+  const n = Math.max(...chans.map(c => c.length));
+  const out = new Float32Array(n);
+  for (const c of chans) for (let i = 0; i < c.length; i++) out[i] += c[i] / chans.length;
+  return out;
+}
+
+/** Stereo dalla sorgente (mono duplicato), lunghezza esatta in campioni. */
+function stereoOf(pcm: Pcm, frames: number): [Float32Array, Float32Array] {
+  const l = new Float32Array(frames); const r = new Float32Array(frames);
+  const cl = pcm.channels[0]; const cr = pcm.channels[1] ?? cl;
+  if (cl) l.set(cl.subarray(0, Math.min(frames, cl.length)));
+  if (cr) r.set(cr.subarray(0, Math.min(frames, cr.length)));
+  return [l, r];
+}
+
+/** Ricampionamento lineare: serve solo se una sorgente ha sample rate diverso dal beat. */
+function resamplePcm(pcm: Pcm, targetRate: number): Pcm {
+  if (pcm.sampleRate === targetRate || !pcm.channels.length) return pcm;
+  const ratio = targetRate / pcm.sampleRate;
+  const frames = Math.max(1, Math.round((pcm.channels[0]?.length ?? 0) * ratio));
+  const channels = pcm.channels.map(c => {
+    const out = new Float32Array(frames);
+    for (let i = 0; i < frames; i++) {
+      const pos = i / ratio; const j = Math.floor(pos); const f = pos - j;
+      out[i] = (c[j] ?? 0) * (1 - f) + (c[j + 1] ?? 0) * f;
+    }
+    return out;
+  });
+  return { sampleRate: targetRate, channels };
+}
+
+/* ------------------------------------------------------------------ */
+/* FFT + chroma per il rilevamento della tonalità                      */
+/* ------------------------------------------------------------------ */
+
+/** FFT radix-2 iterativa in place. */
+function fft(re: Float64Array, im: Float64Array): void {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      [re[i], re[j]] = [re[j], re[i]];
+      [im[i], im[j]] = [im[j], im[i]];
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wr = Math.cos(ang); const wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cwr = 1; let cwi = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const ur = re[i + k]; const ui = im[i + k];
+        const vr = re[i + k + len / 2] * cwr - im[i + k + len / 2] * cwi;
+        const vi = re[i + k + len / 2] * cwi + im[i + k + len / 2] * cwr;
+        re[i + k] = ur + vr; im[i + k] = ui + vi;
+        re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi;
+        const nwr = cwr * wr - cwi * wi; cwi = cwr * wi + cwi * wr; cwr = nwr;
+      }
+    }
+  }
+}
+
+/**
+ * Profilo cromatico (12 classi di altezza) campionato su tutto il file:
+ * al massimo ~220 finestre FFT equispaziate, così anche un beat lungo
+ * costa poco. Restituisce null se il segnale è praticamente silenzio.
+ */
+function chromaOf(pcm: Pcm): Float64Array | null {
+  const mono = monoOf(pcm);
+  const sr = pcm.sampleRate;
+  if (mono.length < 2048 || sr <= 0) return null;
+  const size = sr >= 32000 ? 4096 : 2048;
+  if (mono.length < size) return null;
+  const maxFrames = 220;
+  const step = Math.max(size >> 1, Math.floor((mono.length - size) / maxFrames));
+  const chroma = new Float64Array(12);
+  const re = new Float64Array(size); const im = new Float64Array(size);
+  let total = 0;
+  for (let start = 0; start + size <= mono.length; start += step) {
+    let energy = 0;
+    for (let i = 0; i < size; i++) {
+      const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (size - 1));
+      re[i] = mono[start + i] * w; im[i] = 0;
+      energy += mono[start + i] * mono[start + i];
+    }
+    if (energy / size < 1e-7) continue; // finestra quasi silenziosa
+    fft(re, im);
+    for (let bin = 1; bin < size / 2; bin++) {
+      const freq = (bin * sr) / size;
+      if (freq < 55 || freq > 5000) continue;
+      const mag = Math.hypot(re[bin], im[bin]);
+      if (mag <= 0) continue;
+      // sqrt comprime la dinamica; le fondamentali basse/medie pesano di più
+      // delle armoniche acute, che altrimenti sporcano il profilo.
+      const weight = Math.sqrt(mag) * (freq < 120 ? 0.75 : freq > 3000 ? 0.45 : 1);
+      const midi = 69 + 12 * Math.log2(freq / 440);
+      const pc = ((Math.round(midi) % 12) + 12) % 12;
+      chroma[pc] += weight; total += weight;
+    }
+  }
+  if (total <= 0) return null;
+  for (let i = 0; i < 12; i++) chroma[i] /= total;
+  return chroma;
+}
+
+// Profili di Krumhansl–Schmuckler (maggiore / minore naturale).
+const PROFILE_MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const PROFILE_MINOR = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+
+function correlation(a: Float64Array, b: number[], shift: number): number {
+  const n = 12;
+  let ma = 0; let mb = 0;
+  for (let i = 0; i < n; i++) { ma += a[i]; mb += b[(i - shift + 12) % 12]; }
+  ma /= n; mb /= n;
+  let num = 0; let da = 0; let db = 0;
+  for (let i = 0; i < n; i++) {
+    const x = a[i] - ma; const y = b[(i - shift + 12) % 12] - mb;
+    num += x * y; da += x * x; db += y * y;
+  }
+  return da > 0 && db > 0 ? num / Math.sqrt(da * db) : 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tonalità da testo (italiano / inglese)                              */
+/* ------------------------------------------------------------------ */
+
+const IT_ROOTS: Record<string, number> = { do: 0, re: 2, mi: 4, fa: 5, sol: 7, la: 9, si: 11 };
+const EN_ROOTS: Record<string, number> = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
+
+/**
+ * Legge una tonalità scritta: "La minore", "A minor", "F#m", "Do# maggiore",
+ * "Si bemolle maggiore", "Fa diesis minore", "Bb major", "Re dorica", ecc.
+ * Restituisce null se il testo non contiene una tonalità riconoscibile
+ * (niente invenzioni da parole comuni come "la canzone").
+ */
+export function parseKeyText(text: string): DetectedKey | null {
+  if (!text || !text.trim()) return null;
+  const norm = text.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/♯/g, '#').replace(/♭/g, 'b').replace(/♮/g, '')
+    .replace(/\s+diesis\b/g, '#').replace(/\s+bemolle\b/g, 'b')
+    .replace(/\bdiesis\b/g, '#').replace(/\bbemolle\b/g, 'b');
+
+  const scaleOf = (around: string, suffixMinor: boolean): { scale: StudioScale; explicit: boolean } => {
+    if (/minore\s+armonica|harmonic\s+minor|min\s*arm/.test(around)) return { scale: 'minore-armonica', explicit: true };
+    if (/dorica|dorian|dorico/.test(around)) return { scale: 'dorica', explicit: true };
+    if (/cromatica|chromatic/.test(around)) return { scale: 'cromatica', explicit: true };
+    if (/\bminore\b|\bminor\b|\bmin\b/.test(around) || suffixMinor) return { scale: 'minore', explicit: true };
+    if (/\bmaggiore\b|\bmajor\b|\bmaj\b/.test(around)) return { scale: 'maggiore', explicit: true };
+    return { scale: 'maggiore', explicit: false }; // "La" / "A" da soli = maggiore (convenzione)
+  };
+
+  type Candidate = { root: number; index: number; score: number; suffixMinor: boolean };
+  const candidates: Candidate[] = [];
+  const wordCount = norm.trim().split(/\s+/).length;
+
+  const consider = (root: number, index: number, end: number, accidental: boolean, suffixMinor: boolean) => {
+    const after = norm.slice(end, end + 24);
+    const before = norm.slice(Math.max(0, index - 24), index);
+    let score = 0;
+    if (/\b(minore|maggiore|minor|major|min|maj|dorica|dorian|cromatica|chromatic|armonica|harmonic)\b/.test(after)) score += 4;
+    if (accidental) score += 2;
+    if (suffixMinor) score += 3;
+    if (/(tonalita|key|in)\s*$/.test(before.trimEnd() + ' ') || /\b(tonalita|key)\b/.test(before)) score += 2;
+    if (wordCount <= 3) score += 2;
+    candidates.push({ root: ((root % 12) + 12) % 12, index, score, suffixMinor });
+  };
+
+  // Nomi italiani: do re mi fa sol la si (+ # / b anche attaccati).
+  for (const m of norm.matchAll(/\b(do|re|mi|fa|sol|la|si)(#|b)?(?=$|[^a-z])/g)) {
+    const acc = m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0;
+    consider(IT_ROOTS[m[1]] + acc, m.index, m.index + m[0].length, !!m[2], false);
+  }
+  // Nomi inglesi: lettera A–G. In minuscolo serve un indizio (accidentale,
+  // suffisso m/min/maj o parola di scala), altrimenti "a" è una preposizione.
+  for (const m of text.matchAll(/\b([A-Ga-g])(#|b|♯|♭)?(min|maj|m)?(?=$|[^A-Za-z])/g)) {
+    const letter = m[1]; const accRaw = m[2];
+    const acc = accRaw === '#' || accRaw === '♯' ? 1 : accRaw ? -1 : 0;
+    const suffix = (m[3] ?? '').toLowerCase();
+    const after = norm.slice(m.index + m[0].length, m.index + m[0].length + 16);
+    const scaleAfter = /^\s*(minor|major|min|maj|minore|maggiore)\b/.test(after);
+    const uppercase = letter === letter.toUpperCase();
+    if (!uppercase && !accRaw && !suffix && !scaleAfter) continue;
+    // Evita di rileggere come inglese l'iniziale di un nome italiano già visto.
+    if (candidates.some(c => Math.abs(c.index - m.index) <= 1)) continue;
+    consider(EN_ROOTS[letter.toLowerCase()] + acc, m.index, m.index + m[0].length, !!accRaw, suffix === 'm' || suffix === 'min');
+  }
+
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => b.score - a.score || a.index - b.index);
+  const best = candidates[0];
+  // In una frase lunga senza alcun indizio ("la canzone è bella") non è una tonalità.
+  if (best.score < 2) return null;
+  const around = norm.slice(Math.max(0, best.index - 8), best.index + 32);
+  const { scale, explicit } = scaleOf(around, best.suffixMinor);
+  return {
+    root: best.root, scale, label: keyLabel(best.root, scale),
+    confidence: explicit ? 0.96 : 0.8, source: 'testo',
+  };
+}
+
+/**
+ * Tonalità effettiva: manuale (settings) vince sempre; poi il testo valido;
+ * poi analisi cromatica beat+voce con profili Krumhansl; se l'analisi è
+ * incerta o manca audio, scelta conservativa dichiarata come tale.
+ */
+export function detectKey(args: {
+  beat?: Pcm; voices?: Pcm[]; keyText?: string; settings: StudioSettings;
+}): DetectedKey {
+  const settings = normalizeStudioSettings(args.settings);
+  if (settings.keyMode === 'manuale') {
+    return {
+      root: settings.root, scale: settings.scale,
+      label: keyLabel(settings.root, settings.scale), confidence: 1, source: 'manuale',
+    };
+  }
+  const fromText = args.keyText ? parseKeyText(args.keyText) : null;
+  if (fromText) return fromText;
+
+  const beatChroma = args.beat ? chromaOf(args.beat) : null;
+  const voiceChromas = (args.voices ?? []).map(chromaOf).filter((c): c is Float64Array => !!c);
+  const conservative = (confidence: number): DetectedKey => ({
+    root: settings.root, scale: settings.scale,
+    label: keyLabel(settings.root, settings.scale),
+    confidence, source: 'conservativa',
+  });
+  if (!beatChroma && !voiceChromas.length) return conservative(0.2);
+
+  // Il beat detta l'armonia (peso pieno), la voce conferma (peso 0.7 totale).
+  const combined = new Float64Array(12);
+  if (beatChroma) for (let i = 0; i < 12; i++) combined[i] += beatChroma[i];
+  if (voiceChromas.length) {
+    for (const c of voiceChromas)
+      for (let i = 0; i < 12; i++) combined[i] += (0.7 * c[i]) / voiceChromas.length;
+  }
+  const scored: { root: number; scale: StudioScale; corr: number }[] = [];
+  for (let root = 0; root < 12; root++) {
+    scored.push({ root, scale: 'maggiore', corr: correlation(combined, PROFILE_MAJOR, root) });
+    scored.push({ root, scale: 'minore', corr: correlation(combined, PROFILE_MINOR, root) });
+  }
+  scored.sort((a, b) => b.corr - a.corr);
+  const best = scored[0]; const second = scored[1];
+  const margin = best.corr - second.corr;
+  const confidence = clamp(0.3 + 0.5 * Math.max(0, best.corr) + 1.2 * margin, 0.05, 0.97);
+  if (best.corr < 0.3 || confidence < 0.45) return conservative(Math.min(confidence, 0.4));
+  return {
+    root: best.root, scale: best.scale, label: keyLabel(best.root, best.scale),
+    confidence,
+    source: beatChroma && voiceChromas.length ? 'beat+voce' : beatChroma ? 'beat' : 'voce',
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Analisi dell'intonazione (YIN)                                      */
+/* ------------------------------------------------------------------ */
+
+export type PitchTrack = {
+  hop: number; frequency: Float32Array; confidence: Float32Array; rms: Float32Array;
+};
+
+/** Decimazione con FIR sinc finestrato (anti-alias vero, non media grezza). */
+function decimate(x: Float32Array, factor: number): Float32Array {
+  if (factor <= 1) return x.slice();
+  const out = new Float32Array(Math.ceil(x.length / factor));
+  const taps = 16 * factor + 1; const center = (taps - 1) / 2;
+  const fc = 0.45 / factor;
+  const coef = new Float64Array(taps); let sum = 0;
+  for (let i = 0; i < taps; i++) {
+    const t = i - center;
+    const sinc = t === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * t) / (Math.PI * t);
+    coef[i] = sinc * (0.5 + 0.5 * Math.cos((Math.PI * t) / center));
+    sum += coef[i];
+  }
+  for (let i = 0; i < taps; i++) coef[i] /= sum;
+  for (let i = 0; i < out.length; i++) {
+    const at = i * factor - center;
+    let acc = 0;
+    for (let k = 0; k < taps; k++) {
+      const idx = at + k;
+      if (idx >= 0 && idx < x.length) acc += coef[k] * x[idx];
+    }
+    out[i] = acc;
+  }
+  return out;
+}
+
+/**
+ * Traccia di intonazione ogni 10 ms con YIN (differenza cumulativa
+ * normalizzata) su segnale decimato a ~14 kHz: range 65–900 Hz,
+ * confidenza dalla periodicità, RMS per frame, correzione mediana e
+ * degli errori di ottava. Consonanti, respiri, rumore e silenzio
+ * ottengono confidenza bassa e frequenza 0: non vengono mai corretti.
+ */
+export function analyzePitchTrack(mono: Float32Array, sampleRate: number): PitchTrack {
+  const hop = Math.max(1, Math.round(sampleRate * 0.01));
+  const frames = Math.max(0, Math.ceil(mono.length / hop));
+  const frequency = new Float32Array(frames);
+  const confidence = new Float32Array(frames);
+  const rms = new Float32Array(frames);
+  if (!frames || sampleRate <= 0) return { hop, frequency, confidence, rms };
+
+  const factor = Math.max(1, Math.round(sampleRate / 14000));
+  const y = decimate(mono, factor);
+  const dsr = sampleRate / factor;
+  const hopDs = hop / factor;
+  const W = dsr >= 13000 ? 512 : dsr >= 9000 ? 384 : 256;
+  const minTau = Math.max(2, Math.floor(dsr / 900));
+  const maxTau = Math.ceil(dsr / 65);
+  if (y.length < W + maxTau + 2) return { hop, frequency, confidence, rms };
+  const cmnd = new Float64Array(maxTau + 2);
+
+  for (let f = 0; f < frames; f++) {
+    const center = f * hopDs;
+    // RMS locale (finestra ~30 ms) per distinguere voce, respiri e silenzio.
+    const rHalf = Math.round(dsr * 0.015);
+    const r0 = clamp(Math.round(center) - rHalf, 0, y.length - 1);
+    const r1 = clamp(Math.round(center) + rHalf, r0 + 1, y.length);
+    let e = 0;
+    for (let i = r0; i < r1; i++) e += y[i] * y[i];
+    const frameRms = Math.sqrt(e / (r1 - r0));
+    rms[f] = frameRms;
+    if (frameRms < 0.0008) continue; // silenzio: confidenza 0
+
+    const start = clamp(Math.round(center - W / 2), 0, y.length - W - maxTau - 2);
+    cmnd[0] = 1;
+    let running = 0;
+    for (let tau = 1; tau <= maxTau + 1; tau++) {
+      let d = 0;
+      for (let i = 0; i < W; i++) {
+        const diff = y[start + i] - y[start + i + tau];
+        d += diff * diff;
+      }
+      running += d;
+      cmnd[tau] = running > 0 ? (d * tau) / running : 1;
+    }
+    // Primo minimo sotto soglia (YIN), altrimenti minimo globale.
+    let tau = -1;
+    for (let t = minTau; t <= maxTau; t++) {
+      if (cmnd[t] < 0.13) {
+        tau = t;
+        while (tau < maxTau && cmnd[tau + 1] < cmnd[tau]) tau++;
+        break;
+      }
+    }
+    let globalMin = Infinity; let globalTau = minTau;
+    for (let t = minTau; t <= maxTau; t++)
+      if (cmnd[t] < globalMin) { globalMin = cmnd[t]; globalTau = t; }
+    if (tau < 0) tau = globalTau;
+    const depth = cmnd[tau];
+    let conf = clamp(1 - depth, 0, 1);
+    // Segnali debolissimi: meno fiducia anche se periodici.
+    conf *= clamp((linToDb(frameRms) + 55) / 25, 0.2, 1);
+    confidence[f] = conf;
+    if (conf < 0.5 || depth > 0.45) continue; // non intonato: frequenza 0
+    const a = cmnd[tau - 1]; const b = cmnd[tau]; const c = cmnd[tau + 1];
+    const den = a - 2 * b + c;
+    const shift = den !== 0 ? clamp((a - c) / (2 * den), -1, 1) : 0;
+    frequency[f] = dsr / (tau + shift);
+  }
+
+  // Correzione errori di ottava + spike isolati rispetto ai vicini intonati.
+  const logF = Array.from(frequency, f => (f > 0 ? Math.log2(f) : NaN));
+  for (let f = 0; f < frames; f++) {
+    if (!frequency[f]) continue;
+    const neigh: number[] = [];
+    for (let k = -2; k <= 2; k++) {
+      if (k === 0) continue;
+      const v = logF[f + k];
+      if (v !== undefined && Number.isFinite(v)) neigh.push(v);
+    }
+    if (neigh.length < 2) continue;
+    const med = median(neigh);
+    let lf = logF[f];
+    if (lf - med > 0.85 && Math.abs(lf - 1 - med) < Math.abs(lf - med)) lf -= 1;
+    else if (med - lf > 0.85 && Math.abs(lf + 1 - med) < Math.abs(lf - med)) lf += 1;
+    else if (Math.abs(lf - med) > 0.16 && Math.max(...neigh) - Math.min(...neigh) < 0.06) lf = med;
+    frequency[f] = 2 ** lf;
+  }
+  return { hop, frequency, confidence, rms };
+}
+
+/* ------------------------------------------------------------------ */
+/* Segmentazione nota per nota                                         */
+/* ------------------------------------------------------------------ */
+
+export type NoteSegment = {
+  start: number; end: number; medianMidi: number; targetMidi: number; confidence: number;
+};
+
+/**
+ * Raggruppa i frame intonati in note: un cambio di altezza sostenuto
+ * (>0,8 semitoni per almeno 30 ms) apre una nota nuova, i micro-gap
+ * (≤30 ms) non spezzano, le note spurie brevissime vengono scartate o
+ * fuse. Ogni nota ha il suo target nella scala della tonalità.
+ */
+export function segmentNotes(
+  track: PitchTrack, sampleRate: number, key: DetectedKey,
+): NoteSegment[] {
+  const { hop, frequency, confidence } = track;
+  const hopSec = hop / sampleRate;
+  const voiced = (f: number) => frequency[f] > 0 && confidence[f] >= 0.6;
+  const midiAt = (f: number) => 69 + 12 * Math.log2(frequency[f] / 440);
+
+  // Tratti intonati con micro-gap ammessi.
+  type Raw = { from: number; to: number }; // frame inclusivi intonati
+  const runs: Raw[] = [];
+  let f = 0;
+  while (f < frequency.length) {
+    if (!voiced(f)) { f++; continue; }
+    let last = f; let gap = 0;
+    for (let g = f + 1; g < frequency.length; g++) {
+      if (voiced(g)) { last = g; gap = 0; }
+      else if (++gap > 3) break;
+    }
+    runs.push({ from: f, to: last });
+    f = last + 1;
+  }
+
+  // Spezzamento sui cambi di nota sostenuti.
+  const pieces: Raw[] = [];
+  for (const run of runs) {
+    let start = run.from;
+    let candidateStart = -1; let candidateCount = 0;
+    const values: number[] = [];
+    for (let g = run.from; g <= run.to; g++) {
+      if (!voiced(g)) continue;
+      const m = midiAt(g);
+      if (values.length >= 4) {
+        const med = median(values.slice(-24));
+        if (Math.abs(m - med) > 0.8) {
+          if (candidateCount === 0) candidateStart = g;
+          if (++candidateCount >= 3) {
+            pieces.push({ from: start, to: candidateStart - 1 });
+            start = candidateStart;
+            values.length = 0;
+            candidateCount = 0;
+            // Ricostruisci i valori della nuova nota dai frame candidati.
+            for (let k = start; k < g; k++) if (voiced(k)) values.push(midiAt(k));
+          }
+        } else candidateCount = 0;
+      }
+      values.push(m);
+    }
+    pieces.push({ from: start, to: run.to });
+  }
+
+  const toSegment = (p: Raw): NoteSegment | null => {
+    const midis: number[] = []; let conf = 0;
+    for (let g = p.from; g <= p.to; g++) if (voiced(g)) { midis.push(midiAt(g)); conf += confidence[g]; }
+    if (!midis.length) return null;
+    const med = median(midis);
+    return {
+      start: p.from * hopSec, end: (p.to + 1) * hopSec,
+      medianMidi: med, targetMidi: nearestScaleMidi(med, key),
+      confidence: conf / midis.length,
+    };
+  };
+
+  let segments = pieces.map(toSegment).filter((s): s is NoteSegment => !!s);
+  // Note brevissime: fuse col vicino se stessa altezza, altrimenti scartate.
+  segments = segments.filter((s, i) => {
+    if (s.end - s.start >= 0.06) return true;
+    const prev = segments[i - 1]; const next = segments[i + 1];
+    const near = [prev, next].some(o => o && Math.abs(o.medianMidi - s.medianMidi) < 0.7);
+    return near && s.end - s.start >= 0.04;
+  });
+  // Fusione di note adiacenti con stesso target e altezza simile.
+  const merged: NoteSegment[] = [];
+  for (const s of segments) {
+    const prev = merged[merged.length - 1];
+    if (prev && s.start - prev.end <= 0.04 && s.targetMidi === prev.targetMidi
+      && Math.abs(s.medianMidi - prev.medianMidi) < 0.45) {
+      const wPrev = prev.end - prev.start; const wS = s.end - s.start;
+      prev.medianMidi = (prev.medianMidi * wPrev + s.medianMidi * wS) / (wPrev + wS);
+      prev.confidence = (prev.confidence * wPrev + s.confidence * wS) / (wPrev + wS);
+      prev.end = s.end;
+    } else merged.push({ ...s });
+  }
+  return merged;
+}
+
+/* ------------------------------------------------------------------ */
+/* Auto-Tune TD-PSOLA nota per nota                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Correzione dell'intonazione con TD-PSOLA sincrono al periodo:
+ * stessi pitch mark per tutti i canali (stereo coerente), grani originali
+ * lunghi due periodi (formanti preservate il più possibile), curva di
+ * attacco/ritorno musicale governata da speed, vibrato ridotto in
+ * proporzione a speed ma non cancellato a speed basse.
+ *
+ * `autotuneAt(time, section)` decide dove correggere: fuori dalle zone
+ * attive (e nelle zone non intonate) i campioni restano identici, con
+ * transizione a campana di ~21 ms ai confini per evitare click.
+ * Amount/speed sono identici in strofa e ritornello: nessun boost
+ * automatico, la scelta è di chi canta/produce.
+ */
+export function autotunePcm(pcm: Pcm, args: {
+  key: DetectedKey; amount: number; speed: number;
+  sectionAt?: (time: number) => string;
+  autotuneAt?: (time: number, section: string) => boolean;
+  trackKind?: TrackKind;
+}): { pcm: Pcm; analysis: Omit<StudioAnalysis, 'key'> } {
+  const amount = clamp01(args.amount);
+  const speed = clamp01(args.speed);
+  const sr = pcm.sampleRate;
+  const frames = pcm.channels[0]?.length ?? 0;
+  const mono = monoOf(pcm);
+  const track = analyzePitchTrack(mono, sr);
+  const segments = segmentNotes(track, sr, args.key);
+  const hopSec = track.hop / sr;
+  const totalFrames = track.frequency.length;
+  let voicedFrames = 0;
+  for (let f = 0; f < totalFrames; f++)
+    if (track.frequency[f] > 0 && track.confidence[f] >= 0.6) voicedFrames++;
+  const voicedRatio = totalFrames ? voicedFrames / totalFrames : 0;
+
+  const activeAt = (time: number) => {
+    if (!args.autotuneAt) return true;
+    return args.autotuneAt(time, args.sectionAt?.(time) ?? '');
+  };
+
+  // Correzione desiderata e maschera per frame.
+  const desired = new Float64Array(totalFrames);
+  const maskFrame = new Float64Array(totalFrames);
+  const flatten = 0.15 + 0.65 * speed;
+  let correctedNotes = 0;
+  const correctionsCents: number[] = [];
+  for (const seg of segments) {
+    const f0 = Math.max(0, Math.floor(seg.start / hopSec));
+    const f1 = Math.min(totalFrames - 1, Math.ceil(seg.end / hopSec) - 1);
+    let activeCount = 0; let count = 0;
+    for (let f = f0; f <= f1; f++) {
+      count++;
+      if (activeAt((f + 0.5) * hopSec)) activeCount++;
+    }
+    const mostlyActive = count > 0 && activeCount / count > 0.5;
+    if (amount > 0 && mostlyActive && Math.abs(seg.targetMidi - seg.medianMidi) >= 0.07) {
+      correctedNotes++;
+      correctionsCents.push(Math.abs(seg.targetMidi - seg.medianMidi) * amount * 100);
+    }
+    for (let f = f0; f <= f1; f++) {
+      if (amount <= 0 || !activeAt((f + 0.5) * hopSec)) continue;
+      if (!(track.frequency[f] > 0 && track.confidence[f] >= 0.55)) continue;
+      const frameMidi = 69 + 12 * Math.log2(track.frequency[f] / 440);
+      const base = (seg.targetMidi - seg.medianMidi) * amount;
+      const expr = (seg.medianMidi - frameMidi) * amount * flatten;
+      desired[f] = clamp(base + expr, -2, 2);
+      maskFrame[f] = 1;
+    }
+  }
+  const analysis: Omit<StudioAnalysis, 'key'> = {
+    notes: segments.length, correctedNotes,
+    medianCorrectionCents: correctionsCents.length ? median(correctionsCents) : 0,
+    voicedRatio,
+  };
+  if (amount <= 0 || !frames || !maskFrame.some(v => v > 0))
+    return { pcm: clonePcm(pcm), analysis };
+
+  // Curva musicale: attacco esponenziale (speed), ritorno morbido a zero.
+  const tauAttack = 0.16 * (0.012 / 0.16) ** speed;
+  const correction = new Float64Array(totalFrames);
+  let c = 0;
+  for (let f = 0; f < totalFrames; f++) {
+    const tau = desired[f] !== 0 ? tauAttack : 0.06;
+    const alpha = 1 - Math.exp(-hopSec / tau);
+    c += (desired[f] - c) * alpha;
+    correction[f] = c;
+  }
+
+  // Maschera per campione: interpolazione + blur finito ~21 ms.
+  // Oltre ~10,5 ms dal confine la maschera è esattamente 0 (campioni identici).
+  const mask = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    const pos = i / track.hop - 0.5;
+    const f0 = clamp(Math.floor(pos), 0, totalFrames - 1);
+    const f1 = Math.min(totalFrames - 1, f0 + 1);
+    const frac = clamp01(pos - f0);
+    mask[i] = maskFrame[f0] * (1 - frac) + maskFrame[f1] * frac;
+  }
+  const radius = Math.max(1, Math.round(sr * 0.0105));
+  const prefix = new Float64Array(frames + 1);
+  for (let i = 0; i < frames; i++) prefix[i + 1] = prefix[i] + mask[i];
+  for (let i = 0; i < frames; i++) {
+    const a = Math.max(0, i - radius); const b = Math.min(frames, i + radius + 1);
+    mask[i] = smoothstep((prefix[b] - prefix[a]) / (b - a));
+  }
+
+  const correctionAt = (sample: number) => {
+    const pos = sample / track.hop - 0.5;
+    const f0 = clamp(Math.floor(pos), 0, totalFrames - 1);
+    const f1 = Math.min(totalFrames - 1, f0 + 1);
+    return lerp(correction[f0], correction[f1], clamp01(pos - f0));
+  };
+  // Frequenza riempita: nei micro-gap usa la mediana della nota.
+  const filledFreq = new Float32Array(totalFrames);
+  for (const seg of segments) {
+    const f0 = Math.max(0, Math.floor(seg.start / hopSec));
+    const f1 = Math.min(totalFrames - 1, Math.ceil(seg.end / hopSec) - 1);
+    const segFreq = 440 * 2 ** ((seg.medianMidi - 69) / 12);
+    for (let f = f0; f <= f1; f++)
+      filledFreq[f] = track.frequency[f] > 0 ? track.frequency[f] : segFreq;
+  }
+  const periodAt = (sample: number) => {
+    const f = clamp(Math.round(sample / track.hop), 0, totalFrames - 1);
+    const freq = filledFreq[f] || 220;
+    return clamp(sr / freq, sr / 1000, sr / 55);
+  };
+
+  const out = clonePcm(pcm);
+  // Tratti da sintetizzare: dove la maschera è > 0 (note attive + transizioni).
+  let i = 0;
+  while (i < frames) {
+    if (mask[i] <= 0) { i++; continue; }
+    let j = i;
+    while (j < frames && mask[j] > 0) j++;
+    const runStart = i; const runEnd = j;
+
+    // Pitch mark sincroni, raffinati per correlazione normalizzata sul mono.
+    const marks: number[] = [runStart];
+    for (;;) {
+      const prev = marks[marks.length - 1];
+      const period = periodAt(prev);
+      const expected = prev + period;
+      if (expected >= runEnd) break;
+      const search = Math.round(period * 0.28);
+      const half = Math.min(Math.round(period / 2), 256);
+      let best = Math.round(expected); let bestScore = -Infinity;
+      for (let cand = Math.round(expected) - search; cand <= Math.round(expected) + search; cand++) {
+        if (cand <= prev + period * 0.45 || cand >= frames) continue;
+        let dot = 0; let energy = 0;
+        for (let k = -half; k < half; k++) {
+          const ref = mono[prev + k] ?? 0;
+          const val = mono[cand + k] ?? 0;
+          dot += ref * val; energy += val * val;
+        }
+        const score = dot / Math.sqrt(energy + 1e-12);
+        if (score > bestScore) { bestScore = score; best = cand; }
+      }
+      marks.push(best);
+      if (marks.length > frames) break;
+    }
+
+    // Sintesi OLA: grani originali di due periodi, stessi mark per i canali.
+    const wet = out.channels.map(() => new Float32Array(runEnd - runStart));
+    const weight = new Float32Array(runEnd - runStart);
+    let markIdx = 0;
+    for (let pos = runStart; pos < runEnd;) {
+      const period = periodAt(pos);
+      const ratio = 2 ** (correctionAt(pos) / 12);
+      while (markIdx + 1 < marks.length
+        && Math.abs(marks[markIdx + 1] - pos) <= Math.abs(marks[markIdx] - pos)) markIdx++;
+      const mark = marks[markIdx];
+      const radiusGrain = Math.round(period);
+      const center = Math.round(pos);
+      for (let n = -radiusGrain; n < radiusGrain; n++) {
+        const p = center + n - runStart;
+        if (p < 0 || p >= wet[0].length) continue;
+        const w = 0.5 + 0.5 * Math.cos((Math.PI * n) / radiusGrain);
+        weight[p] += w;
+        for (let ch = 0; ch < wet.length; ch++)
+          wet[ch][p] += w * (pcm.channels[ch]?.[mark + n] ?? 0);
+      }
+      pos += Math.max(sr / 1400, period / ratio);
+    }
+    for (let p = 0; p < weight.length; p++) {
+      const m = mask[runStart + p];
+      if (m <= 0 || weight[p] < 0.12) continue;
+      for (let ch = 0; ch < out.channels.length; ch++) {
+        const dry = pcm.channels[ch][runStart + p];
+        out.channels[ch][runStart + p] = dry * (1 - m) + (wet[ch][p] / weight[p]) * m;
+      }
+    }
+    i = j;
+  }
+  return { pcm: out, analysis };
+}
+
+/* ------------------------------------------------------------------ */
+/* Parametri della catena per tipo di traccia / sezione                */
+/* ------------------------------------------------------------------ */
+
+export type SpectralAnalysis = {
+  rmsDb: number; peakDb: number; lowRatio: number; mudRatio: number;
+  sibilanceRatio: number; presenceRatio: number; airRatio: number;
+};
+
+/**
+ * Parametri dettagliati e deterministici della catena voce.
+ * Il tipo di traccia decide il carattere (principale davanti, doppie
+ * larghe e indietro, sporche/adlib con più spazio, cori larghi);
+ * la sezione modula solo lo spazio del mix (mai l'Auto-Tune, che è
+ * separato e deciso dall'utente). mixMaster scala l'intensità della
+ * correzione, space scala delay/riverbero/doubler. L'analisi spettrale,
+ * se presente, adatta EQ/de-esser/gain alla registrazione reale.
+ */
+export function trackChainParams(
+  kind: TrackKind, section: string, settings: StudioSettings,
+  analysis?: SpectralAnalysis,
+): Record<string, number> {
+  const s = normalizeStudioSettings(settings);
+  const mix = s.mixMaster; const space = s.space;
+  const chorus = isChorusSection(section);
+  const presetBoost = s.preset === 'trap' ? 1.15 : s.preset === 'naturale' ? 0.8 : 1;
+
+  type Base = Record<string, number>;
+  const bases: Record<TrackKind, Base> = {
+    'Voce principale': {
+      gateThresholdDb: -42, gateRangeDb: 18, highpassHz: 75, lowShelfDb: -1,
+      mudCutDb: -2.5, presenceDb: 2.6, airDb: 2.2, deesserAmount: 0.45,
+      compThresholdDb: -18, compRatio: 3, compMakeupDb: 3.5, saturation: 0.1,
+      doublerMix: 0.12, width: 0.35, delayMix: 0.08, delayFeedback: 0.28,
+      reverbMix: 0.13, reverbDecaySec: 1.7, gainDb: 0,
+    },
+    Doppia: {
+      gateThresholdDb: -40, gateRangeDb: 20, highpassHz: 90, lowShelfDb: -2,
+      mudCutDb: -3, presenceDb: 1.2, airDb: 1.4, deesserAmount: 0.4,
+      compThresholdDb: -19, compRatio: 3.5, compMakeupDb: 3, saturation: 0.08,
+      doublerMix: 0.38, width: 0.75, delayMix: 0.05, delayFeedback: 0.22,
+      reverbMix: 0.15, reverbDecaySec: 1.8, gainDb: -3.5,
+    },
+    Sporche: {
+      gateThresholdDb: -38, gateRangeDb: 22, highpassHz: 100, lowShelfDb: -2.5,
+      mudCutDb: -2, presenceDb: 3.2, airDb: 2.4, deesserAmount: 0.5,
+      compThresholdDb: -17, compRatio: 4, compMakeupDb: 3.5, saturation: 0.2,
+      doublerMix: 0.18, width: 0.55, delayMix: 0.22, delayFeedback: 0.34,
+      reverbMix: 0.2, reverbDecaySec: 2, gainDb: -2,
+    },
+    Adlib: {
+      gateThresholdDb: -38, gateRangeDb: 22, highpassHz: 110, lowShelfDb: -3,
+      mudCutDb: -2, presenceDb: 2.8, airDb: 2.8, deesserAmount: 0.45,
+      compThresholdDb: -17, compRatio: 3.5, compMakeupDb: 3, saturation: 0.14,
+      doublerMix: 0.22, width: 0.65, delayMix: 0.28, delayFeedback: 0.38,
+      reverbMix: 0.26, reverbDecaySec: 2.3, gainDb: -3,
+    },
+    Cori: {
+      gateThresholdDb: -40, gateRangeDb: 18, highpassHz: 85, lowShelfDb: -2,
+      mudCutDb: -3, presenceDb: 1.6, airDb: 2.6, deesserAmount: 0.42,
+      compThresholdDb: -20, compRatio: 4, compMakeupDb: 3, saturation: 0.06,
+      doublerMix: 0.5, width: 0.92, delayMix: 0.1, delayFeedback: 0.26,
+      reverbMix: 0.24, reverbDecaySec: 2.4, gainDb: -4,
+    },
+    'Altra voce': {
+      gateThresholdDb: -41, gateRangeDb: 19, highpassHz: 85, lowShelfDb: -1.5,
+      mudCutDb: -2.5, presenceDb: 2, airDb: 1.8, deesserAmount: 0.42,
+      compThresholdDb: -18, compRatio: 3, compMakeupDb: 3, saturation: 0.08,
+      doublerMix: 0.2, width: 0.5, delayMix: 0.1, delayFeedback: 0.26,
+      reverbMix: 0.16, reverbDecaySec: 1.9, gainDb: -2,
+    },
+  };
+  const b = { ...bases[kind] };
+  const sectionSpace = chorus ? 1.3 : /^(intro|outro)/i.test(section) ? 0.8 : 1;
+
+  const p: Record<string, number> = {
+    gateThresholdDb: b.gateThresholdDb,
+    gateRangeDb: b.gateRangeDb * (0.35 + 0.65 * mix),
+    gateAttackMs: 2, gateReleaseMs: 130, gateHoldMs: 80,
+    highpassHz: b.highpassHz,
+    lowShelfDb: b.lowShelfDb * mix, lowShelfHz: 180,
+    mudCutDb: b.mudCutDb * mix, mudFreqHz: 320, mudQ: 1.1,
+    presenceDb: b.presenceDb * mix * presetBoost + (chorus ? 0.3 : 0),
+    presenceFreqHz: 3800, presenceQ: 0.9,
+    airDb: b.airDb * mix, airFreqHz: 11000,
+    deesserAmount: clamp01(b.deesserAmount * (0.4 + 0.6 * mix) * presetBoost),
+    deesserFreqHz: 5500,
+    compThresholdDb: b.compThresholdDb,
+    compRatio: 1 + (b.compRatio * presetBoost - 1) * (0.3 + 0.7 * mix),
+    compAttackMs: kind === 'Voce principale' ? 8 : 12,
+    compReleaseMs: 140, compKneeDb: 6,
+    compMakeupDb: b.compMakeupDb * mix,
+    saturation: clamp01(b.saturation * (0.3 + 0.7 * mix) * presetBoost),
+    doublerMix: clamp01(b.doublerMix * (0.25 + 1.1 * space) * (chorus ? 1.35 : 1)),
+    doublerDelayMs: kind === 'Cori' ? 19 : kind === 'Doppia' ? 15 : 11,
+    doublerDetuneCents: kind === 'Cori' ? 14 : 9,
+    width: clamp01(b.width * (0.5 + 0.7 * space)),
+    delayMix: clamp01(b.delayMix * (0.15 + 1.5 * space) * sectionSpace),
+    delayFeedback: clamp(b.delayFeedback * (0.6 + 0.7 * space), 0, 0.62),
+    delayDivisionBeats: 0.75, // ottavo puntato sul BPM del progetto
+    delayLowpassHz: 3800,
+    reverbMix: clamp01(b.reverbMix * (0.15 + 1.5 * space) * sectionSpace),
+    reverbDecaySec: b.reverbDecaySec * (0.7 + 0.6 * space),
+    reverbPredelayMs: kind === 'Voce principale' ? 28 : 18,
+    reverbDamping: 0.45,
+    gainDb: b.gainDb + (chorus && (kind === 'Voce principale' || kind === 'Cori') ? 0.5 : 0),
+  };
+
+  if (analysis) {
+    // Adattamento alla registrazione reale, sempre entro limiti musicali.
+    if (analysis.lowRatio > 0.32) {
+      p.highpassHz = Math.min(150, p.highpassHz + (analysis.lowRatio - 0.32) * 160);
+      p.lowShelfDb -= Math.min(3, (analysis.lowRatio - 0.32) * 8) * mix;
+    }
+    if (analysis.mudRatio > 0.3)
+      p.mudCutDb -= Math.min(3.5, (analysis.mudRatio - 0.3) * 9) * mix;
+    if (analysis.sibilanceRatio > 0.16)
+      p.deesserAmount = clamp01(p.deesserAmount + (analysis.sibilanceRatio - 0.16) * 1.6);
+    if (analysis.presenceRatio < 0.08) p.presenceDb += 1.2 * mix;
+    else if (analysis.presenceRatio > 0.3) p.presenceDb -= 1.4 * mix;
+    if (analysis.airRatio < 0.02) p.airDb += 1 * mix;
+    else if (analysis.airRatio > 0.14) p.airDb -= 1.2 * mix;
+    // Voci registrate piano: recupero moderato, senza inseguire il rumore.
+    if (Number.isFinite(analysis.rmsDb) && analysis.rmsDb < -26)
+      p.gainDb += Math.min(6, (-26 - analysis.rmsDb) * 0.35) * mix;
+    if (analysis.peakDb > -3) p.compThresholdDb -= 2;
+  }
+  for (const k of Object.keys(p)) p[k] = Math.round(p[k] * 1000) / 1000;
+  return p;
+}
+
+/** Analisi spettrale a bande per adattare la catena alla registrazione. */
+function spectralAnalysis(mono: Float32Array, sr: number): SpectralAnalysis {
+  let peak = 0; let sumSq = 0;
+  for (const v of mono) { peak = Math.max(peak, Math.abs(v)); sumSq += v * v; }
+  const rmsDb = mono.length ? linToDb(Math.sqrt(sumSq / mono.length)) : -Infinity;
+  const bands = { low: 0, mud: 0, presence: 0, sibilance: 0, air: 0, total: 0 };
+  const size = sr >= 32000 ? 4096 : 2048;
+  if (mono.length >= size) {
+    const re = new Float64Array(size); const im = new Float64Array(size);
+    const step = Math.max(size >> 1, Math.floor((mono.length - size) / 60));
+    for (let start = 0; start + size <= mono.length; start += step) {
+      for (let i = 0; i < size; i++) {
+        re[i] = mono[start + i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (size - 1)));
+        im[i] = 0;
+      }
+      fft(re, im);
+      for (let bin = 1; bin < size / 2; bin++) {
+        const freq = (bin * sr) / size;
+        if (freq < 40) continue;
+        const power = re[bin] * re[bin] + im[bin] * im[bin];
+        bands.total += power;
+        if (freq < 140) bands.low += power;
+        else if (freq < 550) bands.mud += power;
+        else if (freq >= 2000 && freq < 5500) bands.presence += power;
+        else if (freq >= 5500 && freq < 10000) bands.sibilance += power;
+        else if (freq >= 10000) bands.air += power;
+      }
+    }
+  }
+  const ratio = (v: number) => (bands.total > 0 ? v / bands.total : 0);
+  return {
+    rmsDb, peakDb: linToDb(peak),
+    lowRatio: ratio(bands.low), mudRatio: ratio(bands.mud),
+    sibilanceRatio: ratio(bands.sibilance), presenceRatio: ratio(bands.presence),
+    airRatio: ratio(bands.air),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Biquad e processori della catena voce                               */
+/* ------------------------------------------------------------------ */
+
+type Biquad = { b0: number; b1: number; b2: number; a1: number; a2: number };
+function biquadCoeffs(
+  type: 'highpass' | 'lowpass' | 'peaking' | 'lowshelf' | 'highshelf',
+  sr: number, freq: number, q: number, gainDb = 0,
+): Biquad {
+  const f = clamp(freq, 10, sr * 0.45);
+  const w = (2 * Math.PI * f) / sr;
+  const cos = Math.cos(w); const sin = Math.sin(w);
+  const alpha = sin / (2 * q);
+  const A = 10 ** (gainDb / 40);
+  let b0 = 0; let b1 = 0; let b2 = 0; let a0 = 1; let a1 = 0; let a2 = 0;
+  switch (type) {
+    case 'highpass':
+      b0 = (1 + cos) / 2; b1 = -(1 + cos); b2 = (1 + cos) / 2;
+      a0 = 1 + alpha; a1 = -2 * cos; a2 = 1 - alpha; break;
+    case 'lowpass':
+      b0 = (1 - cos) / 2; b1 = 1 - cos; b2 = (1 - cos) / 2;
+      a0 = 1 + alpha; a1 = -2 * cos; a2 = 1 - alpha; break;
+    case 'peaking':
+      b0 = 1 + alpha * A; b1 = -2 * cos; b2 = 1 - alpha * A;
+      a0 = 1 + alpha / A; a1 = -2 * cos; a2 = 1 - alpha / A; break;
+    case 'lowshelf': {
+      const t = 2 * Math.sqrt(A) * alpha;
+      b0 = A * ((A + 1) - (A - 1) * cos + t);
+      b1 = 2 * A * ((A - 1) - (A + 1) * cos);
+      b2 = A * ((A + 1) - (A - 1) * cos - t);
+      a0 = (A + 1) + (A - 1) * cos + t;
+      a1 = -2 * ((A - 1) + (A + 1) * cos);
+      a2 = (A + 1) + (A - 1) * cos - t; break;
+    }
+    case 'highshelf': {
+      const t = 2 * Math.sqrt(A) * alpha;
+      b0 = A * ((A + 1) + (A - 1) * cos + t);
+      b1 = -2 * A * ((A - 1) + (A + 1) * cos);
+      b2 = A * ((A + 1) + (A - 1) * cos - t);
+      a0 = (A + 1) - (A - 1) * cos + t;
+      a1 = 2 * ((A - 1) - (A + 1) * cos);
+      a2 = (A + 1) - (A - 1) * cos - t; break;
+    }
+  }
+  return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+}
+function runBiquad(x: Float32Array, c: Biquad): void {
+  let x1 = 0; let x2 = 0; let y1 = 0; let y2 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const v = c.b0 * x[i] + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+    x2 = x1; x1 = x[i]; y2 = y1; y1 = v; x[i] = v;
+  }
+}
+const envCoef = (ms: number, sr: number) => Math.exp(-1 / Math.max(1, (ms / 1000) * sr));
+
+/** Gate stereo collegato con isteresi, hold e lookahead di 5 ms. */
+function applyGate(ch: [Float32Array, Float32Array], sr: number, p: Record<string, number>): void {
+  const n = ch[0].length;
+  const open = dbToLin(p.gateThresholdDb);
+  const floor = dbToLin(-p.gateRangeDb);
+  const look = Math.round(sr * 0.005);
+  const holdSamples = Math.round((p.gateHoldMs / 1000) * sr);
+  const att = envCoef(p.gateAttackMs, sr);
+  const rel = envCoef(p.gateReleaseMs, sr);
+  const decay = envCoef(12, sr);
+  let env = 0; let gain = floor; let hold = 0; let isOpen = false;
+  for (let i = 0; i < n; i++) {
+    const ahead = Math.min(n - 1, i + look);
+    const peak = Math.max(Math.abs(ch[0][ahead]), Math.abs(ch[1][ahead]));
+    env = Math.max(peak, env * decay);
+    if (env > open) { isOpen = true; hold = holdSamples; }
+    else if (isOpen && env > open / 2) hold = holdSamples; // isteresi 6 dB
+    else if (hold > 0) hold--;
+    else isOpen = false;
+    const target = isOpen ? 1 : floor;
+    gain = target + (target > gain ? att : rel) * (gain - target);
+    ch[0][i] *= gain; ch[1][i] *= gain;
+  }
+}
+
+/** De-esser a banda alta collegato: riduce solo l'energia sibilante. */
+function applyDeesser(ch: [Float32Array, Float32Array], sr: number, p: Record<string, number>): void {
+  if (p.deesserAmount <= 0.01) return;
+  const hi: [Float32Array, Float32Array] = [ch[0].slice(), ch[1].slice()];
+  const coeff = biquadCoeffs('highpass', sr, p.deesserFreqHz, 0.707);
+  for (const c of hi) { runBiquad(c, coeff); runBiquad(c, coeff); }
+  const decay = envCoef(14, sr); const att = envCoef(1, sr); const rel = envCoef(55, sr);
+  let full = 0; let top = 0; let gain = 1;
+  for (let i = 0; i < ch[0].length; i++) {
+    full = Math.max(Math.abs(ch[0][i]), Math.abs(ch[1][i]), full * decay);
+    top = Math.max(Math.abs(hi[0][i]), Math.abs(hi[1][i]), top * decay);
+    const sibilant = top > 0.008 && top > full * 0.38;
+    const target = sibilant ? 1 - 0.78 * p.deesserAmount : 1;
+    gain = target + (target < gain ? att : rel) * (gain - target);
+    ch[0][i] -= (1 - gain) * hi[0][i];
+    ch[1][i] -= (1 - gain) * hi[1][i];
+  }
+}
+
+/** Compressore stereo collegato con ginocchio morbido e makeup. */
+function applyCompressor(
+  ch: [Float32Array, Float32Array], sr: number,
+  thresholdDb: number, ratio: number, attackMs: number, releaseMs: number,
+  kneeDb: number, makeupDb: number,
+): void {
+  const att = envCoef(attackMs, sr); const rel = envCoef(releaseMs, sr);
+  const makeup = dbToLin(makeupDb);
+  let env = 0;
+  for (let i = 0; i < ch[0].length; i++) {
+    const peak = Math.max(Math.abs(ch[0][i]), Math.abs(ch[1][i]));
+    env = peak + (peak > env ? att : rel) * (env - peak);
+    const levelDb = linToDb(Math.max(env, 1e-9));
+    const over = levelDb - thresholdDb;
+    let reductionDb = 0;
+    if (over > kneeDb / 2) reductionDb = over * (1 - 1 / ratio);
+    else if (over > -kneeDb / 2)
+      reductionDb = ((over + kneeDb / 2) ** 2 / (2 * kneeDb)) * (1 - 1 / ratio);
+    const gain = dbToLin(-reductionDb) * makeup;
+    ch[0][i] *= gain; ch[1][i] *= gain;
+  }
+}
+
+/** Saturazione leggera tanh con compensazione di livello. */
+function applySaturation(ch: [Float32Array, Float32Array], amount: number): void {
+  if (amount <= 0.01) return;
+  const k = 1 + amount * 2.2;
+  const norm = Math.tanh(k);
+  for (const c of ch)
+    for (let i = 0; i < c.length; i++)
+      c[i] = lerp(c[i], Math.tanh(k * c[i]) / norm, 0.25 + 0.55 * amount);
+}
+
+/* ------------------------------------------------------------------ */
+/* Processamento di una clip vocale                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Estrae la clip dalla sorgente, applica l'Auto-Tune solo dove acceso
+ * (barra/sezione/tipo traccia secondo le scelte) e — se il mix è attivo —
+ * la catena completa: gate, HPF, de-esser, EQ correttiva/presenza/aria
+ * adattata allo spettro, compressione, saturazione leggera,
+ * doubler/larghezza, delay sul BPM e riverbero.
+ * Output stereo di durata clip+tail (tail ≤ 2 s). Fade della clip e
+ * volume/pan della traccia NON sono applicati qui: li applica il mix.
+ * Se il mix è spento ma l'Auto-Tune è acceso: solo correzione, tail 0.
+ */
+export function processVoiceClip(args: {
+  source: Pcm; clip: Clip; track: Track; settings: StudioSettings;
+  key: DetectedKey; bpm: number; offset: number; groups: LyricGroup[];
+}): { pcm: Pcm; tail: number; analysis: Omit<StudioAnalysis, 'key'> } {
+  const { clip, track, bpm, offset, groups } = args;
+  const settings = normalizeStudioSettings(args.settings);
+  const sr = args.source.sampleRate;
+  const frames = Math.max(1, Math.round(clip.duration * sr));
+  const startFrame = Math.max(0, Math.round(clip.sourceStart * sr));
+  const extracted: Pcm = {
+    sampleRate: sr,
+    channels: args.source.channels.map(c => {
+      const out = new Float32Array(frames);
+      out.set(c.subarray(startFrame, Math.min(c.length, startFrame + frames)));
+      return out;
+    }),
+  };
+  if (!extracted.channels.length) extracted.channels = [new Float32Array(frames)];
+
+  const barSec = barSeconds(bpm);
+  const sectionAt = (localTime: number): string => {
+    const global = clip.start + localTime;
+    const bar = Math.floor((global - offset) / barSec) + 1;
+    const group = groups.find(g => bar >= g.startBar && bar <= g.endBar)
+      ?? [...groups].reverse().find(g => g.endBar < bar)
+      ?? groups[0];
+    return group?.section ?? 'Strofa';
+  };
+  const barAtLocal = (localTime: number) =>
+    Math.floor((clip.start + localTime - offset) / barSec) + 1;
+  const autotuneAt = (localTime: number, section: string) =>
+    autotuneActiveAt(settings, section, barAtLocal(localTime), track.kind);
+
+  const tuned = autotunePcm(extracted, {
+    key: args.key, amount: settings.tuneAmount, speed: settings.tuneSpeed,
+    sectionAt, autotuneAt, trackKind: track.kind,
+  });
+
+  if (!settings.enabled) {
+    // Solo Auto-Tune (dove acceso): nessuna catena mix, nessun tail.
+    const [l, r] = stereoOf(tuned.pcm, frames);
+    return { pcm: { sampleRate: sr, channels: [l, r] }, tail: 0, analysis: tuned.analysis };
+  }
+
+  const baseSection = sectionAt(clip.duration / 2);
+  const mono = monoOf(extracted);
+  const p = trackChainParams(track.kind, baseSection, settings, spectralAnalysis(mono, sr));
+
+  const delaySec = (60 / Math.max(1, bpm)) * p.delayDivisionBeats;
+  const hasSpace = p.delayMix > 0.01 || p.reverbMix > 0.01;
+  const tail = hasSpace
+    ? clamp(Math.max(p.reverbDecaySec * 0.55, delaySec * (1 + p.delayFeedback * 3))
+      * (0.45 + settings.space), 0.25, 2)
+    : 0.04;
+  const totalFrames = frames + Math.round(tail * sr);
+  const dry = stereoOf(tuned.pcm, frames);
+
+  // Catena dry: gate → HPF → de-esser → EQ → compressore → saturazione.
+  applyGate(dry, sr, p);
+  const hpf = biquadCoeffs('highpass', sr, p.highpassHz, 0.707);
+  runBiquad(dry[0], hpf); runBiquad(dry[1], hpf);
+  applyDeesser(dry, sr, p);
+  const eq: Biquad[] = [
+    biquadCoeffs('lowshelf', sr, p.lowShelfHz, 0.707, p.lowShelfDb),
+    biquadCoeffs('peaking', sr, p.mudFreqHz, p.mudQ, p.mudCutDb),
+    biquadCoeffs('peaking', sr, p.presenceFreqHz, p.presenceQ, p.presenceDb),
+    biquadCoeffs('highshelf', sr, p.airFreqHz, 0.707, p.airDb),
+  ];
+  for (const coeff of eq) { runBiquad(dry[0], coeff); runBiquad(dry[1], coeff); }
+  applyCompressor(dry, sr, p.compThresholdDb, p.compRatio, p.compAttackMs,
+    p.compReleaseMs, p.compKneeDb, p.compMakeupDb);
+  applySaturation(dry, p.saturation);
+  const gain = dbToLin(p.gainDb);
+  for (const c of dry) for (let i = 0; i < c.length; i++) c[i] *= gain;
+
+  const out: [Float32Array, Float32Array] = [new Float32Array(totalFrames), new Float32Array(totalFrames)];
+  out[0].set(dry[0]); out[1].set(dry[1]);
+
+  // Modulazione dello spazio per sezione (ritornello più aperto, strofa
+  // più asciutta): solo mix, mai intensità dell'Auto-Tune.
+  const spaceFactor = (section: string) =>
+    isChorusSection(section) ? 1.25 : /^(intro|outro)/i.test(section) ? 0.75 : 0.9;
+  const baseFactor = spaceFactor(baseSection);
+
+  // Doubler modulato incrociato: larghezza senza spostare il centro.
+  if (p.doublerMix > 0.01) {
+    const baseDelay = (p.doublerDelayMs / 1000) * sr;
+    const depth = Math.min(baseDelay * 0.35, sr * 0.0035) * (0.5 + p.width);
+    const read = (c: Float32Array, pos: number) => {
+      const j = Math.floor(pos); const frac = pos - j;
+      if (j < 0 || j >= c.length) return 0;
+      return c[j] * (1 - frac) + (c[j + 1] ?? 0) * frac;
+    };
+    let modGain = 1;
+    const modCoef = envCoef(60, sr);
+    for (let i = 0; i < totalFrames; i++) {
+      if ((i & 1023) === 0) {
+        const target = spaceFactor(sectionAt(Math.min(i / sr, clip.duration))) / baseFactor;
+        modGain = target + modCoef ** 1024 * (modGain - target);
+      }
+      const t = i / sr;
+      const lfoL = Math.sin(2 * Math.PI * 0.37 * t);
+      const lfoR = Math.sin(2 * Math.PI * 0.41 * t + 1.7);
+      const mixAmt = p.doublerMix * modGain;
+      out[0][i] += mixAmt * read(dry[1], i - baseDelay - depth * lfoL);
+      out[1][i] += mixAmt * read(dry[0], i - baseDelay * 1.35 - depth * lfoR);
+    }
+  }
+
+  // Delay ping-pong sul BPM con lowpass nel feedback.
+  if (p.delayMix > 0.01) {
+    const delaySamples = Math.max(1, Math.round(delaySec * sr));
+    const bufL = new Float32Array(delaySamples);
+    const bufR = new Float32Array(delaySamples);
+    const lpCoef = 1 - Math.exp((-2 * Math.PI * p.delayLowpassHz) / sr);
+    let idx = 0; let lpL = 0; let lpR = 0; let modGain = 1;
+    const modCoef = envCoef(60, sr);
+    for (let i = 0; i < totalFrames; i++) {
+      if ((i & 1023) === 0) {
+        const target = spaceFactor(sectionAt(Math.min(i / sr, clip.duration))) / baseFactor;
+        modGain = target + modCoef ** 1024 * (modGain - target);
+      }
+      const inL = i < frames ? dry[0][i] : 0;
+      const inR = i < frames ? dry[1][i] : 0;
+      const wetL = bufL[idx]; const wetR = bufR[idx];
+      lpL += lpCoef * (wetR - lpL); // feedback incrociato = ping-pong
+      lpR += lpCoef * (wetL - lpR);
+      bufL[idx] = inL + lpL * p.delayFeedback;
+      bufR[idx] = inR + lpR * p.delayFeedback;
+      const mixAmt = p.delayMix * modGain;
+      out[0][i] += mixAmt * wetL;
+      out[1][i] += mixAmt * wetR;
+      idx = (idx + 1) % delaySamples;
+    }
+  }
+
+  // Riverbero algoritmico (Freeverb semplificato): 4 comb smorzati +
+  // 2 allpass per canale, lunghezze decorrelate L/R, predelay.
+  if (p.reverbMix > 0.01) {
+    const predelay = Math.max(0, Math.round((p.reverbPredelayMs / 1000) * sr));
+    const combBase = [1116, 1188, 1277, 1356];
+    const allpassBase = [556, 441];
+    const makeChannel = (spread: number) => ({
+      combs: combBase.map(len => {
+        const size = Math.max(16, Math.round(((len + spread) * sr) / 44100));
+        return {
+          buf: new Float32Array(size), idx: 0, store: 0,
+          feedback: clamp(10 ** ((-3 * size) / (sr * Math.max(0.2, p.reverbDecaySec))), 0, 0.92),
+        };
+      }),
+      allpasses: allpassBase.map(len => ({
+        buf: new Float32Array(Math.max(8, Math.round(((len + spread) * sr) / 44100))), idx: 0,
+      })),
+    });
+    const chans = [makeChannel(0), makeChannel(23)];
+    const damp = clamp01(p.reverbDamping);
+    let modGain = 1;
+    const modCoef = envCoef(60, sr);
+    for (let i = 0; i < totalFrames; i++) {
+      if ((i & 1023) === 0) {
+        const target = spaceFactor(sectionAt(Math.min(i / sr, clip.duration))) / baseFactor;
+        modGain = target + modCoef ** 1024 * (modGain - target);
+      }
+      const srcIdx = i - predelay;
+      for (let ch = 0; ch < 2; ch++) {
+        const input = srcIdx >= 0 && srcIdx < frames ? dry[ch][srcIdx] * 0.28 : 0;
+        let wet = 0;
+        for (const comb of chans[ch].combs) {
+          const y = comb.buf[comb.idx];
+          comb.store = y * (1 - damp) + comb.store * damp;
+          comb.buf[comb.idx] = input + comb.store * comb.feedback;
+          comb.idx = (comb.idx + 1) % comb.buf.length;
+          wet += y;
+        }
+        wet *= 0.25;
+        for (const ap of chans[ch].allpasses) {
+          const buffered = ap.buf[ap.idx];
+          const y = -wet + buffered;
+          ap.buf[ap.idx] = wet + buffered * 0.5;
+          ap.idx = (ap.idx + 1) % ap.buf.length;
+          wet = y;
+        }
+        out[ch][i] += p.reverbMix * modGain * wet;
+      }
+    }
+  }
+
+  return { pcm: { sampleRate: sr, channels: out }, tail, analysis: tuned.analysis };
+}
+
+/* ------------------------------------------------------------------ */
+/* Loudness (BS.1770 approssimata) e true peak                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Loudness integrata con K-weighting (shelf + highpass RLB), blocchi da
+ * 400 ms con hop 100 ms, gate assoluto −70 LUFS e relativo −10 LU.
+ * True peak stimato con interpolazione sinc finestrata attorno ai picchi
+ * locali rilevanti (sovracampionamento effettivo ~8× sui candidati).
+ * Silenzio: lufs/peak = −Infinity (misura onesta, nessun numero inventato).
+ */
+export function measureLoudness(pcm: Pcm): { lufs: number; truePeakDb: number; samplePeakDb: number } {
+  const sr = pcm.sampleRate;
+  const chans = pcm.channels.filter(c => c.length);
+  const frames = chans[0]?.length ?? 0;
+  let samplePeak = 0;
+  for (const c of chans) for (const v of c) samplePeak = Math.max(samplePeak, Math.abs(v));
+  if (!frames || samplePeak === 0)
+    return { lufs: -Infinity, truePeakDb: -Infinity, samplePeakDb: -Infinity };
+
+  // True peak: candidati = massimi locali sopra metà del picco globale,
+  // interpolati con sinc finestrato (coefficienti precalcolati per fase).
+  let truePeak = samplePeak;
+  const taps = 32;
+  const phaseCoefs: { offset: number; coefs: Float64Array }[] = [];
+  for (let phase = -7; phase <= 7; phase++) {
+    if (phase === 0) continue;
+    const pos = phase / 8;
+    const from = Math.ceil(pos - taps / 2);
+    const coefs = new Float64Array(taps);
+    let norm = 0;
+    for (let k = 0; k < taps; k++) {
+      const t = pos - (from + k);
+      const sinc = Math.abs(t) < 1e-9 ? 1 : Math.sin(Math.PI * t) / (Math.PI * t);
+      coefs[k] = sinc * (0.5 + 0.5 * Math.cos((2 * Math.PI * t) / taps));
+      norm += coefs[k];
+    }
+    for (let k = 0; k < taps; k++) coefs[k] /= norm;
+    phaseCoefs.push({ offset: from, coefs });
+  }
+  for (const c of chans) {
+    const candidates: number[] = [];
+    for (let i = 1; i < c.length - 1; i++) {
+      const a = Math.abs(c[i]);
+      if (a > samplePeak * 0.5 && a >= Math.abs(c[i - 1]) && a >= Math.abs(c[i + 1]))
+        candidates.push(i);
+    }
+    const stride = candidates.length > 60000 ? Math.ceil(candidates.length / 60000) : 1;
+    for (let ci = 0; ci < candidates.length; ci += stride) {
+      const center = candidates[ci];
+      for (const { offset, coefs } of phaseCoefs) {
+        let acc = 0;
+        const from = center + offset;
+        for (let k = 0; k < taps; k++) acc += coefs[k] * (c[from + k] ?? 0);
+        const a = Math.abs(acc);
+        if (a > truePeak) truePeak = a;
+      }
+    }
+  }
+
+  // K-weighting: pre-filtro shelf + RLB highpass (parametri BS.1770).
+  const shelf = biquadCoeffs('highshelf', sr, 1681.97, 0.7071, 3.9998);
+  const rlb = biquadCoeffs('highpass', sr, 38.135, 0.5003);
+  const weighted = chans.map(c => {
+    const copy = c.slice();
+    runBiquad(copy, shelf); runBiquad(copy, rlb);
+    return copy;
+  });
+  const block = Math.max(1, Math.round(sr * 0.4));
+  const hop = Math.max(1, Math.round(sr * 0.1));
+  // Energie dei blocchi via somme prefisse: O(n) invece di O(4n).
+  const prefixes = weighted.map(c => {
+    const prefix = new Float64Array(c.length + 1);
+    for (let i = 0; i < c.length; i++) prefix[i + 1] = prefix[i] + c[i] * c[i];
+    return prefix;
+  });
+  const blockEnergy: number[] = [];
+  for (let start = 0; start < frames; start += hop) {
+    const end = Math.min(frames, start + block);
+    if (end - start < block * 0.5 && blockEnergy.length) break;
+    let z = 0;
+    for (const prefix of prefixes) z += (prefix[end] - prefix[start]) / (end - start);
+    blockEnergy.push(z);
+    if (end >= frames) break;
+  }
+  const toLufs = (z: number) => -0.691 + 10 * Math.log10(z);
+  const absGated = blockEnergy.filter(z => z > 0 && toLufs(z) > -70);
+  if (!absGated.length)
+    return { lufs: -Infinity, truePeakDb: linToDb(truePeak), samplePeakDb: linToDb(samplePeak) };
+  const ungated = toLufs(absGated.reduce((a, b) => a + b, 0) / absGated.length);
+  const relGated = absGated.filter(z => toLufs(z) > ungated - 10);
+  const gated = relGated.length ? relGated : absGated;
+  const lufs = toLufs(gated.reduce((a, b) => a + b, 0) / gated.length);
+  return { lufs, truePeakDb: linToDb(truePeak), samplePeakDb: linToDb(samplePeak) };
+}
+
+/**
+ * Limiter lookahead stereo collegato: finestra scorrevole sul picco
+ * futuro (deque monotona, O(n)), attacco distribuito sul lookahead e
+ * rilascio limitato in pendenza. Il ceiling è sul picco di campione;
+ * chi chiama lascia margine per il true peak.
+ */
+function applyLimiter(ch: [Float32Array, Float32Array], sr: number, ceilingDb: number): void {
+  const n = ch[0].length;
+  if (!n) return;
+  const ceiling = dbToLin(ceilingDb);
+  const look = Math.max(1, Math.round(sr * 0.005));
+  const need = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const peak = Math.max(Math.abs(ch[0][i]), Math.abs(ch[1][i]));
+    need[i] = peak > ceiling ? ceiling / peak : 1;
+  }
+  const gain = new Float64Array(n);
+  const deque: number[] = [];
+  let dequeHead = 0;
+  for (let i = n - 1; i >= 0; i--) {
+    while (deque.length > dequeHead && need[deque[deque.length - 1]] >= need[i]) deque.pop();
+    deque.push(i);
+    while (deque[dequeHead] > i + look) dequeHead++;
+    gain[i] = need[deque[dequeHead]];
+  }
+  const attackStep = 1 / look;
+  for (let i = n - 2; i >= 0; i--) gain[i] = Math.min(gain[i], gain[i + 1] + attackStep);
+  const releaseStep = 1 / (0.09 * sr);
+  for (let i = 1; i < n; i++) gain[i] = Math.min(gain[i], gain[i - 1] + releaseStep);
+  for (let i = 0; i < n; i++) { ch[0][i] *= gain[i]; ch[1][i] *= gain[i]; }
+}
+
+/**
+ * Master automatico: EQ leggera, glue compression, gain verso circa
+ * −14 LUFS e limiter lookahead con ceiling circa −1 dBTP.
+ * Sorgenti silenziose o debolissime non vengono esplose: il gain è
+ * limitato e sotto −60 LUFS il segnale resta com'è.
+ */
+export function masterPcm(pcm: Pcm, settings: StudioSettings): {
+  pcm: Pcm;
+  before: { lufs: number; truePeakDb: number };
+  after: { lufs: number; truePeakDb: number };
+} {
+  const s = normalizeStudioSettings(settings);
+  const sr = pcm.sampleRate;
+  const frames = pcm.channels[0]?.length ?? 0;
+  const beforeM = measureLoudness(pcm);
+  const before = { lufs: beforeM.lufs, truePeakDb: beforeM.truePeakDb };
+  if (!frames || !Number.isFinite(beforeM.lufs) || beforeM.lufs < -60)
+    return { pcm: clonePcm(pcm), before, after: { ...before } };
+
+  const [l, r] = stereoOf(pcm, frames);
+  const ch: [Float32Array, Float32Array] = [l, r];
+  const mix = s.mixMaster;
+  const eq: Biquad[] = [
+    biquadCoeffs('highpass', sr, 24, 0.707),
+    biquadCoeffs('lowshelf', sr, 120, 0.707, -0.6 * mix),
+    biquadCoeffs('peaking', sr, 3500, 0.8, 0.7 * mix),
+    biquadCoeffs('highshelf', sr, 11000, 0.707, 0.9 * mix),
+  ];
+  for (const coeff of eq) { runBiquad(ch[0], coeff); runBiquad(ch[1], coeff); }
+  applyCompressor(ch, sr, -16, 1 + 0.7 * mix, 30, 200, 8, 0.8 * mix);
+
+  const targetLufs = lerp(-16.5, -14, mix);
+  const ceilingDb = -1.35; // margine per il true peak: risultato ≈ −1 dBTP
+  const current: Pcm = { sampleRate: sr, channels: ch };
+  let afterM = measureLoudness(current);
+  for (let pass = 0; pass < 2; pass++) {
+    if (!Number.isFinite(afterM.lufs)) break;
+    const wanted = clamp(targetLufs - afterM.lufs, -9, 11);
+    if (Math.abs(wanted) < 0.15 && afterM.truePeakDb <= -0.95) break;
+    const gain = dbToLin(wanted);
+    for (const c of ch) for (let i = 0; i < c.length; i++) c[i] *= gain;
+    applyLimiter(ch, sr, ceilingDb);
+    afterM = measureLoudness(current);
+    // Se il limiter ha mangiato loudness ma c'è headroom vero, un secondo
+    // passaggio recupera senza superare il ceiling.
+    if (afterM.lufs >= targetLufs - 0.4 || afterM.truePeakDb > -1.15) break;
+  }
+  return {
+    pcm: current, before,
+    after: { lufs: afterM.lufs, truePeakDb: afterM.truePeakDb },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Render completo del mix                                             */
+/* ------------------------------------------------------------------ */
+
+const abortError = () => {
+  const e = new Error('Render annullato.');
+  e.name = 'AbortError';
+  return e;
+};
+const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+const panGains = (pan: number): [number, number] => {
+  const angle = ((clamp(pan, -1, 1) + 1) * Math.PI) / 4;
+  return [Math.cos(angle), Math.sin(angle)];
+};
+
+/**
+ * Render unico per ascolto ed export (stesso risultato).
+ * - Mix/master OFF e Auto-Tune OFF: bypass grezzo vero (mixPcm).
+ * - Mix OFF, Auto-Tune ON: solo correzione dove accesa + volume/pan/
+ *   fade/beat; niente catena, ducking o master.
+ * - Mix ON, Auto-Tune OFF: mix/master completi senza pitch correction.
+ * - Stem: traccia processata con limiter di sicurezza, senza loudness
+ *   master aggressivo. Voices/mix processati: master verso −14 LUFS.
+ * Progresso per fasi/clip, AbortSignal controllato tra clip e fasi,
+ * yield periodico per non bloccare la UI.
+ */
+export async function renderStudioMix(args: {
+  project: Project; beat: Pcm; sources: Map<string, Pcm>; duration: number;
+  mode: 'mix' | 'voices' | 'stem'; onlyTrackId?: string;
+} & RenderOptions): Promise<{
+  pcm: Pcm; key: DetectedKey; analysis: StudioAnalysis;
+  loudness: { before: { lufs: number; truePeakDb: number }; after: { lufs: number; truePeakDb: number } };
+  tail: number;
+}> {
+  const { project, mode, onlyTrackId, signal, onProgress } = args;
+  const settings = normalizeStudioSettings(project.studio);
+  const duration = Math.max(0.01, args.duration);
+  const checkAbort = () => { if (signal?.aborted) throw abortError(); };
+  const progress = (phase: string, ratio: number) =>
+    onProgress?.({ phase, ratio: clamp01(ratio) });
+
+  const anySolo = project.tracks.some(t => t.solo);
+  const audibleTracks = project.tracks.filter(t => {
+    if (onlyTrackId) return t.id === onlyTrackId;
+    if (mode === 'stem') return true;
+    return !t.muted && (!anySolo || t.solo);
+  });
+  const audibleClips: { track: Track; clip: Clip }[] = [];
+  for (const track of audibleTracks)
+    for (const clip of track.clips)
+      if (clip.active !== false && args.sources.has(clip.sourceId))
+        audibleClips.push({ track, clip });
+
+  checkAbort();
+  progress('tonalita', 0.03);
+  const sampleRate = args.beat.sampleRate
+    || args.sources.values().next().value?.sampleRate || 44100;
+  const beat = resamplePcm(args.beat, sampleRate);
+  const sourceCache = new Map<string, Pcm>();
+  const sourceOf = (id: string): Pcm => {
+    let src = sourceCache.get(id);
+    if (!src) {
+      src = resamplePcm(args.sources.get(id)!, sampleRate);
+      sourceCache.set(id, src);
+    }
+    return src;
+  };
+  const voiceSources = [...new Set(audibleClips.map(c => c.clip.sourceId))].map(sourceOf);
+  const key = detectKey({
+    beat, voices: voiceSources, keyText: project.key, settings,
+  });
+  await tick(); checkAbort();
+
+  // Bypass grezzo vero: nessuna alterazione oltre volume/pan/fade/tagli.
+  if (!settings.enabled && !settings.autotuneEnabled) {
+    progress('mix-grezzo', 0.6);
+    const pcm = mixPcm({
+      sampleRate, duration, beat,
+      beatVolume: project.beatVolume, beatPan: project.beatPan,
+      tracks: project.tracks, sources: args.sources,
+      includeBeat: mode === 'mix', voicesOnly: mode !== 'mix', onlyTrackId,
+    });
+    const m = measureLoudness(pcm);
+    const loud = { lufs: m.lufs, truePeakDb: m.truePeakDb };
+    progress('fatto', 1);
+    return {
+      pcm, key,
+      analysis: { key, notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 },
+      loudness: { before: loud, after: { ...loud } }, tail: 0,
+    };
+  }
+
+  const groups = parseLyrics(project.text ?? '').groups;
+  const maxFrames = Math.ceil((duration + 2) * sampleRate);
+  const voiceBus: [Float32Array, Float32Array] = [new Float32Array(maxFrames), new Float32Array(maxFrames)];
+  let tail = 0;
+  let notes = 0; let correctedNotes = 0;
+  let voicedWeighted = 0; let voicedWeight = 0;
+  const correctionValues: number[] = [];
+
+  for (let idx = 0; idx < audibleClips.length; idx++) {
+    checkAbort();
+    const { track, clip } = audibleClips[idx];
+    progress('voci', 0.08 + 0.62 * (audibleClips.length ? idx / audibleClips.length : 1));
+    const processed = processVoiceClip({
+      source: sourceOf(clip.sourceId), clip, track, settings, key,
+      bpm: project.bpm, offset: project.offset, groups,
+    });
+    notes += processed.analysis.notes;
+    correctedNotes += processed.analysis.correctedNotes;
+    voicedWeighted += processed.analysis.voicedRatio * clip.duration;
+    voicedWeight += clip.duration;
+    if (processed.analysis.correctedNotes > 0)
+      correctionValues.push(processed.analysis.medianCorrectionCents);
+    tail = Math.max(tail, clamp(clip.start + clip.duration + processed.tail - duration, 0, 2));
+
+    const [gl, gr] = panGains(track.pan);
+    const volL = track.volume * gl; const volR = track.volume * gr;
+    const startFrame = Math.max(0, Math.round(clip.start * sampleRate));
+    const clipFrames = Math.round(clip.duration * sampleRate);
+    const fadeIn = Math.max(0, clip.fadeIn); const fadeOut = Math.max(0, clip.fadeOut);
+    const srcL = processed.pcm.channels[0]; const srcR = processed.pcm.channels[1] ?? srcL;
+    const limit = Math.min(srcL.length, maxFrames - startFrame);
+    for (let i = 0; i < limit; i++) {
+      const t = i / sampleRate;
+      let g = 1;
+      if (fadeIn > 0 && t < fadeIn) g *= smoothstep(t / fadeIn);
+      if (fadeOut > 0.05 && t > clip.duration - fadeOut)
+        g *= Math.max(0, (clip.duration - t) / fadeOut); // fade lungo: anche il tail si chiude
+      else if (fadeOut > 0 && i < clipFrames && t > clip.duration - fadeOut)
+        g *= Math.max(0, (clip.duration - t) / fadeOut); // anti-click: il tail resta
+      if (g === 0) continue;
+      voiceBus[0][startFrame + i] += srcL[i] * volL * g;
+      voiceBus[1][startFrame + i] += srcR[i] * volR * g;
+    }
+    await tick(); // yield tra una clip e l'altra: UI reattiva, abort possibile
+  }
+  checkAbort();
+  progress('mix', 0.78);
+
+  const outFrames = Math.round((duration + tail) * sampleRate);
+  const mix: [Float32Array, Float32Array] = [
+    voiceBus[0].slice(0, outFrames), voiceBus[1].slice(0, outFrames),
+  ];
+
+  if (mode === 'mix') {
+    const [gl, gr] = panGains(project.beatPan);
+    const volL = project.beatVolume * gl; const volR = project.beatVolume * gr;
+    const beatFrames = Math.min(
+      Math.round(duration * sampleRate), beat.channels[0]?.length ?? 0, outFrames);
+    const beatL = beat.channels[0]; const beatR = beat.channels[1] ?? beatL;
+    if (settings.enabled) {
+      // Ducking leggero del beat sotto la voce (solo con mix attivo).
+      const depth = 0.3 * settings.mixMaster;
+      const att = envCoef(6, sampleRate); const rel = envCoef(190, sampleRate);
+      let env = 0; let duck = 1;
+      for (let i = 0; i < beatFrames; i++) {
+        const peak = Math.max(Math.abs(voiceBus[0][i]), Math.abs(voiceBus[1][i]));
+        env = peak + (peak > env ? att : rel) * (env - peak);
+        const amount = clamp((linToDb(Math.max(env, 1e-9)) + 38) / 26, 0, 1);
+        const target = 1 - depth * amount;
+        duck = target + (target < duck ? att : rel) * (duck - target);
+        mix[0][i] += (beatL?.[i] ?? 0) * volL * duck;
+        mix[1][i] += (beatR?.[i] ?? 0) * volR * duck;
+      }
+    } else {
+      for (let i = 0; i < beatFrames; i++) {
+        mix[0][i] += (beatL?.[i] ?? 0) * volL;
+        mix[1][i] += (beatR?.[i] ?? 0) * volR;
+      }
+    }
+  }
+  await tick(); checkAbort();
+
+  let pcm: Pcm = { sampleRate, channels: mix };
+  progress('master', 0.9);
+  let before: { lufs: number; truePeakDb: number };
+  let after: { lufs: number; truePeakDb: number };
+  if (mode !== 'stem' && settings.enabled) {
+    const mastered = masterPcm(pcm, settings);
+    pcm = mastered.pcm;
+    before = mastered.before;
+    after = mastered.after;
+  } else {
+    const beforeM = measureLoudness(pcm);
+    before = { lufs: beforeM.lufs, truePeakDb: beforeM.truePeakDb };
+    after = { ...before };
+    if (mode === 'stem' && (settings.enabled || beforeM.truePeakDb > -1)) {
+      // Stem: limiter di sicurezza, niente loudness master aggressivo.
+      applyLimiter(mix, sampleRate, -1.35);
+      const m = measureLoudness(pcm);
+      after = { lufs: m.lufs, truePeakDb: m.truePeakDb };
+    }
+  }
+  checkAbort();
+  progress('fatto', 1);
+  return {
+    pcm, key,
+    analysis: {
+      key, notes, correctedNotes,
+      medianCorrectionCents: correctionValues.length ? median(correctionValues) : 0,
+      voicedRatio: voicedWeight ? voicedWeighted / voicedWeight : 0,
+    },
+    loudness: { before, after }, tail,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Chiave di cache del render                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Chiave deterministica del render: cambia se cambia qualunque cosa
+ * rilevante — settings completi (mix, Auto-Tune, scope, barre, tracce),
+ * BPM/offset/tonalità/testo (gruppi e ritornelli), volume/pan beat,
+ * tipo/volume/pan/mute/solo tracce, posizione/durata/fade/attiva/sorgente
+ * delle clip, modalità e sorgenti usate.
+ */
+export function studioCacheKey(args: {
+  project: Project; mode: string; onlyTrackId?: string; sourceIds: string[];
+}): string {
+  const p = args.project;
+  const payload = JSON.stringify({
+    v: 'sedici-studio-2.1.0',
+    mode: args.mode, onlyTrackId: args.onlyTrackId ?? null,
+    sourceIds: [...args.sourceIds].sort(),
+    beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text,
+    beatVolume: p.beatVolume, beatPan: p.beatPan,
+    studio: normalizeStudioSettings(p.studio),
+    tracks: p.tracks.map(t => ({
+      id: t.id, kind: t.kind, volume: t.volume, pan: t.pan,
+      muted: t.muted, solo: t.solo,
+      clips: t.clips.map(c => ({
+        id: c.id, sourceId: c.sourceId, start: c.start, duration: c.duration,
+        sourceStart: c.sourceStart, fadeIn: c.fadeIn, fadeOut: c.fadeOut,
+        active: c.active !== false,
+      })),
+    })),
+  });
+  // cyrb53 doppio seme: collisione trascurabile per una cache locale.
+  const hash = (seed: number) => {
+    let h1 = 0xdeadbeef ^ seed; let h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0; i < payload.length; i++) {
+      const ch = payload.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+  };
+  return `studio2:${hash(0)}${hash(0x9e3779b9)}`;
+}
+
+export { pcmDuration };

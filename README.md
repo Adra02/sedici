@@ -1,6 +1,6 @@
-# Sedici 2.0.1 — beat, blocco note e voce grezza
+# Sedici 2.1.0 — beat, blocco note e Studio automatico
 
-App Android Capacitor personale e mobile-first. Flusso semplice: **prima il beat, poi il testo, poi la registrazione**. Beat, progetti, testi, tracce e registrazioni restano in locale sul dispositivo (IndexedDB). Nessun account, nessuna community, nessun costo, nessuna chiave API nel client e nessun invio online dei testi o delle voci.
+App Android Capacitor personale e mobile-first. Flusso semplice: **prima il beat, poi il testo, poi la registrazione e Studio automatico**. Beat, progetti, testi, tracce e registrazioni restano in locale sul dispositivo (IndexedDB). Nessun account, nessuna community, nessun costo, nessuna chiave API nel client e nessun invio online dei testi o delle voci.
 
 ## Editor blocco note
 
@@ -12,28 +12,29 @@ App Android Capacitor personale e mobile-first. Flusso semplice: **prima il beat
 - Loop di gruppo con durata esatta di N barre. Import TXT/incolla con anteprima dei gruppi, aggiunta in coda o sostituzione con annulla.
 - Migrazione automatica dei progetti 1.0.0 e lettura dei backup v1 senza perdere le barre scritte.
 
-## Registra senza plugin
+## Registra + Studio automatico (unico plugin)
 
-La voce resta grezza e naturale. **Non ci sono** Auto-Tune, EQ, compressore, gate, de-esser, saturazione, riverbero, delay, doubler artificiale, pulizia AI o mix/master automatico.
+Alessandro ha sostituito la precedente scelta “senza plugin” con un unico plugin chiaro e premium: **Studio automatico**, in Registra e Strumenti. **Alessandro decide se e dove usare l’Auto-Tune**: interruttore ON/OFF, Tutto il brano / Solo ritornello / Solo strofe / Personalizzato / Nessuna barra, mappa toccabile di gruppi e singole barre e scelta per tipo traccia. Mix/master sono separati: spegnere uno non spegne necessariamente l’altro. L’analisi è automatica **sul telefono**: nessun cloud, nessuna chiave API, nessun invio online di voce o testo. Le take originali restano intoccabili; il render processato è in cache e lo stesso risultato viene usato per ascolto ed export. Con **Bypass / B · Grezzo** si confronta subito e si esporta la voce grezza.
 
-- 12 tracce predefinite (fino a 24): Voce principale, Doppia, Sporche, Adlib, Cori, Altra voce.
-- Registrazione sul beat con conto 4 battiti, loop gruppo, punch-in/out, metronomo, testo/gruppo corrente, livello microfono, avviso clipping e avviso cuffie.
-- Permesso microfono richiesto solo da Registra/Prova microfono/monitoraggio. Monitoraggio grezzo opzionale con avviso eco/feedback.
-- Correzioni latenza manuale in millisecondi, salvata sul dispositivo.
-- Take originali intoccabili in archivio separato; clip non distruttive con waveform, trascinamento, snap al battito, taglio inizio/fine, divisione al playhead, duplicazione, eliminazione con conferma, fade in/out.
-- Volume, pan, mute e solo per traccia, con ascolto aggiornato durante la riproduzione; import audio esistente su traccia alla posizione del playhead.
-- Scelta take: in loop resta attiva solo l'ultima take dello stesso giro; ogni clip può essere mutata/riattivata senza cancellare l'originale.
-- Autosave locale e recupero di tracce/clip/take alla riapertura.
+- **Auto-Tune nota per nota**: analisi pitch YIN con confidence, segmentazione in note, nota target nella scala, curve di correzione con attacco/ritorno musicali, TD-PSOLA per preservare il timbro/formanti il più possibile e protezione di consonanti, respiri e parti non intonate.
+- **Dove lo accendi tu**: l’analisi corregge nota per nota solo nelle barre/tracce scelte; non impone Auto-Tune nel ritornello e non lo rende automaticamente più forte lì. Ai confini delle barre la transizione è ammorbidita per evitare click. Doppie, sporche, adlib e cori possono avere scelte diverse.
+- **Tonalità automatica** da beat + voce e campo tonalità esistente; se l’analisi è incerta la sicurezza mostrata è bassa e la scelta è conservativa. In alternativa: nota e scala manuali (minore, maggiore, minore armonica, dorica, cromatica).
+- **Manuale semplice**: preset grandi **Naturale / Professionale / Trap forte** e quattro slider chiari — Intensità Auto-Tune, Velocità, Mix & Master, Spazio — più reset automatico. Impostazioni salvate nel progetto e nel backup.
+- **Mix dettagliato per tipo traccia**: gate/pulizia, high-pass, de-esser, EQ correttiva/presenza/aria basata su analisi spettrale, compressione, saturazione leggera, doubler/larghezza per doppie e cori, delay a tempo BPM e riverbero per sporche/adlib/ritornello, bilanciamento voce/beat e ducking leggero del beat sotto la voce.
+- **Master**: EQ leggera, glue compression, limiter lookahead con ceiling sicuro, loudness verso circa **-14 LUFS** quando possibile, picchi controllati e misure LUFS/dBTP mostrate solo se calcolate dal render reale.
+- **Prestazioni**: elaborazione offline con progresso e annullamento, cache invalidata quando cambiano clip, impostazioni, tonalità, testo/sezioni, BPM o mix. Ascolto ed export mix usano lo stesso PCM processato.
+
+Registrazione multitraccia invariata: 12 tracce predefinite (fino a 24), conto 4 battiti, loop gruppo, punch-in/out, metronomo, testo/gruppo corrente, livello microfono, avviso clipping/cuffie, monitoraggio opzionale, latenza manuale, take originali intoccabili, clip non distruttive con waveform/drag/snap/taglio/divisione/duplicazione/fade, volume/pan/mute/solo e import audio.
 
 ## Export reali
 
-- Mix completo WAV e MP3 (beat + voci con volume/pan/fade/mute/solo/tagli).
-- Sole voci WAV e MP3.
-- Stem WAV separati per ogni traccia con clip.
+- Mix completo WAV e MP3 processati con Studio automatico (oppure grezzi in bypass).
+- Sole voci WAV e MP3 processate (oppure grezze in bypass).
+- Stem WAV separati per traccia, processati con la catena del loro tipo (oppure grezzi in bypass).
 - Testo TXT.
-- Backup `.sedici.json` v2 completo: beat, testo libero, materiale, tracce, clip e registrazioni originali. L'import crea un nuovo progetto e non sovrascrive nulla; i backup v1 restano leggibili.
+- Backup `.sedici.json` v2 completo: beat, testo libero, materiale, tracce, clip, registrazioni originali e impostazioni Studio automatico. L’import crea un nuovo progetto e non sovrascrive nulla; backup v1 e progetti 2.0.x restano leggibili con Studio automatico attivo di default.
 
-L'MP3 è codificato localmente con `@breezystack/lamejs` 1.2.7 (LGPL-3.0), caricato solo quando serve. Vedi `THIRD_PARTY_LICENSES.md`.
+L’MP3 è codificato localmente con `@breezystack/lamejs` 1.2.7 (LGPL-3.0), caricato solo quando serve. Il DSP Studio automatico è codice locale del progetto, sviluppato adattando e migliorando YIN/TD-PSOLA/gate/de-esser/limiter della prima bozza; nessuna libreria DSP aggiuntiva e nessun plugin commerciale/crackato. Vedi `THIRD_PARTY_LICENSES.md`.
 
 ## Beat, progetti e strumenti
 
@@ -50,6 +51,7 @@ L'MP3 è codificato localmente con `@breezystack/lamejs` 1.2.7 (LGPL-3.0), caric
 - Nel loop di registrazione il passaggio tra una take e la successiva può avere un piccolo stacco dovuto a MediaRecorder.
 - Dati solo locali: prima di disinstallare o cambiare telefono fare il backup completo. Il backup JSON con audio in base64 è più grande degli originali (~+33%).
 - Export lunghi con molte tracce richiedono memoria: se il telefono è quasi pieno, liberare spazio ed esportare stem separati.
+- Studio automatico è analisi locale, non cloud AI e non è identico a plugin commerciali a pagamento: qualità finale, latenza e comportamento del microfono vanno provati sul telefono e con la voce reale. Se la tonalità rilevata ha bassa sicurezza, sceglierla manualmente.
 
 ## Sviluppo e Android
 
@@ -60,7 +62,7 @@ npm run build
 npm run preview
 ```
 
-Package Android invariato: `app.sedici.rap`. Versione app 2.0.0; il workflow GitHub imposta `versionCode 2`, `versionName "2.0.0"` e dichiara nel manifest `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`. Capacitor chiede il permesso runtime quando la WebView richiede il microfono.
+Package Android invariato: `app.sedici.rap`. Versione app 2.1.0; il workflow GitHub imposta `versionCode 4`, `versionName "2.1.0"` e dichiara nel manifest `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`. Capacitor chiede il permesso runtime quando la WebView richiede il microfono.
 
 La chiave di firma non sta nel repository. Il workflow usa il secret opzionale `ANDROID_DEBUG_KEYSTORE_B64`; senza secret GitHub genera una chiave debug del runner. Per aggiornare sopra la 1.0.0 senza disinstallare, la firma deve coincidere con quella dell'APK installato: verificare prima della pubblicazione e, in caso contrario, far fare backup completo prima di un'eventuale reinstallazione.
 
@@ -69,9 +71,11 @@ La chiave di firma non sta nel repository. Il workflow usa il secret opzionale `
 - `src/App.tsx` — home, libreria beat e progetti
 - `src/Studio.tsx` — Beat / Scrivi / Registra / Strumenti, player e multitraccia
 - `src/core.ts` — modello, parser testo libero, migrazione, rime, clip, backup v2/v1
-- `src/audio.ts` — mix grezzo PCM, export WAV/MP3
+- `src/audio.ts` — mix PCM grezzo/bypass, export WAV/MP3
+- `src/studioFx.ts` — Studio automatico: pitch/nota per nota, tonalità, mix per traccia, master LUFS/limiter, render cacheabile
+- `src/studioFx.test.ts` — test DSP sintetici Auto-Tune/tonalità/mix/master/bypass
 - `src/files.ts` — download/condivisione file nativa
 - `src/db.ts` — IndexedDB v4 (`beats`, `projects`, `versions`, `recordings`)
 - `src/rimario.ts` — inglesismi curati e dataset italiano lazy
 - `src/core.test.ts` — test parser/migrazione/audio/export/backup
-- `screenshots/v2-*.png` — screenshot mobile 390×844 con dati di prova
+- `screenshots/v21-*.png` — screenshot mobile 390×844 Studio automatico con dati di prova; `screenshots/v2-*.png` — schermate V2

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   AudioSource, Beat, Project, defaultTracks, duplicateProject, emptyMaterial, estimateBpm, filterBeats,
-  filterProjects, normalizeBeat, normalizeProject, parseBackup, parseLyrics, peaks, uid,
+  defaultStudioSettings, filterProjects, normalizeBeat, normalizeProject, parseBackup, parseLyrics, peaks, uid,
 } from './core';
 import Studio from './Studio';
 import * as db from './db';
@@ -59,7 +59,7 @@ function App() {
     const now = Date.now();
     const p: Project = {
       id: uid(), title: b.name.replace(/\.[^.]+$/, ''), beatId: b.id, bpm: b.bpm, offset: 0, key: '',
-      text: '[Strofa]\n', material: emptyMaterial(), tracks: defaultTracks(), beatVolume: 0.9, beatPan: 0,
+      text: '[Strofa]\n', material: emptyMaterial(), tracks: defaultTracks(), beatVolume: 0.9, beatPan: 0, studio: defaultStudioSettings(),
       createdAt: now, updatedAt: now,
     };
     await db.put(p); await load(); setOpen(p.id);
@@ -116,8 +116,8 @@ function App() {
           <div className="brand-mark" aria-hidden="true">16</div>
           <p className="eyebrow">Studio personale · sul tuo telefono</p>
           <h1>Sedici</h1>
-          <p className="hero-copy">Carica il beat. Scrivi come in un blocco note. Registra voce, doppie e sporche senza plugin.</p>
-          <div className="flow" aria-label="Flusso di lavoro"><span>1 Beat</span><i>→</i><span>2 Scrivi</span><i>→</i><span>3 Registra</span></div>
+          <p className="hero-copy">Carica il beat. Scrivi come in un blocco note. Registra voce, doppie e sporche con Studio automatico: Auto-Tune, mix e master sul telefono.</p>
+          <div className="flow" aria-label="Flusso di lavoro"><span>1 Beat</span><i>→</i><span>2 Scrivi</span><i>→</i><span>3 Registra + Studio</span></div>
           <div className="stats">
             <span><strong>{beats.length}</strong> beat</span><span><strong>{projects.length}</strong> {projects.length === 1 ? 'progetto' : 'progetti'}</span>
             <span><strong>{beats.filter(b => b.favorite).length}</strong> {beats.filter(b => b.favorite).length === 1 ? 'preferito' : 'preferiti'}</span>
@@ -197,7 +197,7 @@ function App() {
             </article>;
           })}</div>
         </>}
-        <footer className="hint center">Dati locali · nessun account · nessun costo · voce grezza senza plugin</footer>
+        <footer className="hint center">Dati locali · nessun account · nessun costo · originali intoccabili · Studio automatico locale</footer>
       </>}
   </main>;
 }

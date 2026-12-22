@@ -23,3 +23,7 @@ Lista curata in `src/rimario.ts` per questo progetto; nessuna fonte esterna copi
 - Progetto LAME: https://lame.sourceforge.io/ (sito storico indicato nel file LICENSE del pacchetto: lame.sourceforge.net)
 
 Il pacchetto è usato senza modifiche come libreria separata caricata dinamicamente solo per l'export MP3. Il suo file `LICENSE` resta nel pacchetto npm e il codice sorgente dell'app è nel repository pubblico Sedici.
+
+## Studio automatico DSP
+
+Il motore in `src/studioFx.ts` è codice locale del progetto Sedici: analisi pitch YIN, segmentazione note, TD-PSOLA, gate/de-esser/EQ/compressione/saturazione/delay/riverbero, loudness e limiter sono implementati nel repository, adattando e migliorando la prima bozza DSP del progetto. Nessuna libreria DSP aggiuntiva, nessun plugin commerciale o crackato, nessun servizio cloud e nessun costo.

@@ -8,9 +8,72 @@ export type Track = {
   id: string; name: string; kind: TrackKind; color: string; volume: number; pan: number;
   muted: boolean; solo: boolean; clips: Clip[];
 };
+export type StudioPreset = 'naturale' | 'professionale' | 'trap';
+export type StudioScale = 'minore' | 'maggiore' | 'minore-armonica' | 'dorica' | 'cromatica';
+export type AutotuneScope = 'tutto' | 'ritornello' | 'strofe' | 'personalizzato' | 'nessuna';
+export type StudioSettings = {
+  /** Mix & master automatici. Separati dall'Auto-Tune: uno può restare attivo senza l'altro. */
+  enabled: boolean; preset: StudioPreset;
+  /** Alessandro decide se e dove usare l'Auto-Tune: mai imposto ovunque. */
+  autotuneEnabled: boolean; autotuneScope: AutotuneScope; autotuneBars: number[];
+  autotuneTracks: Record<TrackKind, boolean>;
+  tuneAmount: number; tuneSpeed: number; mixMaster: number; space: number;
+  keyMode: 'automatica' | 'manuale'; root: number; scale: StudioScale;
+};
+export const STUDIO_PRESETS: Record<StudioPreset, Omit<StudioSettings, 'enabled' | 'preset' | 'autotuneEnabled' | 'autotuneScope' | 'autotuneBars' | 'autotuneTracks' | 'keyMode' | 'root' | 'scale'>> = {
+  naturale: { tuneAmount: 0.72, tuneSpeed: 0.38, mixMaster: 0.62, space: 0.28 },
+  professionale: { tuneAmount: 0.92, tuneSpeed: 0.68, mixMaster: 0.85, space: 0.45 },
+  trap: { tuneAmount: 1, tuneSpeed: 0.96, mixMaster: 0.92, space: 0.58 },
+};
+export const defaultAutotuneTracks = (): Record<TrackKind, boolean> => ({
+  'Voce principale': true, Doppia: true, Sporche: true, Adlib: true, Cori: true, 'Altra voce': true,
+});
+export const defaultStudioSettings = (): StudioSettings => ({
+  enabled: true, preset: 'professionale', ...STUDIO_PRESETS.professionale,
+  autotuneEnabled: true, autotuneScope: 'tutto', autotuneBars: [], autotuneTracks: defaultAutotuneTracks(),
+  keyMode: 'automatica', root: 9, scale: 'minore',
+});
+/** True solo dove Alessandro ha deciso di accendere l'Auto-Tune. */
+export function autotuneActiveAt(settings: StudioSettings, section: string, bar: number, kind?: TrackKind): boolean {
+  if (!settings.autotuneEnabled) return false;
+  if (kind && settings.autotuneTracks?.[kind] === false) return false;
+  const chorus = /^ritornello(?:\s*\d+)?$/i.test(section.trim());
+  switch (settings.autotuneScope) {
+    case 'tutto': return true;
+    case 'ritornello': return chorus;
+    case 'strofe': return !chorus;
+    case 'personalizzato': return settings.autotuneBars.includes(bar);
+    case 'nessuna': return false;
+  }
+}
+export function normalizeStudioSettings(input?: Partial<StudioSettings> | null): StudioSettings {
+  const d = defaultStudioSettings();
+  const preset = input?.preset && input.preset in STUDIO_PRESETS ? input.preset : d.preset;
+  const clamp01 = (v: unknown, fallback: number) => Math.min(1, Math.max(0, finite(v, fallback)));
+  const scales: StudioScale[] = ['minore', 'maggiore', 'minore-armonica', 'dorica', 'cromatica'];
+  const scopes: AutotuneScope[] = ['tutto', 'ritornello', 'strofe', 'personalizzato', 'nessuna'];
+  const trackDefaults = defaultAutotuneTracks();
+  return {
+    enabled: input?.enabled !== false, preset,
+    autotuneEnabled: input?.autotuneEnabled !== false,
+    autotuneScope: input?.autotuneScope && scopes.includes(input.autotuneScope) ? input.autotuneScope : d.autotuneScope,
+    autotuneBars: [...new Set((Array.isArray(input?.autotuneBars) ? input.autotuneBars : [])
+      .map(v => Math.round(finite(v, 0))).filter(v => v > 0))].sort((a, b) => a - b),
+    autotuneTracks: Object.fromEntries(Object.entries(trackDefaults)
+      .map(([kind, fallback]) => [kind, input?.autotuneTracks?.[kind as TrackKind] !== false && fallback])) as Record<TrackKind, boolean>,
+    tuneAmount: clamp01(input?.tuneAmount, STUDIO_PRESETS[preset].tuneAmount),
+    tuneSpeed: clamp01(input?.tuneSpeed, STUDIO_PRESETS[preset].tuneSpeed),
+    mixMaster: clamp01(input?.mixMaster, STUDIO_PRESETS[preset].mixMaster),
+    space: clamp01(input?.space, STUDIO_PRESETS[preset].space),
+    keyMode: input?.keyMode === 'manuale' ? 'manuale' : 'automatica',
+    root: ((Math.round(finite(input?.root, d.root)) % 12) + 12) % 12,
+    scale: input?.scale && scales.includes(input.scale) ? input.scale : d.scale,
+  };
+}
 export type Project = {
   id: string; title: string; beatId: string; bpm: number; offset: number; key: string;
   text: string; material: Material; tracks: Track[]; beatVolume: number; beatPan: number;
+  studio: StudioSettings;
   createdAt: number; updatedAt: number;
 };
 export type Beat = {
@@ -71,6 +134,7 @@ export function normalizeProject(input: LegacyProject): Project {
     material: { ...emptyMaterial(), ...(input.material ?? {}) }, tracks,
     beatVolume: Math.min(1.5, Math.max(0, finite(input.beatVolume, 0.9))),
     beatPan: Math.min(1, Math.max(-1, finite(input.beatPan, 0))),
+    studio: normalizeStudioSettings(input.studio),
     createdAt: input.createdAt ?? now, updatedAt: input.updatedAt ?? input.createdAt ?? now,
   };
 }
