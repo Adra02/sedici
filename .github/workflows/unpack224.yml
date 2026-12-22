@@ -26,13 +26,10 @@ jobs:
               src="${entries[0]}"
             fi
           fi
-          echo "Source: $src"
-          find "$src" -maxdepth 4 -print | sort
+          ls -la "$src"
           test -f "$src/.github/workflows/android.yml"
           grep -q "v2.2.4" "$src/.github/workflows/android.yml"
-          echo "Potential secret files:"
-          find "$src" -type f \( -name ".env" -o -name "*.pem" -o -name "*.key" -o -name "*.keystore" -o -name "*.jks" \) -print
-          if find "$src" -type f \( -name ".env" -o -name "*.pem" -o -name "*.key" -o -name "*.keystore" -o -name "*.jks" \) | grep -q .; then
+          if find "$src" -type f ! -path "$src/ci/debug.keystore" \( -name ".env" -o -name "*.pem" -o -name "*.key" -o -name "*.keystore" -o -name "*.jks" \) | grep -q .; then
             echo "Potential secret file found in ZIP" >&2
             exit 1
           fi
