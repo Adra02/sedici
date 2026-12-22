@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -43,6 +43,12 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk sedici.apk
           sha256sum sedici.apk | tee sedici.apk.sha256
           ls -lh sedici.apk
+      - name: Pubblica APK nella release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v1.0.0 >/dev/null 2>&1 || gh release create v1.0.0 --title "Sedici 1.0.0" --notes "Prima versione Android di Sedici, senza registrazione."
+          gh release upload v1.0.0 sedici.apk sedici.apk.sha256 --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: sedici-apk
