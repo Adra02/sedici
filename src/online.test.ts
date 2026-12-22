@@ -12,11 +12,11 @@ describe('produzione online ZENO',()=>{
     expect(wf).toContain('android.permission.INTERNET'); expect(wf).toContain('android.permission.ACCESS_NETWORK_STATE');
   });
   it('mock trasporto: crea, carica chunk binario, retry rete, stato done',async()=>{
-    const calls:any[]=[];let creates=0;
+    const calls:any[]=[];let creates=0,chunks=0;
     __setOnlineTransportForTests(async(path,init)=>{
       calls.push([path,init.method,init.blob?.size,(init.json as any)?.filename]);
       if(path==='/api/jobs'){creates++;if(creates===1)throw new Error('Failed to fetch');return{status:201,data:{jobId:'job-1',chunks:2,chunkBytes:4}}}
-      if(path.includes('action=chunk'))return{status:200,data:{received:1}};
+      if(path.includes('action=chunk'))return{status:200,data:{received:++chunks}};
       if(path.includes('action=start'))return{status:202,data:{}};
       return{status:200,data:{id:'job-1',status:'done',ratio:1,phase:'Pronta',outputs:{final:true},updatedAt:Date.now()}};
     });

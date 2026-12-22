@@ -59,15 +59,21 @@ export async function produceOnline(args:{file:File;settings:RemixSettings;lyric
     const created=await api('/api/jobs',{method:'POST',signal,headers:{'content-type':'application/json'},json:{filename:file.name,size:file.size,settings,lyrics,keyText}});
     jobId=created.jobId;onJobId?.(jobId);try{localStorage.setItem(JOB_KEY,JSON.stringify({fp,jobId,at:Date.now()}))}catch{}
     const chunkBytes=created.chunkBytes as number;
-    for(let n=0;n<created.chunks;n++){
-      if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
-      const part=file.slice(n*chunkBytes,Math.min(file.size,(n+1)*chunkBytes));
-      await api(`/api/jobs/${jobId}?action=chunk&n=${n}`,{method:'POST',signal,headers:{'content-type':'application/octet-stream'},blob:part});
-      onProgress(.08*(n+1)/created.chunks,`Carico la demo online · blocco ${n+1}/${created.chunks}`);
+    let received=0;
+    for(let round=0;round<12&&received<created.chunks;round++){
+      for(let n=0;n<created.chunks;n++){
+        if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
+        const part=file.slice(n*chunkBytes,Math.min(file.size,(n+1)*chunkBytes));
+        const ack=await api(`/api/jobs/${jobId}?action=chunk&n=${n}`,{method:'POST',signal,headers:{'content-type':'application/octet-stream'},blob:part});
+        received=Math.max(received,Number(ack?.received??(n+1)));
+        onProgress(.08*Math.min(1,received/created.chunks),`Carico la demo online · blocco ${Math.min(created.chunks,received||n+1)}/${created.chunks}`);
+        if(received>=created.chunks)break;
+      }
+      if(received<created.chunks)await sleep(3000,signal);
     }
     for(let attempt=0;;attempt++){
       try{await api(`/api/jobs/${jobId}?action=start`,{method:'POST',signal});break}
-      catch(e:any){if(attempt>=10||!/Upload incompleto/i.test(String(e?.message||e)))throw e;onProgress(.085,'Server: confermo i blocchi caricati');await sleep(3000,signal)}
+      catch(e:any){if(attempt>=40||!/Upload incompleto/i.test(String(e?.message||e)))throw e;onProgress(.085,'Server: confermo i blocchi caricati');await sleep(5000,signal)}
     }
   }
   onProgress(.09,'In coda sul server gratuito: puoi uscire da ZENO');
