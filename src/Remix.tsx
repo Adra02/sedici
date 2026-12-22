@@ -18,7 +18,8 @@ import {
 } from './separation';
 import { detectKey, measureLoudness, renderStudioMix, type StudioAnalysis } from './studioFx';
 import ProductionChoices from './ProductionChoices';
-import { generateProductionLayers, type ProductionLayers } from './production';
+import { generateProductionLayersAsync, type ProductionLayers } from './production';
+import { currentMemoryPlan, isMemoryError, yieldToUi } from './memory';
 import { analyzeFinalExport, type FinalExportAnalysis } from './enhancements';
 import { deliverFile, deliverFiles, safeName } from './files';
 import * as db from './db';
@@ -31,7 +32,7 @@ type RemixResult = {
   bpm: number; bpmConfidence: number; keyLabel: string; analysis: StudioAnalysis;
   loudness: { lufs: number; truePeakDb: number }; alignment?: TakeAlignment;
   notes: string[]; layers?: ProductionLayers; layerUrls?: Record<string,string>;
-  versions?: { preset: StudioPreset; label: string; pcm: Pcm; url: string }[];
+  versions?: { preset: StudioPreset; label: string; pcm: Pcm; url: string }[]; safeMode?: boolean;
   finalCheck?: FinalExportAnalysis; stale?: boolean;
   settings: RemixSettings; lyrics: string; keyText: string; separated: boolean;
   selectedPreset: StudioPreset;
@@ -73,8 +74,9 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
   const [savingProject, setSavingProject] = useState(false);
   const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>({});
   const [training, setTraining] = useState<VoiceTrainingProfile>(emptyVoiceTraining());
+  const [checkpoint, setCheckpoint] = useState<string>();
   const abortRef = useRef<AbortController>();
-  const initialLoadedRef = useRef<File>(); const loadTokenRef=useRef(0); const loadedRef=useRef<LoadedTrack>(); loadedRef.current=loaded; const resultRef=useRef<RemixResult>(); resultRef.current=result; const savingPromiseRef=useRef<Promise<string | undefined>>();
+  const initialLoadedRef = useRef<File>(); const loadTokenRef=useRef(0); const loadedRef=useRef<LoadedTrack>(); loadedRef.current=loaded; const resultRef=useRef<RemixResult>(); resultRef.current=result; const savingPromiseRef=useRef<Promise<string | undefined>>(); const layerSourcesRef=useRef(new Map<string,Map<string,Pcm>>());
   const parsed = useMemo(() => parseLyrics(lyrics), [lyrics]);
   const resultSettingsRef = useRef<string>();
   useEffect(() => {
@@ -89,6 +91,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
 
   useEffect(() => {
     setTraining(loadVoiceTrainingLocal());
+    try { const c=localStorage.getItem('zeno-demo-checkpoint'); if(c) setCheckpoint(c); } catch {}
     return () => {
       abortRef.current?.abort();
       if (loadedRef.current) URL.revokeObjectURL(loadedRef.current.url);
@@ -208,7 +211,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       const next = groupAnchors.find(a => (a.groupIndex ?? 0) > g.index);
       return anchor ? { start: anchor.time, end: next?.time ?? duration } : { start: 0, end: 0 };
     }).filter(r => r.end > r.start);
-    const layers = generateProductionLayers({
+    const layers = await generateProductionLayersAsync({ signal,
       vocal: separation.vocals, key, settings: activeSettings.production, bpm, alignment, chorusRanges,
     });
     const layerSources = new Map<string, Pcm>([[sourceId, separation.vocals]]);
@@ -229,40 +232,24 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       originalTrack.clips = [{ id: uid(), sourceId: originalId, name: 'Originale demo', start: 0, duration, sourceStart: 0, fadeIn: 0, fadeOut: 0, active: true }];
       project.tracks.push(originalTrack);
     }
-    (project as Project & { _layerSources?: Map<string,Pcm> })._layerSources = layerSources;
+    layerSourcesRef.current.set(project.id, layerSources);
     setProgress({ ratio: 0.94, phase: 'Effetti, Auto-Tune solo voce, mix e master' });
     const rendered = await renderStudioMix({
       project, beat: separation.beat, sources: layerSources,
       duration, mode: 'mix', signal,
       onProgress: p => setProgress({ ratio: 0.94 + p.ratio * 0.04, phase: `Produzione · ${p.phase}` }),
     });
-    const versions: NonNullable<RemixResult['versions']> = [];
-    for (const [index, preset] of (['naturale','professionale','trap'] as StudioPreset[]).entries()) {
-      if (signal?.aborted) throw new DOMException('Elaborazione annullata', 'AbortError');
-      setProgress({ ratio: 0.98 + index * 0.005, phase: `Preparo versione ${preset === 'trap' ? 'Trap forte' : preset}` });
-      if (preset === activeSettings.preset) {
-        versions.push({ preset, label: preset === 'trap' ? 'Trap forte' : preset[0].toUpperCase()+preset.slice(1), pcm: rendered.pcm, url: URL.createObjectURL(encodeWav(rendered.pcm)) });
-      } else {
-        const altProject = structuredClone(project) as Project & { _layerSources?: unknown };
-        delete altProject._layerSources;
-        altProject.studio = { ...altProject.studio, preset, ...STUDIO_PRESETS[preset], production: activeSettings.production };
-        const alt = await renderStudioMix({
-          project: altProject, beat: separation.beat, sources: layerSources, duration, mode: 'mix', signal,
-          onProgress: p => setProgress({ ratio: 0.98 + index * 0.005 + p.ratio * 0.004, phase: `Versione ${preset} · ${p.phase}` }),
-        });
-        versions.push({ preset, label: preset === 'trap' ? 'Trap forte' : preset[0].toUpperCase()+preset.slice(1), pcm: alt.pcm, url: URL.createObjectURL(encodeWav(alt.pcm)) });
-      }
-    }
-    const voicesForCheck = snapshot.separated ? sumPcm([
-      { pcm: separation.vocals, gain: activeSettings.voiceBalance },
-      ...(activeSettings.production.doubles ? [{ pcm: layers.doubles, gain: 0.9 }] : []),
-      ...(activeSettings.production.sporche ? [{ pcm: layers.sporche, gain: 0.95 }] : []),
-      ...(activeSettings.production.harmonies ? [{ pcm: layers.harmonies, gain: 0.9 }] : []),
-    ]) : undefined;
-    const beatForCheck = sumPcm([{ pcm: separation.beat, gain: activeSettings.beatBalance }]);
+    // Una sola versione in RAM: le altre si creano on-demand quando
+    // Alessandro le chiede, sostituendo l'alternativa precedente.
+    const versions: NonNullable<RemixResult['versions']> = [{
+      preset: activeSettings.preset,
+      label: activeSettings.preset === 'trap' ? 'Trap forte' : activeSettings.preset[0].toUpperCase()+activeSettings.preset.slice(1),
+      pcm: rendered.pcm, url: URL.createObjectURL(encodeWav(rendered.pcm)),
+    }];
+    await yieldToUi();
     const finalCheck = activeSettings.production.finalCheck ? analyzeFinalExport({
-      mix: rendered.pcm, voices: voicesForCheck, beat: beatForCheck, missingSources: 0,
-      expectedDuration: duration,
+      mix: rendered.pcm, voices: snapshot.separated ? separation.vocals : undefined,
+      beat: separation.beat, missingSources: 0, expectedDuration: duration,
     }) : undefined;
     const old = resultRef.current;
     if (old) [old.finalUrl, old.vocalsUrl, old.beatUrl, ...Object.values(old.layerUrls ?? {}),
@@ -270,20 +257,15 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       .forEach(u => { if (u !== loaded.url) URL.revokeObjectURL(u); });
     setResult({
       separation, finalPcm: rendered.pcm,
-      finalUrl: URL.createObjectURL(encodeWav(rendered.pcm)),
-      vocalsUrl: URL.createObjectURL(encodeWav(separation.vocals)),
-      beatUrl: URL.createObjectURL(encodeWav(separation.beat)),
+      finalUrl: versions[0].url,
+      vocalsUrl: '', beatUrl: '',
       project, sourceId, bpm, bpmConfidence: bpmInfo.confidence,
       keyLabel: `${rendered.key.label} · ${Math.round(rendered.key.confidence * 100)}%`,
       analysis: rendered.analysis, loudness: rendered.loudness.after,
       alignment, notes, layers, versions, finalCheck,
       settings: activeSettings, lyrics, keyText, separated: snapshot.separated,
       selectedPreset: activeSettings.preset,
-      layerUrls: {
-        ...(activeSettings.production.doubles ? { doppie: URL.createObjectURL(encodeWav(layers.doubles)) } : {}),
-        ...(activeSettings.production.sporche ? { sporche: URL.createObjectURL(encodeWav(layers.sporche)) } : {}),
-        ...(activeSettings.production.harmonies ? { armonie: URL.createObjectURL(encodeWav(layers.harmonies)) } : {}),
-      },
+      layerUrls: {}, safeMode: currentMemoryPlan(duration, separation.vocals.sampleRate).safe,
     });
     resultSettingsRef.current = snapshot.settingsKey;
     notice(snapshot.separated
@@ -308,12 +290,17 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       throw new Error('Per Auto-Tune solo su strofe/ritornello serve il riconoscimento testo offline dell’app Android.');
     setBusy(true);
     abortRef.current = new AbortController();
+    const plan = currentMemoryPlan(loaded.duration, loaded.pcm.sampleRate || 44100);
+    try { localStorage.setItem('zeno-demo-checkpoint', JSON.stringify({ file: loaded.file.name, duration: loaded.duration, at: Date.now(), safe: plan.safe })); } catch {}
+    if (plan.safe) notice(`Modalità sicura memoria attiva (${plan.reason}): una versione alla volta, stem creati solo quando li ascolti/esporti. Qualità e spunte restano le tue.`);
     try {
+      if (!loaded.pcm.channels[0]?.length) await loadFile(loaded.file);
+      const loadedNow = loadedRef.current!;
       if (!snapshot.separated) {
         setProgress({ ratio: 0.05, phase: 'Preparo master sulla demo originale' });
-        const silent: Pcm = { sampleRate: loaded.pcm.sampleRate, channels: loaded.pcm.channels.map(c => new Float32Array(c.length)) };
+        const silent: Pcm = { sampleRate: loadedNow.pcm.sampleRate, channels: [new Float32Array(0), new Float32Array(0)] };
         const separation: SeparationResult = {
-          vocals: silent, beat: loaded.pcm, original441: loaded.pcm, cacheKey: 'no-separation', chunks: 0, reusedChunks: 0, engine: 'Nessuna separazione scelta',
+          vocals: silent, beat: loadedNow.pcm, original441: loadedNow.pcm, cacheKey: 'no-separation', chunks: 0, reusedChunks: 0, engine: 'Nessuna separazione scelta',
           metrics: { vocalEnergyRatio: 0, beatEnergyRatio: 1, correlation: 0, reconstructionError: 0, vocalPeak: 0, beatPeak: 1, warnings: ['Separazione spenta: non creo doppie/sporche/armonie e non metto Auto-Tune sul beat. Applico solo master e controllo finale scelti alla demo originale.'] },
         };
         const safeSettings: RemixSettings = {
@@ -330,13 +317,19 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       setProgress({ ratio: 0.01, phase: 'Preparo i modelli offline sul telefono' });
       await prepareSeparationModel();
       const separation = await separateTrack({
-        pcm: loaded.pcm, quality: activeSettings.quality, signal: abortRef.current.signal,
+        pcm: loadedNow.pcm, quality: activeSettings.quality, signal: abortRef.current.signal,
         onProgress: (ratio, phase) => setProgress({ ratio: ratio * 0.88, phase }),
       });
+      // Libera la copia caricata: separati/originale441 bastano; se rifai,
+      // ZENO ricarica dal file invece di tenere due demo complete in RAM.
+      if (loadedNow.pcm !== separation.original441) setLoaded({ ...loadedNow, pcm: { sampleRate: loadedNow.pcm.sampleRate, channels: [new Float32Array(0), new Float32Array(0)] } });
+      await yieldToUi();
       await renderFromSeparation(separation, undefined, activeSettings, snapshot);
+      try { localStorage.removeItem('zeno-demo-checkpoint'); setCheckpoint(undefined); } catch {}
     } catch (e) {
-      if ((e as Error)?.name !== 'AbortError') throw e;
-      notice('Elaborazione annullata. Originale intatto; i blocchi separati restano in cache per riprendere più veloce.');
+      if ((e as Error)?.name === 'AbortError') notice('Elaborazione annullata. Originale intatto; i blocchi separati restano in cache per riprendere più veloce.');
+      else if (isMemoryError(e)) throw new Error('Memoria del telefono esaurita durante la produzione. Ho salvato il punto di ripresa: chiudi altre app, riapri ZENO e riprova; userò la modalità sicura con una versione alla volta e stem solo su richiesta. Originale intatto.');
+      else throw e;
     } finally { setBusy(false); setProgress(undefined); }
   }
 
@@ -356,38 +349,59 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     } finally { setBusy(false); setProgress(undefined); }
   }
 
-  function chooseVersion(preset: StudioPreset) {
-    setResult(current => {
-      if (!current) return current;
-      const version = current.versions?.find(v => v.preset === preset);
-      if (!version) return current;
-      const project = structuredClone(current.project) as Project & { _layerSources?: unknown };
-      const layerSources = (current.project as Project & { _layerSources?: Map<string,Pcm> })._layerSources;
-      project.studio = {
-        ...project.studio, preset, ...STUDIO_PRESETS[preset],
-        production: current.settings.production,
-      };
-      (project as Project & { _layerSources?: Map<string,Pcm> })._layerSources = layerSources;
-      const measured = measureLoudness(version.pcm);
-      const voices = current.separated && current.layers ? sumPcm([
-        { pcm: current.separation.vocals, gain: current.settings.voiceBalance },
-        ...(current.settings.production.doubles ? [{ pcm: current.layers.doubles, gain: 0.9 }] : []),
-        ...(current.settings.production.sporche ? [{ pcm: current.layers.sporche, gain: 0.95 }] : []),
-        ...(current.settings.production.harmonies ? [{ pcm: current.layers.harmonies, gain: 0.9 }] : []),
-      ]) : undefined;
+  async function chooseVersion(preset: StudioPreset) {
+    const current = resultRef.current;
+    if (!current || busy || current.selectedPreset === preset) return;
+    let version = current.versions?.find(v => v.preset === preset);
+    if (!version) {
+      setBusy(true); abortRef.current = new AbortController();
+      try {
+        setProgress({ ratio: 0.1, phase: `Preparo solo la versione ${preset === 'trap' ? 'Trap forte' : preset}` });
+        const altProject = structuredClone(current.project);
+        altProject.studio = { ...altProject.studio, preset, ...STUDIO_PRESETS[preset], production: current.settings.production };
+        const sources = layerSourcesRef.current.get(current.project.id) ?? new Map();
+        const alt = await renderStudioMix({
+          project: altProject, beat: current.separation.beat, sources,
+          duration: pcmDuration(current.separation.beat), mode: 'mix', signal: abortRef.current.signal,
+          onProgress: p => setProgress({ ratio: 0.1 + p.ratio * 0.85, phase: `Versione ${preset} · ${p.phase}` }),
+        });
+        version = { preset, label: preset === 'trap' ? 'Trap forte' : preset[0].toUpperCase()+preset.slice(1), pcm: alt.pcm, url: URL.createObjectURL(encodeWav(alt.pcm)) };
+        // Tieni scelta precedente + nuova alternativa: mai tre mix completi.
+        const keep = current.versions?.find(v => v.preset === current.selectedPreset);
+        current.versions?.forEach(v => { if (v !== keep && v.url !== current.finalUrl) URL.revokeObjectURL(v.url); });
+        current.versions = [...(keep ? [keep] : []), version];
+      } finally { setBusy(false); setProgress(undefined); }
+    }
+    const chosen = version;
+    setResult(cur => {
+      if (!cur) return cur;
+      const project = structuredClone(cur.project);
+      project.studio = { ...project.studio, preset, ...STUDIO_PRESETS[preset], production: cur.settings.production };
+      const measured = measureLoudness(chosen.pcm);
       return {
-        ...current, project, finalPcm: version.pcm, finalUrl: version.url,
-        selectedPreset: preset,
-        settings: { ...current.settings, preset, ...STUDIO_PRESETS[preset] },
+        ...cur, project, versions: current.versions, finalPcm: chosen.pcm, finalUrl: chosen.url,
+        selectedPreset: preset, settings: { ...cur.settings, preset, ...STUDIO_PRESETS[preset] },
         loudness: { lufs: measured.lufs, truePeakDb: measured.truePeakDb },
-        finalCheck: current.settings.production.finalCheck ? analyzeFinalExport({
-          mix: version.pcm, voices,
-          beat: sumPcm([{ pcm: current.separation.beat, gain: current.settings.beatBalance }]),
-          missingSources: 0, expectedDuration: pcmDuration(current.separation.beat),
+        finalCheck: cur.settings.production.finalCheck ? analyzeFinalExport({
+          mix: chosen.pcm, voices: cur.separated ? cur.separation.vocals : undefined,
+          beat: cur.separation.beat, missingSources: 0, expectedDuration: pcmDuration(cur.separation.beat),
         }) : undefined,
       };
     });
     notice(`Versione ${preset === 'trap' ? 'Trap forte' : preset} scelta per export e progetto modificabile.`);
+  }
+  function lazyAudioUrl(kind: 'vocals'|'beat'|'doppie'|'sporche'|'armonie') {
+    const current = resultRef.current; if (!current) return;
+    const pcm = kind === 'vocals' ? current.separation.vocals : kind === 'beat' ? current.separation.beat : kind==='doppie'?current.layers?.doubles:kind==='sporche'?current.layers?.sporche:current.layers?.harmonies;
+    if (!pcm?.channels[0]?.length) return;
+    const url = URL.createObjectURL(encodeWav(pcm));
+    setResult(cur => {
+      if (!cur) return cur;
+      if (kind === 'vocals') { if (cur.vocalsUrl) URL.revokeObjectURL(cur.vocalsUrl); return { ...cur, vocalsUrl: url }; }
+      if (kind === 'beat') { if (cur.beatUrl) URL.revokeObjectURL(cur.beatUrl); return { ...cur, beatUrl: url }; }
+      const old = cur.layerUrls?.[kind]; if (old) URL.revokeObjectURL(old);
+      return { ...cur, layerUrls: { ...(cur.layerUrls ?? {}), [kind]: url } };
+    });
   }
 
   async function saveAsProject(openAfter = false, auto = false): Promise<string | undefined> {
@@ -403,8 +417,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       setSavingProject(true);
       try {
         if (current.savedProjectId && current.savedBeatId && current.savedSourceRemap) {
-          const cleanProject = structuredClone(current.project) as Project & {_layerSources?: unknown};
-          delete cleanProject._layerSources;
+          const cleanProject = structuredClone(current.project);
           const project: Project = {
             ...cleanProject, id: current.savedProjectId, beatId: current.savedBeatId,
             updatedAt: Date.now(),
@@ -422,18 +435,17 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
           id: beatId,
           name: `${loadedNow.file.name.replace(/\.[^.]+$/, '')} · ${current.separated ? 'beat separato' : 'demo originale'}.wav`,
           blob: encodeWav(current.separation.beat), duration: pcmDuration(current.separation.beat), bpm: current.bpm,
-          confidence: current.bpmConfidence, peaks: peaks(mono(current.separation.beat)),
+          confidence: current.bpmConfidence, peaks: peaks(current.separation.beat.channels[0]),
           favorite: false, folder: 'Demo pronte',
           tags: current.separated ? ['demo', 'separato'] : ['demo', 'originale'], createdAt: Date.now(),
         };
-        const cleanProject = structuredClone(current.project) as Project & {_layerSources?: unknown};
-        delete cleanProject._layerSources;
+        const cleanProject = structuredClone(current.project);
         const project: Project = { ...cleanProject, id: uid(), beatId, updatedAt: Date.now() };
         const sourceRemap = new Map<string,string>();
         project.tracks.forEach(t => t.clips.forEach(c => {
           if (!sourceRemap.has(c.sourceId)) sourceRemap.set(c.sourceId, uid());
         }));
-        const layerSources = (current.project as Project & { _layerSources?: Map<string,Pcm> })._layerSources;
+        const layerSources = layerSourcesRef.current.get(current.project.id);
         const added: string[] = [];
         try {
           await db.add('beats', beat);
@@ -446,9 +458,9 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
               if (added.includes(oldId)) continue;
               await db.add('recordings', {
                 id: sourceRemap.get(oldId)!, projectId: project.id, name: `${track.name}.wav`,
-                blob: encodeWav(pcm), duration: pcmDuration(pcm), peaks: peaks(mono(pcm)), createdAt: Date.now(),
+                blob: encodeWav(pcm), duration: pcmDuration(pcm), peaks: peaks(pcm.channels[0]), createdAt: Date.now(),
               });
-              added.push(oldId);
+              added.push(oldId); await yieldToUi();
             }
           }
           project.tracks.forEach(t => t.clips.forEach(c => {
@@ -510,6 +522,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       <input type="file" accept="audio/*,.wav,.mp3,.m4a,.flac" disabled={busy}
         onChange={e => { const f = e.target.files?.[0]; if (f) loadFile(f).catch(fail); e.target.value = ''; }} />
     </label>
+    {checkpoint && !result && <p className="alert">Produzione precedente interrotta: ricarica la stessa demo e premi Produci tutto. I blocchi separati in cache verranno ripresi, senza ricominciare da zero.</p>}
     {loaded && <div className="remix-original"><strong>Originale</strong><span>{fmt(loaded.duration)} · {loaded.pcm.sampleRate} Hz</span><audio controls src={loaded.url} /></div>}
 
     <ProductionChoices value={settings.production} autotune={settings.autotuneEnabled}
@@ -532,31 +545,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
             <button key={p} className={settings.preset === p ? 'on' : ''} disabled={busy}
               onClick={() => setSettings({ ...settings, preset: p, ...STUDIO_PRESETS[p] })}>{p === 'trap' ? 'Trap forte' : p[0].toUpperCase() + p.slice(1)}</button>)}
         </div>
-        <label className="switch-row"><span>Auto-Tune sulla voce separata</span>
-          <input type="checkbox" checked={settings.autotuneEnabled} disabled={busy}
-            onChange={e => setSettings({ ...settings, autotuneEnabled: e.target.checked })} /></label>
-        <label>Dove mettere Auto-Tune
-          <select value={settings.autotuneScope} disabled={busy || !settings.autotuneEnabled}
-            onChange={e => setSettings({ ...settings, autotuneScope: e.target.value as AutotuneScope })}>
-            <option value="tutto">Tutto il brano</option>
-            <option value="ritornello">Solo ritornello (serve testo)</option>
-            <option value="strofe">Solo strofe (serve testo)</option>
-            <option value="nessuna">Nessuna barra</option>
-          </select></label>
-        {([
-          ['tuneAmount', 'Intensità Auto-Tune'], ['tuneSpeed', 'Velocità Auto-Tune'],
-          ['mixMaster', 'Mix & master'], ['space', 'Spazio: delay e riverbero'],
-        ] as const).map(([key, label]) =>
-          <label key={key}>{label} · {Math.round(settings[key] * 100)}%
-            <input type="range" min="0" max="1" step="0.01" value={settings[key]} disabled={busy}
-              onChange={e => setSettings({ ...settings, [key]: Number(e.target.value) })} /></label>)}
-        <label>Volume voce · {Math.round(settings.voiceBalance * 100)}%
-          <input type="range" min="0.2" max="1.6" step="0.01" value={settings.voiceBalance} disabled={busy}
-            onChange={e => setSettings({ ...settings, voiceBalance: Number(e.target.value) })} /></label>
-        <label>Volume beat · {Math.round(settings.beatBalance * 100)}%
-          <input type="range" min="0.2" max="1.6" step="0.01" value={settings.beatBalance} disabled={busy}
-            onChange={e => setSettings({ ...settings, beatBalance: Number(e.target.value) })} /></label>
-        <small>Doppie, sporche e armonie si scelgono nella pagina “Cosa vuoi che faccia?” qui sopra.</small>
+        <small>Solo tocchi e spunte qui: quantità, Auto-Tune, effetti, mix e master li regoli dopo, a mano e con precisione, nel progetto modificabile.</small>
       </div>
 
       <div className="tool-panel">
@@ -566,9 +555,6 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
           placeholder={'[Strofa]\nprima barra\nseconda barra\n\n[Ritornello]\nbarra che si ripete'}
           onChange={e => setLyrics(e.target.value)} />
         <small>{parsed.bars ? `${parsed.bars} barre · ${parsed.groups.length} gruppi · ${parsed.sections.join(', ')}` : 'Nessun testo: va bene lo stesso.'}</small>
-        <label>Tonalità se la sai (facoltativo)
-          <input value={keyText} disabled={busy} placeholder="Es. La minore, F# minor"
-            onChange={e => setKeyText(e.target.value)} /></label>
         <p className="honest-note">Separazione onesta: voce già effettata/compressa può lasciare bleed o artefatti. {APP_NAME} non finge stem originali perfetti e non rovina l’originale.</p>
       </div>
     </div>
@@ -627,18 +613,22 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       <div className="ab-grid">
         <label>A · Originale<audio controls src={loaded?.url} /></label>
         <label>B · Traccia completa {APP_NAME}<audio controls src={result.finalUrl} /></label>
-        {result.separated && <label>Voce separata<audio controls src={result.vocalsUrl} /></label>}
-        {result.separated && <label>Beat separato<audio controls src={result.beatUrl} /></label>}
-        {result.layerUrls?.doppie && <label>Doppie L/R<audio controls src={result.layerUrls.doppie} /></label>}
-        {result.layerUrls?.sporche && <label>Sporche create<audio controls src={result.layerUrls.sporche} /></label>}
-        {result.layerUrls?.armonie && <label>Armonie / Cori<audio controls src={result.layerUrls.armonie} /></label>}
+        {result.separated && <label>Voce separata{result.vocalsUrl ? <audio controls src={result.vocalsUrl} /> : <button onClick={() => lazyAudioUrl('vocals')}>Prepara ascolto voce</button>}</label>}
+        {result.separated && <label>Beat separato{result.beatUrl ? <audio controls src={result.beatUrl} /> : <button onClick={() => lazyAudioUrl('beat')}>Prepara ascolto beat</button>}</label>}
+        {result.settings.production.doubles && <label>Doppie L/R{result.layerUrls?.doppie ? <audio controls src={result.layerUrls.doppie} /> : <button onClick={() => lazyAudioUrl('doppie')}>Prepara ascolto doppie</button>}</label>}
+        {result.settings.production.sporche && <label>Sporche create{result.layerUrls?.sporche ? <audio controls src={result.layerUrls.sporche} /> : <button onClick={() => lazyAudioUrl('sporche')}>Prepara ascolto sporche</button>}</label>}
+        {result.settings.production.harmonies && <label>Armonie / Cori{result.layerUrls?.armonies ? <audio controls src={result.layerUrls.armonies} /> : <button onClick={() => lazyAudioUrl('armonie')}>Prepara ascolto armonie</button>}</label>}
       </div>
-      {!!result.versions?.length && result.alignment?.status !== 'da-confermare' && <div className="mix-versions"><strong>Tre versioni</strong><div className="mix-version-grid">
-        {result.versions.map(v => <div className={`mix-version ${result.selectedPreset === v.preset ? 'chosen' : ''}`} key={v.preset}><strong>{v.label}</strong><audio controls src={v.url} />
-          <button disabled={busy || result.stale || result.selectedPreset === v.preset}
-            aria-pressed={result.selectedPreset === v.preset}
-            onClick={() => chooseVersion(v.preset)}>
-            {result.selectedPreset === v.preset ? 'Versione scelta' : 'Usa questa'}</button></div>)}
+      {result.alignment?.status !== 'da-confermare' && <div className="mix-versions"><strong>Tre versioni · una alla volta per non far crashare il telefono</strong><div className="mix-version-grid">
+        {(['naturale','professionale','trap'] as StudioPreset[]).map(preset => {
+          const v = result.versions?.find(x => x.preset === preset);
+          const label = preset === 'trap' ? 'Trap forte' : preset[0].toUpperCase()+preset.slice(1);
+          return <div className={`mix-version ${result.selectedPreset === preset ? 'chosen' : ''}`} key={preset}><strong>{label}</strong>
+            {v ? <audio controls src={v.url} /> : <small>Si crea solo quando la chiedi.</small>}
+            <button disabled={busy || result.stale || result.selectedPreset === preset} aria-pressed={result.selectedPreset === preset}
+              onClick={() => chooseVersion(preset).catch(fail)}>
+              {result.selectedPreset === preset ? 'Versione scelta' : v ? 'Usa questa' : 'Crea e usa questa'}</button></div>;
+        })}
       </div></div>}
       <div className="row wrap-row">
         {result.settings.production.exportWav && <button className="primary" disabled={busy || result.stale || result.alignment?.status==='da-confermare'} onClick={() => deliverFile(`${baseName}-${APP_SLUG}-demo.wav`, encodeWav(result.finalPcm)).catch(fail)}>Traccia completa WAV</button>}

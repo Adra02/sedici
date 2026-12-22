@@ -533,3 +533,8 @@ body.keyboard-open .studio{padding-bottom:24px}
   .transport-pos{flex:1 1 68px;min-width:68px}
   .transport-pos small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
+
+.plugin-control{padding:13px;border:1px solid var(--line);border-radius:19px;background:rgba(0,0,0,.24);color:var(--dim);font-weight:850}
+.plugin-control strong{color:var(--silver)} .plugin-control-row{display:grid;grid-template-columns:44px 1fr 44px;gap:8px;align-items:center;margin:8px 0}
+.plugin-control-row button{min-height:44px;font-size:22px}.plugin-control-row input{width:100%;min-height:44px;accent-color:var(--lime,#b7ff2e)}
+.plugin-control small{display:block;font-weight:600;line-height:1.3}

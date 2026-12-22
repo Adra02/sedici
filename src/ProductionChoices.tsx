@@ -1,5 +1,5 @@
 import {
-  ProductionPreset, ProductionSettings, SporcheAmount,
+  ProductionPreset, ProductionSettings,
   normalizeProductionSettings, productionPresetSettings,
 } from './core';
 
@@ -111,7 +111,7 @@ export default function ProductionChoices({
         onClick={() => {
           if (preset === s.preset && !manuallyChanged) return;
           if (preset === 'personalizzato') { onChange({ ...s, preset }); return; }
-          if (manuallyChanged && !confirm(`Usare “${label}”? Sostituisce le spunte e le quantità modificate a mano.`)) return;
+          if (manuallyChanged && !confirm(`Usare “${label}”? Sostituisce le spunte scelte a mano.`)) return;
           onChange(productionPresetSettings(preset));
         }}><strong>{label}</strong><small>{hint}</small></button>)}
     </div>
@@ -131,29 +131,19 @@ export default function ProductionChoices({
           <small>{voiceOnlyDisabled
             ? voiceHint('')
             : autotune
-              ? 'Acceso solo sulla voce. Dove, intensità, velocità e tonalità li scegli nei controlli sotto.'
+              ? 'Acceso solo sulla voce, con valori professionali automatici. Dopo la produzione lo regoli a mano come un plugin.'
               : 'Spento: la voce non viene intonata. Puoi accenderlo qui.'}</small></span>
       </label>
       {choice('doubles', 'Crea doppia voce',
         voiceHint(context === 'studio'
           ? 'Due copie della tua voce a sinistra e destra. Se non esiste già la traccia, la creo nel render e negli stem.'
           : 'Due copie della tua voce a sinistra e destra, più forti nel ritornello.'), voiceOnlyDisabled)}
-      {s.doubles && !voiceOnlyDisabled && <div className="settings-grid">
-        <label>Quantità doppie {Math.round(s.doublesAmount * 100)}%<input type="range" min="0" max="1" step="0.01" disabled={disabled} value={s.doublesAmount} onChange={e => set({ doublesAmount: +e.target.value })} /></label>
-        <label>Larghezza {Math.round(s.doublesWidth * 100)}%<input type="range" min="0" max="1" step="0.01" disabled={disabled} value={s.doublesWidth} onChange={e => set({ doublesWidth: +e.target.value })} /></label>
-      </div>}
       {choice('sporche', 'Crea le sporche',
         voiceHint('Se è attiva, ZENO le crea sempre dai finali reali della tua voce. Se non ci riesce si ferma e te lo dice.'), voiceOnlyDisabled)}
-      {s.sporche && !voiceOnlyDisabled && <label>Quante sporche
-        <select value={s.sporcheAmount} disabled={disabled} onChange={e => set({ sporcheAmount: e.target.value as SporcheAmount })}>
-          <option value="poche">Poche</option><option value="normali">Normali</option><option value="tante">Tante</option>
-        </select></label>}
       {choice('harmonies', 'Crea armonie / cori',
         voiceHint(context === 'studio'
           ? 'Voci in tonalità sopra la tua. Se non esiste già la traccia, la creo nel render e negli stem.'
           : 'Voci in tonalità sopra la tua, create dalla tua voce separata.'), voiceOnlyDisabled)}
-      {s.harmonies && !voiceOnlyDisabled && <label>Quantità armonie {Math.round(s.harmoniesAmount * 100)}%
-        <input type="range" min="0" max="1" step="0.01" disabled={disabled} value={s.harmoniesAmount} onChange={e => set({ harmoniesAmount: +e.target.value })} /></label>}
       {choice('adlibEnhance', 'Valorizza adlib esistenti',
         voiceHint('Rende più chiari e larghi gli adlib già presenti, senza inventare parole. Funziona anche se gli effetti voce generali sono spenti.'), voiceOnlyDisabled)}
       {choice('voiceEffects', 'Effetti voce professionali',

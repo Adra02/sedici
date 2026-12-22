@@ -14,6 +14,7 @@ import {
 import { detectKey, renderStudioMix, studioCacheKey, type StudioAnalysis } from './studioFx';
 import ProductionChoices from './ProductionChoices';
 import { generateProductionLayers } from './production';
+import { currentMemoryPlan } from './memory';
 import {
   activeAlignmentBars, applyAlignmentToAttacks, confirmAlignment, defaultRecordTarget,
   emptyVoiceTraining, forcedAlignTake, grammarForTarget, learnFromConfirmedAlignment,
@@ -33,6 +34,25 @@ import {
   groupComparableTakes, isBeatEditActive, mixVersionCacheDiscriminator, mixVersionSettings,
   renderEditedBeatPcm, transformTimeForBeatEditChange, type FinalExportAnalysis,
 } from './enhancements';
+
+
+const loadSourcesByIds = async (ids: Iterable<string>) => { const out: AudioSource[] = []; for (const id of new Set(ids)) { const src = await db.get<AudioSource>('recordings', id); if (src) out.push(src); } return out; };
+function PluginControl({ label, hint, value, min=0, max=1, step=.01, reset=.5, format, onStart, onChange }: {
+  label:string; hint?:string; value:number; min?:number; max?:number; step?:number; reset?:number;
+  format?:(v:number)=>string; onStart?:()=>void; onChange:(v:number)=>void;
+}) {
+  const clamp=(v:number)=>Math.max(min,Math.min(max,Math.round(v/step)*step));
+  return <div className="plugin-control" onDoubleClick={()=>{onStart?.();onChange(reset);}}>
+    <div className="row spread"><strong>{label}</strong><span>{format?format(value):`${Math.round(value*100)}%`}</span></div>
+    <div className="plugin-control-row">
+      <button type="button" aria-label={`Diminuisci ${label}`} onClick={()=>{onStart?.();onChange(clamp(value-step));}}>−</button>
+      <input type="range" min={min} max={max} step={step} value={value} aria-label={label}
+        onFocus={onStart} onPointerDown={onStart} onChange={e=>onChange(clamp(+e.target.value))} />
+      <button type="button" aria-label={`Aumenta ${label}`} onClick={()=>{onStart?.();onChange(clamp(value+step));}}>+</button>
+    </div>
+    {hint && <small>{hint} · doppio tocco reset</small>}
+  </div>;
+}
 
 type Tab = 'beat' | 'scrivi' | 'registra' | 'strumenti';
 type WriteView = 'testo' | 'struttura' | 'focus';
@@ -168,7 +188,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
 
   useEffect(() => {
     db.all<Version>('versions').then(v => setVersions(v.filter(x => x.projectId === p.id && x.kind !== 'automatico').sort((a, b) => b.at - a.at))).catch(fail);
-    db.all<AudioSource>('recordings').then(s => setSources(s.filter(x => x.projectId === p.id || p.tracks.some(t => t.clips.some(c => c.sourceId === x.id))))).catch(fail);
+    loadSourcesByIds(p.tracks.flatMap(t => t.clips.map(c => c.sourceId))).then(setSources).catch(fail);
     const profile = loadVoiceTrainingLocal();
     setVoiceTraining(profile); voiceTrainingRef.current = profile;
     const vv = window.visualViewport;
@@ -203,7 +223,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   }, [beat.id, sources.length]);
   // Render Studio pre-scaldato in idle (cache), senza bloccare l'apertura.
   useEffect(() => {
-    if (!studioProcessingActive(p.studio)) return;
+    if (!studioProcessingActive(p.studio) || beat.duration > 150) return;
     const id = setTimeout(() => {
       if (!recording && renderControllersRef.current.size === 0)
         void ensureStudioRender('mix').catch(() => {});
@@ -334,26 +354,27 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       const neededIds=new Set(pRef.current.tracks.flatMap(t=>t.clips.filter(c=>c.active!==false).map(c=>c.sourceId)));
       let available = sources;
       if ([...neededIds].some(id => !available.some(src => src.id === id))) {
-        const all = await db.all<AudioSource>('recordings').catch(() => [] as AudioSource[]);
+        const all = await loadSourcesByIds(neededIds).catch(() => [] as AudioSource[]);
         const byId = new Map([...available, ...all].map(src => [src.id, src]));
         available = [...byId.values()];
         const referenced = available.filter(src => src.projectId === pRef.current.id || neededIds.has(src.id));
         if (referenced.length !== sources.length) setSources(referenced);
       }
-      await Promise.all(available.filter(src => {
+      for (const src of available.filter(src => {
         if (!neededIds.has(src.id)) return false;
         const sig = `${src.blob.size}:${src.duration}:${src.name}:${src.createdAt}`;
         if (sourceBufRef.current.has(src.id) && sourceSigRef.current.get(src.id) === sig) return false;
         sourceSigRef.current.set(src.id, sig);
         return true;
-      }).map(async src => {
+      })) {
         try {
           const buf = await ctx.decodeAudioData(await src.blob.arrayBuffer());
           sourceBufRef.current.set(src.id, buf);
           sourcePcmRef.current.set(src.id, bufferToPcm(buf));
           warnedSourcesRef.current.delete(src.id);
         } catch { if(!warnedSourcesRef.current.has(src.id)){warnedSourcesRef.current.add(src.id); fail(new Error(`La registrazione «${src.name}» non è leggibile: resta salvata, ma non suonerà finché non la sostituisci o reimporti il backup.`));} }
-      }));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
     })();
     decodePromiseRef.current = job;
     try { await job; } finally { if (decodePromiseRef.current === job) decodePromiseRef.current = undefined; }
@@ -444,10 +465,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       studioCacheRef.current.set(key, entry);
       // Cache limitata anche in byte: 8 render lunghi sul telefono
       // possono occupare centinaia di MB e far chiudere la WebView.
+      const plan = currentMemoryPlan(beat.duration, result.pcm.sampleRate);
       const cacheBytes = () => [...studioCacheRef.current.values()]
-        .reduce((n, e) => n + e.pcm.channels.reduce((m, c) => m + c.byteLength, 0), 0);
+        .reduce((n, e) => n + e.pcm.channels.reduce((m, c) => m + c.byteLength, 0)
+          + (e.buffer ? e.buffer.length * e.buffer.numberOfChannels * 4 : 0), 0);
       while (studioCacheRef.current.size > 1
-        && (studioCacheRef.current.size > 6 || cacheBytes() > 128 * 1024 * 1024))
+        && (studioCacheRef.current.size > plan.maxCachedRenders || cacheBytes() > plan.cacheBytes))
         studioCacheRef.current.delete(studioCacheRef.current.keys().next().value!);
       if (studioRenderKey(mode, onlyTrackId, pRef.current) === key || proj !== pRef.current) setStudioInfo(info);
       return entry;
@@ -771,7 +794,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const needed = new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)));
     for (const id of needed) {
       const src = sources.find(x => x.id === id)
-        ?? (await db.all<AudioSource>('recordings')).find(x => x.id === id);
+        ?? await db.get<AudioSource>('recordings', id);
       if (!src) throw new Error('Una registrazione usata nel progetto manca dal dispositivo: importa di nuovo il backup completo.');
       const sig = `${src.blob.size}:${src.duration}:${src.name}:${src.createdAt}`;
       const cachedPcm = sourceSigRef.current.get(id) === sig ? sourcePcmRef.current.get(id) : undefined;
@@ -958,7 +981,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     if (finalCheckBusy) return;
     setFinalCheckBusy(true);
     try {
-      const proj=pRef.current; const allSources=await db.all<AudioSource>('recordings'); const missing = [...new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)))]
+      const proj=pRef.current; const allSources=await loadSourcesByIds(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId))); const missing = [...new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)))]
         .filter(id => !allSources.some(s => s.id === id)).length;
       const mix = await ensureStudioRender('mix');
       const voices = proj.tracks.some(t => t.clips.some(c => c.active !== false))
@@ -1080,8 +1103,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     setBusy('Preparo backup completo…');
     try {
     const referenced = new Set(pRef.current.tracks.flatMap(t => t.clips.map(c => c.sourceId)));
-    const allSources = (await db.all<AudioSource>('recordings'))
-      .filter(s => s.projectId === p.id || referenced.has(s.id));
+    const allSources = await loadSourcesByIds(referenced);
     const backup = await makeBackup(pRef.current, beat, allSources);
     const delivered=await deliverFile(`${safeName(p.title)}.${APP_SLUG}.json`, new Blob([JSON.stringify(backup)], { type: 'application/json' })); if(delivered==='cancelled'){notice('Backup annullato: non lo segno come fatto.');return;}
     localStorage.setItem('zeno-last-full-backup-at', String(Date.now()));
@@ -1635,12 +1657,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     notice(`Studio automatico: preset ${preset === 'trap' ? 'Trap forte' : preset}.`);
   };
   const studioSlider = (label: string, hint: string, key: 'tuneAmount' | 'tuneSpeed' | 'mixMaster' | 'space') => (
-    <label className="studio-slider">{label} <strong>{Math.round(p.studio[key] * 100)}%</strong>
-      <input type="range" min="0" max="1" step="0.01" value={p.studio[key]} aria-label={label}
-        onFocus={snap} onPointerDown={snap}
-        onChange={e => edit(d => { d.studio[key] = +e.target.value; })} />
-      <small>{hint}</small>
-    </label>
+    <PluginControl label={label} hint={hint} value={p.studio[key]} reset={STUDIO_PRESETS[p.studio.preset][key]}
+      onStart={snap} onChange={v => edit(d => { d.studio[key] = v; })} />
   );
 
   const beatEditorPanel = <section className="tool-panel beat-editor" aria-label="Taglia e sistema il beat">
@@ -1889,7 +1907,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
             </button>)}</div>
         </div>
       </div>
-      <div className="studio-sliders">
+      <h4>Plugin dopo la produzione</h4><p className="hint">Auto-Tune, Mix e Master si toccano qui con precisione. Le modifiche si salvano; anteprima con Play o “Analizza e prepara”, senza render pesante a ogni movimento.</p><div className="studio-sliders">
         {studioSlider('Intensità Auto-Tune', 'Quanto porta ogni nota nella scala', 'tuneAmount')}
         {studioSlider('Velocità', 'Bassa naturale, alta effetto trap', 'tuneSpeed')}
         {studioSlider('Mix & Master', 'Pulizia, presenza, compressione e loudness', 'mixMaster')}
@@ -2186,18 +2204,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           }}>Elimina traccia</button>
         </div>
         <div className="manual-track">
-          <strong>Regola questa traccia a mano</strong>
+          <strong>Plugin manuali · {track.name}</strong>
           <small>{track.manual?.generatedKind ? `Creata da ZENO${track.manual.locked ? ' · modifiche manuali bloccate: la rigenerazione non le sovrascrive senza conferma' : ''}` : 'Le regolazioni valgono solo per questa traccia e si salvano da sole.'}</small>
           <div className="settings-grid">
-            {([['clean','Pulizia'],['presence','Presenza / EQ'],['compression','Compressione'],['saturation','Saturazione'],['delay','Delay'],['reverb','Riverbero'],['width','Larghezza'],['tuneAmount','Auto-Tune traccia']] as const).map(([key,label]) =>
-              <label key={key}>{label} {Math.round(((track.manual?.[key] ?? .5) as number) * 100)}%
-                <input type="range" min="0" max="1" step="0.01" value={(track.manual?.[key] ?? .5) as number}
-                  onFocus={snap} onChange={e => updateTrack(track.id, t => {
-                    const touched = new Set(t.manual?.touched ?? []);
-                    touched.add(key);
-                    t.manual = { ...t.manual, [key]: +e.target.value, touched: [...touched] };
-                  })} />
-              </label>)}
+            {([['clean','Voce · Pulizia'],['presence','Voce · Presenza / EQ'],['compression','Voce · Compressione'],['saturation','Voce · Saturazione'],['delay','Delay'],['reverb','Riverbero'],['width','Doppie/Armonie · Larghezza'],['tuneAmount','Auto-Tune traccia']] as const).map(([key,label]) =>
+              <PluginControl key={key} label={label} value={(track.manual?.[key] ?? .5) as number} reset={.5}
+                hint="Anteprima al Play/Applica, nessun render a ogni movimento"
+                onStart={snap} onChange={v => updateTrack(track.id, t => {
+                  const touched = new Set(t.manual?.touched ?? []); touched.add(key);
+                  t.manual = { ...t.manual, [key]: v, touched: [...touched] };
+                })} />)}
           </div>
           <div className="row">
             {track.manual?.generatedKind && track.manual.generatedKind !== 'originale' &&

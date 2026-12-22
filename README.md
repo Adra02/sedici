@@ -1,6 +1,13 @@
-## Verifica locale finale 2.2.1 (2026-12-22)
+## ZENO 2.2.2 — crash memoria + UX cliccabile (2026-12-22)
 
-- Giro 2 indipendente: corrette promesse UI false, spunte DSP indipendenti da mix/master, A/B non distruttivo, stem Originale demo esatto, salvataggio Demo idempotente, versioni coerenti con export/progetto, separazione spenta onesta anche in web, player/nav/tastiera 320/390 px, toast errori persistenti, beat mancante recuperabile, cancel nativo per job, workflow che su push main costruisce artifact ma pubblica release solo da tag `v2.2.1` o avvio manuale.
+- Causa crash 2.2.1: tre versioni PCM/WAV, stem/layer URL codificati subito, clone progetto che copiava anche le sorgenti PCM, cache Studio 128 MB e render/loudness con copie complete. Su demo 3:15 il picco logico superava circa 1 GB.
+- Correzione: una versione alla volta, alternative on-demand, stem/layer lazy, sorgenti fuori dal progetto clonato, PCM caricato liberato dopo separazione, layer spenti vuoti, armonie sequenziali, cache adattiva 24/64 MB, WAV/MP3 a blocchi, loudness streaming, limiter Float32, checkpoint ripresa e messaggio memoria chiaro.
+- Prima della produzione solo preset e spunte grandi: niente percentuali, slider, select quantità, tonalità o regolazioni numeriche. Dopo: plugin manuali precisi con +/-, doppio tocco reset, mappa Auto-Tune, tracce/clip, undo/redo e anteprima senza render a ogni movimento.
+- Versione 2.2.2/versionCode 8/release v2.2.2.
+
+## Verifica locale finale 2.2.2 (2026-12-22)
+
+- Giro 2 indipendente: corrette promesse UI false, spunte DSP indipendenti da mix/master, A/B non distruttivo, stem Originale demo esatto, salvataggio Demo idempotente, versioni coerenti con export/progetto, separazione spenta onesta anche in web, player/nav/tastiera 320/390 px, toast errori persistenti, beat mancante recuperabile, cancel nativo per job, workflow che su push main costruisce artifact ma pubblica release solo da tag `v2.2.2` o avvio manuale.
 
 - Tre giri: audit 2.2.0 e correzioni Fase 1; Demo pronta/pagina scelte/progetto modificabile Fase 2; ricontrollo completo UI/funzionale/native/workflow.
 - Test: `npm test` 137/137 in 10 file. TypeScript e `npm run build` verdi; resta solo avviso chunk rimario lazy >500 kB.
@@ -9,16 +16,16 @@
 - APK atteso: circa 202,3 MB rimuovendo x86_64 dai 244.231.372 byte della 2.2.0; solo arm64-v8a, emulatore x86_64 non supportato.
 - Limiti da telefono vero: microfono/latenza/monitoraggio, Vosk su voce reale, tempi/memoria/termica separazione, share da altre app, firma installata. Workflow usa ancora build debug: se il secret stabile manca, la firma può cambiare e l'aggiornamento sopra la vecchia app può essere rifiutato; backup completo prima di installare.
 
-# ZENO 2.2.1 — Demo pronta, produzione completa e progetto modificabile
+# ZENO 2.2.2 — Demo pronta, produzione completa e progetto modificabile
 
-## 2.2.1 — Audit, Demo pronta e controllo manuale totale
+## 2.2.2 — Audit, Demo pronta e controllo manuale totale
 - Home con **Demo pronta** evidente e pulsante **Vai a Demo pronta**.
 - Pagina **Cosa vuoi che faccia?** con preset Tutto professionale/Naturale/Trap forte/Solo mix e master/Personalizzato e spunte reali: separazione, pulizia, Auto-Tune, doppie, sporche, armonie, adlib, effetti, delay, riverbero, bilanciamento/ducking, mix, master, controllo finale, WAV/MP3/stem/progetto.
 - Se **Crea le sporche** è attiva, ZENO le crea sempre da frammenti reali della voce; se non ci riesce si ferma con errore chiaro.
 - Doppie L/R, armonie in tonalità, delay/riverbero a tempo, mix/master circa -14 LUFS, tre versioni Naturale/Professionale/Trap forte, A/B originale/finale e stem.
 - A produzione finita resti su A/B/export; il **progetto modificabile** viene salvato in background se scelto e si apre solo quando premi tu: Beat, Voce principale, Doppie L/R, Sporche, Armonie/Cori, Originale demo; solo/muta, volume/pan, clip, rigenera singola parte, sostituisci con import/registrazione, controlli manuali per traccia, lock modifiche, undo/redo, versioni, autosave ed export aggiornato.
 - Audit 2.2.0: corretti bridge Capacitor a blocchi piccoli (separazione/share/allineamento), unknownWords da token [unk] mappati sul testo, UI NOIR più minimal, player che non copre contenuto, Registra con azione primaria subito, toast visibili, conferme azioni distruttive, tastiera, touch target, lime ridotto.
-- Versione 2.2.1/versionCode 7, ABI arm64-v8a per ridurre APK; package/dati/backup compatibili.
+- Versione 2.2.2/versionCode 8, ABI arm64-v8a per ridurre APK; package/dati/backup compatibili.
 
 
 App Android Capacitor personale e mobile-first. Flusso semplice: **prima il beat, poi il testo, poi la registrazione e Studio automatico**. Beat, progetti, testi, tracce e registrazioni restano in locale sul dispositivo (IndexedDB). Nessun account, nessuna community, nessun costo, nessuna chiave API nel client e nessun invio online dei testi o delle voci.
@@ -140,7 +147,7 @@ npm run build
 npm run preview
 ```
 
-Nome visibile: **ZENO**. Package Android invariato: `app.sedici.rap`, database/formati interni Sedici invariati per aggiornare senza perdere dati/backup. Versione app 2.2.1; il workflow GitHub imposta `versionCode 7`, `versionName "2.2.1"`, copia i plugin nativi, scarica e verifica i modelli Vosk/UVR, aggiunge Vosk/ONNX Runtime e limita ABI a arm64-v8a e dichiara nel manifest `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`. Capacitor chiede il permesso runtime quando la WebView richiede il microfono.
+Nome visibile: **ZENO**. Package Android invariato: `app.sedici.rap`, database/formati interni Sedici invariati per aggiornare senza perdere dati/backup. Versione app 2.2.2; il workflow GitHub imposta `versionCode 8`, `versionName "2.2.2"`, copia i plugin nativi, scarica e verifica i modelli Vosk/UVR, aggiunge Vosk/ONNX Runtime e limita ABI a arm64-v8a e dichiara nel manifest `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`. Capacitor chiede il permesso runtime quando la WebView richiede il microfono.
 
 La chiave di firma non sta nel repository. Il workflow usa il secret opzionale `ANDROID_DEBUG_KEYSTORE_B64`; senza secret GitHub genera una chiave debug del runner. Per aggiornare sopra la 1.0.0 senza disinstallare, la firma deve coincidere con quella dell'APK installato: verificare prima della pubblicazione e, in caso contrario, far fare backup completo prima di un'eventuale reinstallazione.
 

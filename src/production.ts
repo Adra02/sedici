@@ -17,6 +17,7 @@ const mono = (p: Pcm) => {
   return out;
 };
 const blank = (sr: number, frames: number): Pcm => ({ sampleRate: sr, channels: [new Float32Array(frames), new Float32Array(frames)] });
+const empty = (sr: number): Pcm => ({ sampleRate: sr, channels: [new Float32Array(0), new Float32Array(0)] });
 export const pcmRms = (p: Pcm) => {
   let e = 0, n = 0;
   for (const c of p.channels) for (const v of c) { e += v * v; n++; }
@@ -75,14 +76,14 @@ export function makeDoubles(vocal: Pcm, amount: number, width: number, chorusRan
 export function makeHarmonies(vocal: Pcm, key: DetectedKey, amount: number): Pcm {
   const sr = vocal.sampleRate; const n = framesOf(vocal); const out = blank(sr, n);
   if (amount <= 0 || !n) return out;
-  const third = autotunePcm(vocal, { key, amount: 1, speed: 0.72, harmonySteps: 2 }).pcm;
-  const fifth = autotunePcm(vocal, { key, amount: 1, speed: 0.72, harmonySteps: 4 }).pcm;
   const gain = 0.08 + 0.34 * clamp(amount, 0, 1);
-  for (let i = 0; i < n; i++) {
-    const t3 = (third.channels[0][i] + (third.channels[1]?.[i] ?? third.channels[0][i])) / 2;
-    const t5 = (fifth.channels[0][i] + (fifth.channels[1]?.[i] ?? fifth.channels[0][i])) / 2;
-    out.channels[0][i] = gain * (t3 * 0.82 + t5 * 0.34);
-    out.channels[1][i] = gain * (t3 * 0.34 + t5 * 0.82);
+  // Una armonia alla volta: mai terza+quinta complete insieme in RAM.
+  for (const [steps, gl, gr] of [[2, 0.82, 0.34], [4, 0.34, 0.82]] as const) {
+    const harmony = autotunePcm(vocal, { key, amount: 1, speed: 0.72, harmonySteps: steps }).pcm;
+    for (let i = 0; i < n; i++) {
+      const v = (harmony.channels[0][i] + (harmony.channels[1]?.[i] ?? harmony.channels[0][i])) / 2;
+      out.channels[0][i] += gain * v * gl; out.channels[1][i] += gain * v * gr;
+    }
   }
   return out;
 }
@@ -235,11 +236,11 @@ export function generateProductionLayers(args: {
   alignment?: TakeAlignment; chorusRanges?: { start: number; end: number }[];
 }): ProductionLayers {
   const s = args.settings;
-  const doubles = s.doubles ? makeDoubles(args.vocal, s.doublesAmount, s.doublesWidth, args.chorusRanges) : blank(args.vocal.sampleRate, framesOf(args.vocal));
-  const harmonies = s.harmonies ? makeHarmonies(args.vocal, args.key, s.harmoniesAmount) : blank(args.vocal.sampleRate, framesOf(args.vocal));
+  const doubles = s.doubles ? makeDoubles(args.vocal, s.doublesAmount, s.doublesWidth, args.chorusRanges) : empty(args.vocal.sampleRate);
+  const harmonies = s.harmonies ? makeHarmonies(args.vocal, args.key, s.harmoniesAmount) : empty(args.vocal.sampleRate);
   const sporche = s.sporche
     ? makeSporche({ vocal: args.vocal, amount: s.sporcheAmount, bpm: args.bpm, alignment: args.alignment, chorusRanges: args.chorusRanges })
-    : { pcm: blank(args.vocal.sampleRate, framesOf(args.vocal)), events: [] as ProductionEvent[] };
+    : { pcm: empty(args.vocal.sampleRate), events: [] as ProductionEvent[] };
   return {
     doubles, harmonies, sporche: sporche.pcm, sporcheEvents: sporche.events,
     metrics: {
@@ -247,4 +248,12 @@ export function generateProductionLayers(args: {
       sporcheRms: pcmRms(sporche.pcm), sporchePeak: pcmPeak(sporche.pcm),
     },
   };
+}
+
+/** Versione con yield tra layer: la UI resta viva e Annulla risponde. */
+export async function generateProductionLayersAsync(args: Parameters<typeof generateProductionLayers>[0] & { signal?: AbortSignal }): Promise<ProductionLayers> {
+  const check = () => { if (args.signal?.aborted) throw new DOMException('Produzione annullata', 'AbortError'); };
+  check(); await new Promise(resolve => setTimeout(resolve, 0));
+  const layers = generateProductionLayers(args); check();
+  await new Promise(resolve => setTimeout(resolve, 0)); return layers;
 }

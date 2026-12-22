@@ -98,7 +98,7 @@ const clonePcm = (pcm: Pcm): Pcm => ({
 function monoOf(pcm: Pcm): Float32Array {
   const chans = pcm.channels.filter(c => c.length);
   if (!chans.length) return new Float32Array(0);
-  if (chans.length === 1) return chans[0].slice();
+  if (chans.length === 1) return chans[0];
   const n = Math.max(...chans.map(c => c.length));
   const out = new Float32Array(n);
   for (const c of chans) for (let i = 0; i < c.length; i++) out[i] += c[i] / chans.length;
@@ -598,6 +598,7 @@ export function segmentNotes(
  * Amount/speed sono identici in strofa e ritornello: nessun boost
  * automatico, la scelta è di chi canta/produce.
  */
+const pitchCache = new WeakMap<Pcm, { mono: Float32Array; track: PitchTrack }>();
 export function autotunePcm(pcm: Pcm, args: {
   key: DetectedKey; amount: number; speed: number;
   sectionAt?: (time: number) => string;
@@ -608,8 +609,10 @@ export function autotunePcm(pcm: Pcm, args: {
   const speed = clamp01(args.speed);
   const sr = pcm.sampleRate;
   const frames = pcm.channels[0]?.length ?? 0;
-  const mono = monoOf(pcm);
-  const track = analyzePitchTrack(mono, sr);
+  if (amount <= 0 || !frames) return { pcm: clonePcm(pcm), analysis: { notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 } };
+  let cachedPitch = pitchCache.get(pcm);
+  if (!cachedPitch) { const mono = monoOf(pcm); cachedPitch = { mono, track: analyzePitchTrack(mono, sr) }; pitchCache.set(pcm, cachedPitch); }
+  const { mono, track } = cachedPitch;
   const segments = segmentNotes(track, sr, args.key);
   const hopSec = track.hop / sr;
   const totalFrames = track.frequency.length;
@@ -624,8 +627,8 @@ export function autotunePcm(pcm: Pcm, args: {
   };
 
   // Correzione desiderata e maschera per frame.
-  const desired = new Float64Array(totalFrames);
-  const maskFrame = new Float64Array(totalFrames);
+  const desired = new Float32Array(totalFrames);
+  const maskFrame = new Float32Array(totalFrames);
   const flatten = 0.15 + 0.65 * speed;
   let correctedNotes = 0;
   const correctionsCents: number[] = [];
@@ -674,7 +677,7 @@ export function autotunePcm(pcm: Pcm, args: {
 
   // Curva musicale: attacco esponenziale (speed), ritorno morbido a zero.
   const tauAttack = 0.16 * (0.012 / 0.16) ** speed;
-  const correction = new Float64Array(totalFrames);
+  const correction = new Float32Array(totalFrames);
   let c = 0;
   for (let f = 0; f < totalFrames; f++) {
     const tau = desired[f] !== 0 ? tauAttack : 0.06;
@@ -694,7 +697,7 @@ export function autotunePcm(pcm: Pcm, args: {
     mask[i] = maskFrame[f0] * (1 - frac) + maskFrame[f1] * frac;
   }
   const radius = Math.max(1, Math.round(sr * 0.0105));
-  const prefix = new Float64Array(frames + 1);
+  const prefix = new Float32Array(frames + 1);
   for (let i = 0; i < frames; i++) prefix[i + 1] = prefix[i] + mask[i];
   for (let i = 0; i < frames; i++) {
     const a = Math.max(0, i - radius); const b = Math.min(frames, i + radius + 1);
@@ -1463,27 +1466,29 @@ export function measureLoudness(pcm: Pcm): { lufs: number; truePeakDb: number; s
   // K-weighting: pre-filtro shelf + RLB highpass (parametri BS.1770).
   const shelf = biquadCoeffs('highshelf', sr, 1681.97, 0.7071, 3.9998);
   const rlb = biquadCoeffs('highpass', sr, 38.135, 0.5003);
-  const weighted = chans.map(c => {
-    const copy = c.slice();
-    runBiquad(copy, shelf); runBiquad(copy, rlb);
-    return copy;
-  });
   const block = Math.max(1, Math.round(sr * 0.4));
   const hop = Math.max(1, Math.round(sr * 0.1));
-  // Energie dei blocchi via somme prefisse: O(n) invece di O(4n).
-  const prefixes = weighted.map(c => {
-    const prefix = new Float64Array(c.length + 1);
-    for (let i = 0; i < c.length; i++) prefix[i + 1] = prefix[i] + c[i] * c[i];
-    return prefix;
-  });
   const blockEnergy: number[] = [];
-  for (let start = 0; start < frames; start += hop) {
-    const end = Math.min(frames, start + block);
-    if (end - start < block * 0.5 && blockEnergy.length) break;
-    let z = 0;
-    for (const prefix of prefixes) z += (prefix[end] - prefix[start]) / (end - start);
-    blockEnergy.push(z);
-    if (end >= frames) break;
+  // Energia blocchi in streaming: niente copie K-weighted né prefissi Float64.
+  const states = chans.map(() => ({ shelf: {x1:0,x2:0,y1:0,y2:0}, rlb: {x1:0,x2:0,y1:0,y2:0} }));
+  const runSample = (x:number, c:Biquad, s:{x1:number;x2:number;y1:number;y2:number}) => {
+    const y = c.b0*x + c.b1*s.x1 + c.b2*s.x2 - c.a1*s.y1 - c.a2*s.y2;
+    s.x2=s.x1; s.x1=x; s.y2=s.y1; s.y1=y; return y;
+  };
+  const active: { start:number; sum:number }[] = [];
+  for (let i=0;i<frames;i++) {
+    if (i % hop === 0) active.push({ start:i, sum:0 });
+    let energy=0;
+    for (let ch=0;ch<chans.length;ch++) {
+      const y=runSample(runSample(chans[ch][i] ?? 0,shelf,states[ch].shelf),rlb,states[ch].rlb);
+      energy += y*y;
+    }
+    for (const a of active) a.sum += energy;
+    while (active.length && (i+1-active[0].start >= block || i === frames-1)) {
+      const a=active.shift()!; const len=Math.min(block,frames-a.start);
+      if (len >= block*0.5 || !blockEnergy.length) blockEnergy.push(a.sum/len);
+      if (i !== frames-1) break;
+    }
   }
   const toLufs = (z: number) => -0.691 + 10 * Math.log10(z);
   const absGated = blockEnergy.filter(z => z > 0 && toLufs(z) > -70);
@@ -1507,12 +1512,12 @@ function applyLimiter(ch: [Float32Array, Float32Array], sr: number, ceilingDb: n
   if (!n) return;
   const ceiling = dbToLin(ceilingDb);
   const look = Math.max(1, Math.round(sr * 0.005));
-  const need = new Float64Array(n);
+  const need = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const peak = Math.max(Math.abs(ch[0][i]), Math.abs(ch[1][i]));
     need[i] = peak > ceiling ? ceiling / peak : 1;
   }
-  const gain = new Float64Array(n);
+  const gain = new Float32Array(n);
   const deque: number[] = [];
   let dequeHead = 0;
   for (let i = n - 1; i >= 0; i--) {
@@ -1534,7 +1539,7 @@ function applyLimiter(ch: [Float32Array, Float32Array], sr: number, ceilingDb: n
  * Sorgenti silenziose o debolissime non vengono esplose: il gain è
  * limitato e sotto −60 LUFS il segnale resta com'è.
  */
-export function masterPcm(pcm: Pcm, settings: StudioSettings): {
+export function masterPcm(pcm: Pcm, settings: StudioSettings, inPlace = false): {
   pcm: Pcm;
   before: { lufs: number; truePeakDb: number };
   after: { lufs: number; truePeakDb: number };
@@ -1547,7 +1552,7 @@ export function masterPcm(pcm: Pcm, settings: StudioSettings): {
   if (!frames || !Number.isFinite(beforeM.lufs) || beforeM.lufs < -60)
     return { pcm: clonePcm(pcm), before, after: { ...before } };
 
-  const [l, r] = stereoOf(pcm, frames);
+  const [l, r] = inPlace && pcm.channels.length >= 2 && pcm.channels[0].length === frames && pcm.channels[1].length === frames ? [pcm.channels[0], pcm.channels[1]] as [Float32Array,Float32Array] : stereoOf(pcm, frames);
   const ch: [Float32Array, Float32Array] = [l, r];
   const mix = s.mixMaster;
   const eq: Biquad[] = [
@@ -1824,7 +1829,7 @@ export async function renderStudioMix(args: {
 
   const outFrames = Math.round((duration + tail) * sampleRate);
   const mix: [Float32Array, Float32Array] = [
-    voiceBus[0].slice(0, outFrames), voiceBus[1].slice(0, outFrames),
+    voiceBus[0].subarray(0, outFrames), voiceBus[1].subarray(0, outFrames),
   ];
 
   if (mode === 'mix') {
@@ -1861,7 +1866,7 @@ export async function renderStudioMix(args: {
   let before: { lufs: number; truePeakDb: number };
   let after: { lufs: number; truePeakDb: number };
   if (mode !== 'stem' && settings.enabled && settings.production.master) {
-    const mastered = masterPcm(pcm, settings);
+    const mastered = masterPcm(pcm, settings, true);
     pcm = mastered.pcm;
     before = mastered.before;
     after = mastered.after;
@@ -1909,7 +1914,7 @@ export function studioCacheKey(args: {
 }): string {
   const p = args.project;
   const payload = JSON.stringify({
-    v: 'zeno-studio-2.2.1-giro2',
+    v: 'zeno-studio-2.2.2-giro2',
     mode: args.mode, onlyTrackId: args.onlyTrackId ?? null,
     sourceIds: [...args.sourceIds].sort(),
     beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text, beatEdit: p.beatEdit ?? null,

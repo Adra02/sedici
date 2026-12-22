@@ -96,6 +96,7 @@ export function overlapWeight(index: number, chunkLength: number, fade: number, 
 }
 
 export function resampleStereo441(pcm: Pcm): Pcm {
+  if (pcm.sampleRate === MDX.sampleRate && pcm.channels.length >= 2) return pcm;
   const chans = pcm.channels.filter(c => c.length);
   if (!chans.length || !Number.isFinite(pcm.sampleRate) || pcm.sampleRate <= 0)
     throw new Error('Audio vuoto: niente da separare.');
@@ -201,8 +202,8 @@ export async function separateTrack(args: {
   const original441 = resampleStereo441(args.pcm);
   const frames = original441.channels[0].length;
   validateRemixFile({ name: 'traccia.wav', size: frames * 4 }, frames / MDX.sampleRate);
-  const bytes = encodePcm16Stereo(original441);
-  const cacheKey = await cacheKeyFor(bytes, args.quality);
+  let bytes: Uint8Array | null = encodePcm16Stereo(original441);
+  const cacheKey = await cacheKeyFor(bytes!, args.quality);
   const jobId = `${cacheKey.slice(0, 24)}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
   await prepareSeparationModel(); check();
   let maxProgress = 0;
@@ -217,26 +218,31 @@ export async function separateTrack(args: {
     const begun = await Native.begin({ jobId, cacheKey, frames, quality: args.quality });
     if (!begun.cached) {
       const chunkBytes = 96 * 1024; // bridge Capacitor: base64 resta ~128 KB
-      for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
+      for (let offset = 0; offset < bytes!.length; offset += chunkBytes) {
         check();
-        await Native.writeChunk({ jobId, offset, dataBase64: bytesBase64(bytes.subarray(offset, offset + chunkBytes)) });
-        report(0.05 + 0.1 * (offset / bytes.length), 'Copio la traccia nel motore offline');
+        await Native.writeChunk({ jobId, offset, dataBase64: bytesBase64(bytes!.subarray(offset, offset + chunkBytes)) });
+        report(0.05 + 0.1 * (offset / bytes!.length), 'Copio la traccia nel motore offline');
       }
     }
     check();
     const processed = await Native.process({ jobId }); check();
+    bytes = null; // libera PCM16 completo prima di recuperare gli stem
     const readStem = async (stem: 'vocals' | 'beat', base: number) => {
-      const out = new Uint8Array(frames * 4); const chunkBytes = 96 * 1024;
-      for (let offset = 0; offset < out.length; offset += chunkBytes) {
+      const channels = [new Float32Array(frames), new Float32Array(frames)];
+      const totalBytes = frames * 4; const chunkBytes = 96 * 1024;
+      for (let offset = 0; offset < totalBytes; offset += chunkBytes) {
         check();
-        const length = Math.min(chunkBytes, out.length - offset);
+        const length = Math.min(chunkBytes, totalBytes - offset);
         const part = await Native.readStemChunk({ jobId, stem, offset, length });
         const decoded = base64Bytes(part.dataBase64);
         if (decoded.length !== length) throw new Error(`Stem ${stem} incompleto dal motore offline.`);
-        out.set(decoded, offset);
-        report(base + 0.05 * (offset / out.length), stem === 'vocals' ? 'Recupero la voce separata' : 'Recupero il beat separato');
+        const view = new DataView(decoded.buffer, decoded.byteOffset, decoded.byteLength);
+        const firstFrame = offset / 4;
+        for (let i = 0; i < length / 4; i++) for (let ch = 0; ch < 2; ch++)
+          channels[ch][firstFrame + i] = view.getInt16((i * 2 + ch) * 2, true) / 32768;
+        report(base + 0.05 * (offset / totalBytes), stem === 'vocals' ? 'Recupero la voce separata' : 'Recupero il beat separato');
       }
-      return decodePcm16Stereo(out);
+      return { sampleRate: MDX.sampleRate, channels };
     };
     const vocals = await readStem('vocals', 0.88);
     const beat = await readStem('beat', 0.93);
