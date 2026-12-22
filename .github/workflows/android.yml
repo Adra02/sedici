@@ -2,7 +2,7 @@ name: APK Android
 on:
   push:
     branches: [main]
-    tags: ['v2.2.2']
+    tags: ['v2.2.3']
   workflow_dispatch:
 permissions:
   contents: write
@@ -41,15 +41,15 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx cap add android
-      - name: Imposta versione 2.2.2, branding e plugin nativi offline
+      - name: Imposta versione 2.2.3, branding e plugin nativi offline
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
           gradle=Path('android/app/build.gradle'); text=gradle.read_text()
-          text2=re.sub(r'versionCode\s+\d+', 'versionCode 8', text, count=1)
-          text2=re.sub(r'versionName\s+"[^"]+"', 'versionName "2.2.2"', text2, count=1)
-          if 'versionCode 8' not in text2 or 'versionName "2.2.2"' not in text2: raise SystemExit('Versione Android non impostata')
+          text2=re.sub(r'versionCode\s+\d+', 'versionCode 9', text, count=1)
+          text2=re.sub(r'versionName\s+"[^"]+"', 'versionName "2.2.3"', text2, count=1)
+          if 'versionCode 9' not in text2 or 'versionName "2.2.3"' not in text2: raise SystemExit('Versione Android non impostata')
           gradle.write_text(text2); print([l for l in text2.splitlines() if 'version' in l or 'applicationId' in l])
           PY
           python3 - <<'PY'
@@ -57,7 +57,7 @@ jobs:
           import re
           manifest = Path('android/app/src/main/AndroidManifest.xml')
           text = manifest.read_text()
-          for permission in ('android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS'):
+          for permission in ('android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS', 'android.permission.POST_NOTIFICATIONS', 'android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_DATA_SYNC', 'android.permission.FOREGROUND_SERVICE_MICROPHONE', 'android.permission.WAKE_LOCK'):
               if permission not in text:
                   text = text.replace('<application', f'<uses-permission android:name="{permission}" />\n    <application', 1)
           # Share intent audio (WhatsApp/Telegram/File): SEND e SEND_MULTIPLE
@@ -75,11 +75,18 @@ jobs:
               raise SystemExit('MainActivity non exported: share intent non riceverebbe niente')
           launch = re.search(r'android:launchMode="([^"]+)"', opening)
           if launch is None:
-              new_opening = opening[:-1].rstrip() + '\n            android:launchMode="singleTop">'
+              new_opening = opening[:-1].rstrip() + '\n            android:launchMode="singleTask">'
               block = new_opening + block[len(opening):]
-          elif launch.group(1) not in ('singleTop', 'singleTask'):
+          elif launch.group(1) != 'singleTask':
               block = block.replace(f'android:launchMode="{launch.group(1)}"',
-                  'android:launchMode="singleTop"', 1)
+                  'android:launchMode="singleTask"', 1)
+          # Rotazione/tastiera/tema non devono ricreare WebView e perdere stato.
+          config = 'orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density'
+          opening2 = re.match(r'<activity\b[^>]*>', block, re.S).group(0)
+          if 'android:configChanges=' in opening2:
+              block = re.sub(r'android:configChanges="[^"]*"', f'android:configChanges="{config}"', block, count=1)
+          else:
+              block = block.replace(opening2, opening2[:-1].rstrip() + f'\n            android:configChanges="{config}">', 1)
           if 'android.intent.action.SEND' not in block:
               share_filter = (
                   '            <intent-filter android:label="@string/app_name">\n'
@@ -97,6 +104,12 @@ jobs:
                   raise SystemExit(f'Manifest share incompleto: manca {marker}')
           if not re.search(r'android:launchMode="(singleTop|singleTask)"', text):
               raise SystemExit('Manifest share incompleto: launchMode non a istanza singola')
+          if 'ZenoBackgroundService' not in text:
+              service = ('        <service android:name=".ZenoBackgroundService" android:exported="false" '
+                  'android:foregroundServiceType="dataSync|microphone" />\n')
+              text = text.replace('</application>', service + '    </application>', 1)
+          for marker in ('POST_NOTIFICATIONS','FOREGROUND_SERVICE_DATA_SYNC','FOREGROUND_SERVICE_MICROPHONE','WAKE_LOCK','ZenoBackgroundService','configChanges'):
+              if marker not in text: raise SystemExit(f'Manifest background incompleto: manca {marker}')
           manifest.write_text(text)
           print(manifest.read_text())
           # Nome visibile Android da src/branding.ts; package/dati invariati.
@@ -117,6 +130,8 @@ jobs:
           cp native/android/app/src/main/java/app/sedici/rap/SediciAlignmentPlugin.java android/app/src/main/java/app/sedici/rap/
           cp native/android/app/src/main/java/app/sedici/rap/SediciSeparationPlugin.java android/app/src/main/java/app/sedici/rap/
           cp native/android/app/src/main/java/app/sedici/rap/SediciSharePlugin.java android/app/src/main/java/app/sedici/rap/
+          cp native/android/app/src/main/java/app/sedici/rap/ZenoBackgroundPlugin.java android/app/src/main/java/app/sedici/rap/
+          cp native/android/app/src/main/java/app/sedici/rap/ZenoBackgroundService.java android/app/src/main/java/app/sedici/rap/
           curl -fL --retry 3 -o /tmp/vosk-model-small-it-0.22.zip https://alphacephei.com/vosk/models/vosk-model-small-it-0.22.zip
           echo "9ec65e75861d1c6c2e457cccd932705340dcdf233f5b239f00733b4de0bf3267  /tmp/vosk-model-small-it-0.22.zip" | sha256sum -c -
           mkdir -p android/app/src/main/assets/model-it android/app/src/main/assets/separation
@@ -138,7 +153,7 @@ jobs:
           if 'vosk-android' not in text:
               text = text.replace('dependencies {', 'dependencies {\n' + deps, 1)
           if 'abiFilters' not in text:
-              text = text.replace('versionName "2.2.2"', 'versionName "2.2.2"\n        ndk { abiFilters "arm64-v8a" }', 1)
+              text = text.replace('versionName "2.2.3"', 'versionName "2.2.3"\n        ndk { abiFilters "arm64-v8a" }', 1)
           if 'noCompress' not in text:
               text = text.replace('buildTypes {', 'androidResources { noCompress "onnx", "mdl", "fst" }\n    buildTypes {', 1)
           import re as _re
@@ -176,7 +191,7 @@ jobs:
               r'(public|protected)?\s*(void|fun)\s+(onCreate|onNewIntent)\b.*|'
               r'override\s+fun\s+(onCreate|onNewIntent)\b.*|'
               r'registerPlugin\(.*|super\.(onCreate|onNewIntent)\(.*|'
-              r'SediciSharePlugin\.handleShareIntent\(.*|setIntent\(.*|'
+              r'SediciSharePlugin\.handleShareIntent\(.*|ZenoBackgroundPlugin\.handleNotificationIntent\(.*|setIntent\(.*|'
               r'(private\s+)?(boolean|var)\s+bridgeReady\b.*|bridgeReady\s*=.*|'
               r'//.*|\{|\})\s*$')
           unknown = [line for line in code.splitlines()
@@ -199,10 +214,12 @@ jobs:
                   registerPlugin(SediciAlignmentPlugin::class.java)
                   registerPlugin(SediciSeparationPlugin::class.java)
                   registerPlugin(SediciSharePlugin::class.java)
+                  registerPlugin(ZenoBackgroundPlugin::class.java)
                   super.onCreate(savedInstanceState)
                   // BridgeActivity.load() chiama gia' onNewIntent(getIntent())
                   // a freddo; questo inoltro e' deduplicato nel plugin.
                   SediciSharePlugin.handleShareIntent(this, intent, false)
+                  ZenoBackgroundPlugin.handleNotificationIntent(this, intent)
                   setIntent(Intent())
                   bridgeReady = true
               }}
@@ -212,6 +229,7 @@ jobs:
                   // A freddo bridgeReady e' false: il plugin applica la
                   // deduplicazione anti-riconsegna dello stesso share.
                   SediciSharePlugin.handleShareIntent(this, intent, bridgeReady)
+                  ZenoBackgroundPlugin.handleNotificationIntent(this, intent)
                   setIntent(Intent())
               }}
           }}
@@ -231,10 +249,12 @@ jobs:
                   registerPlugin(SediciAlignmentPlugin.class);
                   registerPlugin(SediciSeparationPlugin.class);
                   registerPlugin(SediciSharePlugin.class);
+                  registerPlugin(ZenoBackgroundPlugin.class);
                   super.onCreate(savedInstanceState);
                   // BridgeActivity.load() chiama gia' onNewIntent(getIntent())
                   // a freddo; questo inoltro e' deduplicato nel plugin.
                   SediciSharePlugin.handleShareIntent(this, getIntent(), false);
+                  ZenoBackgroundPlugin.handleNotificationIntent(this, getIntent());
                   setIntent(new Intent());
                   bridgeReady = true;
               }}
@@ -244,7 +264,8 @@ jobs:
                   super.onNewIntent(intent);
                   // A freddo bridgeReady e' false: il plugin applica la
                   // deduplicazione anti-riconsegna dello stesso share.
-                  SediciSharePlugin.handleShareIntent(this, intent, bridgeReady);
+                  SediciSharePlugin.handleShareIntent(this, intent, bridgeReady)
+                  ZenoBackgroundPlugin.handleNotificationIntent(this, intent);
                   setIntent(new Intent());
               }}
           }}
@@ -252,7 +273,7 @@ jobs:
           else:
               raise SystemExit(f'MainActivity con estensione non gestita: {main}')
           for marker in ('SediciAlignmentPlugin', 'SediciSeparationPlugin',
-                  'SediciSharePlugin', 'onNewIntent', 'bridgeReady'):
+                  'SediciSharePlugin', 'ZenoBackgroundPlugin', 'handleNotificationIntent', 'onNewIntent', 'bridgeReady'):
               if marker not in generated:
                   raise SystemExit(f'MainActivity generata incompleta: manca {marker}')
           if generated.count('handleShareIntent') < 2:
@@ -273,7 +294,7 @@ jobs:
           if unzip -Z1 android/app/build/outputs/apk/release/app-release.apk | grep -q '^lib/x86_64/'; then echo 'ERRORE: APK contiene x86_64'; exit 1; fi
           unzip -p android/app/build/outputs/apk/release/app-release.apk assets/separation/UVR-MDX-NET-Voc_FT.onnx > /tmp/mdx-in-apk.onnx
           echo "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111  /tmp/mdx-in-apk.onnx" | sha256sum -c -
-          for plugin in SediciAlignmentPlugin SediciSeparationPlugin SediciSharePlugin; do
+          for plugin in SediciAlignmentPlugin SediciSeparationPlugin SediciSharePlugin ZenoBackgroundPlugin ZenoBackgroundService; do
             found=0; for dex in $(unzip -Z1 android/app/build/outputs/apk/release/app-release.apk 'classes*.dex'); do unzip -p android/app/build/outputs/apk/release/app-release.apk "$dex" > /tmp/classes.dex; grep -a -q "$plugin" /tmp/classes.dex && found=1; done
             test "$found" = 1 || { echo "ERRORE: $plugin assente dai dex"; exit 1; }
           done
@@ -303,9 +324,10 @@ jobs:
           grep -q 'app.sedici.rap' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: package app.sedici.rap assente'; exit 1; }
           grep -q 'android.permission.RECORD_AUDIO' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: RECORD_AUDIO assente'; exit 1; }
           grep -q 'android.permission.MODIFY_AUDIO_SETTINGS' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: MODIFY_AUDIO_SETTINGS assente'; exit 1; }
+          for marker in POST_NOTIFICATIONS FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC FOREGROUND_SERVICE_MICROPHONE WAKE_LOCK ZenoBackgroundService configChanges; do grep -q "$marker" /tmp/merged-manifest.txt || { echo "ERRORE manifest APK background: manca $marker"; exit 1; }; done
           echo "Share intent audio presente nell'APK"
           "$AAPT2" dump badging android/app/build/outputs/apk/release/app-release.apk > /tmp/badging.txt
-          grep -q "package: name='app.sedici.rap' versionCode='8' versionName='2.2.2'" /tmp/badging.txt || { echo 'ERRORE APK: package/versionCode/versionName non app.sedici.rap/8/2.2.2'; cat /tmp/badging.txt; exit 1; }
+          grep -q "package: name='app.sedici.rap' versionCode='9' versionName='2.2.3'" /tmp/badging.txt || { echo 'ERRORE APK: package/versionCode/versionName non app.sedici.rap/9/2.2.3'; cat /tmp/badging.txt; exit 1; }
           grep -q "application-label:'ZENO'" /tmp/badging.txt || { echo 'ERRORE APK: label ZENO assente'; cat /tmp/badging.txt; exit 1; }
           grep -Eq "application: label='ZENO' icon='res/[^']+'" /tmp/badging.txt || { echo 'ERRORE APK: icona applicazione assente'; cat /tmp/badging.txt; exit 1; }
           if grep -q 'android:debuggable.*true' /tmp/merged-manifest.txt; then echo 'ERRORE APK: debuggable=true'; exit 1; fi
@@ -327,16 +349,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           APP_NAME=$(python3 -c "import re; print(re.search(r\"APP_NAME = '([^']+)'\", open('src/branding.ts').read()).group(1))")
-          NOTES="Audit completo e Demo pronta: pagina Cosa vuoi che faccia, separazione beat/voce offline, pulizia, Auto-Tune solo voce, doppie, sporche create se spunta attiva, armonie, effetti, mix/master, A/B senza cambiare le impostazioni salvate e progetto modificabile traccia per traccia. Solo arm64-v8a. Fai backup completo prima di installare."
-          if gh release view v2.2.2 >/dev/null 2>&1; then
-            gh release edit v2.2.2 --title "$APP_NAME 2.2.2" --notes "$NOTES"
+          NOTES="Stato sempre salvato e ripresa esatta dopo cambio app/schermo spento, produzione in background con notifica progresso e notifica Traccia pronta. Audit completo e Demo pronta: pagina Cosa vuoi che faccia, separazione beat/voce offline, pulizia, Auto-Tune solo voce, doppie, sporche create se spunta attiva, armonie, effetti, mix/master, A/B senza cambiare le impostazioni salvate e progetto modificabile traccia per traccia. Solo arm64-v8a. Fai backup completo prima di installare."
+          if gh release view v2.2.3 >/dev/null 2>&1; then
+            gh release edit v2.2.3 --title "$APP_NAME 2.2.3" --notes "$NOTES"
           else
-            gh release create v2.2.2 --title "$APP_NAME 2.2.2" --notes "$NOTES"
+            gh release create v2.2.3 --title "$APP_NAME 2.2.3" --notes "$NOTES"
           fi
-          gh release upload v2.2.2 zeno.apk zeno.apk.sha256 --clobber
+          gh release upload v2.2.3 zeno.apk zeno.apk.sha256 --clobber
       - uses: actions/upload-artifact@v4
         with:
-          name: zeno-v2.2.2-apk
+          name: zeno-v2.2.3-apk
           path: |
             zeno.apk
             zeno.apk.sha256
