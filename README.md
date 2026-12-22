@@ -1,6 +1,39 @@
-# Sedici 2.1.1 — attacchi reali, blocco note e Studio automatico
+# ZENO 2.2.0 — testo collegato alla voce, Traccia pronta e Studio automatico
 
 App Android Capacitor personale e mobile-first. Flusso semplice: **prima il beat, poi il testo, poi la registrazione e Studio automatico**. Beat, progetti, testi, tracce e registrazioni restano in locale sul dispositivo (IndexedDB). Nessun account, nessuna community, nessun costo, nessuna chiave API nel client e nessun invio online dei testi o delle voci.
+
+> Identità ZENO NOIR scelta da Alessandro: Z argento su nero/grafite con onda lime. Palette obbligatoria in tutta l’app: fondi nero/grafite, superfici scure neutre, testo bianco/argento/grigi, lime/verde solo per azioni principali, stati attivi, playhead/waveform selezionata e dettagli logo. Vecchi viola/blu/magenta/ciano rimossi da UI, grafici, badge, slider, waveform, splash e icone interne; avviso/errore sobri solo dove servono.
+
+## 2.2.0 — Scegli le barre, registra, ZENO collega testo e voce
+
+- In **Registra** scegli prima sezione/gruppo o singole barre target; default intelligente dalla sezione corrente, sempre modificabile. Take e clip conservano target e allineamento separati; originali intoccabili.
+- Appena finisce una take **Voce principale/Cori**, parte l’analisi automatica con progresso e annulla. Riconoscimento offline **Vosk italiano small** con grammatica vincolata alle parole del testo scelto + pronunce personali; forced alignment parola/barra fonde timestamp/confidenza ASR, onset e pause voce, BPM/griglia/attacchi beat, sillabe/durata attese e ordine del testo.
+- Ritornelli ripetuti restano occorrenze distinte; pickup, intro lunga e pause non scalano le barre; doppie/sporche/adlib non spostano l’allineamento principale.
+- **Gate anti-errore**: copertura/confidenza basse o conflitto ASR/onset/griglia bloccano l’applicazione automatica. ZENO mostra barra, parole, tempi, sicurezza, conflitti e candidati con ascolto; conferma/correzione manuale vince e resta salvata. Non viene promesso zero errori assoluto: l’obiettivo è non assegnare mai in silenzio una barra sbagliata.
+- **Allenamento voce** locale: pronunce/slang/inglesismi/nomi modificabili e cancellabili, ritmo/pause/correzioni confermate, riepilogo semplice, export/import profilo separato. È adattamento lessicale/ritmico personale, non fine-tuning neurale finto; la voce non viene inviata online.
+- Allineamento pronto/confermato aggiorna attacchi, timeline, barra corrente, loop/punch, mappa Auto-Tune ed export; cambiando take attiva si usa il suo allineamento.
+
+## 2.2.0 — Traccia pronta / Remix automatico
+
+- Nuova sezione home **Traccia pronta**: importa WAV/MP3/M4A/FLAC supportati dal telefono (max 250 MB / 12 minuti), originale intoccabile.
+- Separazione locale **UVR-MDX-NET Voc FT** via ONNX Runtime Android: 44,1 kHz stereo, STFT 7680/1024, blocchi sovrapposti raised-cosine senza click, qualità Rapida o Professionale con doppia passata a inversione, progresso/annulla, checkpoint per blocco e cache per hash.
+- Dopo la separazione: BPM/tonalità/attacchi/sezioni; con testo incollato usa forced alignment e allenamento; senza testo Auto-Tune automatico su tutta la voce separata. Con testo puoi scegliere tutto/ritornello/strofe/nessuna; se l’allineamento è bloccato ZENO si ferma prima di applicare Auto-Tune sulle barre sbagliate.
+- Effetti automatici fondamentali: pulizia/gate/de-esser/EQ/compressione/saturazione/presenza, doubler leggero disattivabile, delay/riverbero a tempo, bilanciamento voce/beat, ducking e master circa −14 LUFS con limiter. Non inventa sporche senza una seconda voce reale.
+- Risultato principale: **traccia completa beat+voce**, A/B originale/finale, ascolto stem, export WAV+MP3, stem voce/beat e salvataggio come progetto ZENO.
+- Qualità onesta: bleed/artefatti possibili, soprattutto con voce già effettata/compressa; metriche e avvisi segnalano separazioni deboli o sospette. Gli stem non sono quelli originali dello studio.
+
+## Modelli, dimensioni, privacy e prestazioni 2.2.0
+
+- Vosk `vosk-model-small-it-0.22`: zip ufficiale 48 MB circa, SHA-256 `9ec65e75861d1c6c2e457cccd932705340dcdf233f5b239f00733b4de0bf3267`, Apache-2.0; scompattato circa 91,3 MB negli asset APK. Runtime Android `com.alphacephei:vosk-android:0.3.75`.
+- UVR-MDX-NET Voc FT: 66.762.490 byte, SHA-256 `534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111`. Attribuzione UVR/Anjok07/aufr33 e MDX-Net/KUIELab; **caveat licenza pesi**: alcune fonti lo etichettano MIT, ma il README UVR dichiara MIT solo per il codice e rimanda ai singoli modelli. Prima di una distribuzione pubblica ampia va chiarita la licenza dei pesi o valutato SCNet int8 ONNX (12,9 MB, pesi dichiarati MIT dall’autore con caveat dataset) con A/B sul telefono. Runtime `com.microsoft.onnxruntime:onnxruntime-android:1.24.3`, MIT.
+- Modelli inclusi nell’APK dal workflow CI dopo verifica hash: nessun download al primo uso, nessun permesso Internet aggiuntivo per ASR/separazione, voce/traccia mai inviate online. APK atteso molto più grande della 2.1.1 (modelli + runtime nativi arm64/x86_64).
+- Analisi dopo registrazione/separazione, non durante: su telefono può richiedere secondi/decine di secondi o più per tracce lunghe e qualità Professionale; progresso, annulla, checkpoint/cache aiutano. RAM modelli: Vosk small circa 300 MB dichiarati; MDX richiede memoria aggiuntiva per tensori/accumulatori.
+
+## Transport immediato e micro-animazioni NOIR
+
+- Play/Pausa rispondono subito: beat e voci vengono pre-decodificati all’apertura del progetto (voci in parallelo, PCM in cache), il render Studio viene pre-scaldato in idle e la cache viene controllata prima di qualsiasi decode/copia PCM.
+- Se Studio automatico non è ancora pronto, Play parte subito con beat+voci grezzi e passa al render processato appena è pronto, senza doppie source e senza riavviare dopo una pausa. Pausa: stato immediato, ramp anti-click di circa 12 ms, posizione precisa salvata dall’ancora audio; ripresa senza ridecodificare.
+- Micro-animazioni premium sobrie: transizioni schermate/pannelli, glow neon leggero su logo/playhead/waveform selezionata, pulsanti/stati attivi, progresso con shimmer e indicatore analisi, waveform animata durante il play. Solo transform/opacity/filter limitati, rispetto di `prefers-reduced-motion` e pausa animazioni quando l’app non è visibile.
 
 ## Attacchi reali: la strofa non parte per forza col beat
 
@@ -41,7 +74,7 @@ Registrazione multitraccia invariata: 12 tracce predefinite (fino a 24), conto 4
 - Sole voci WAV e MP3 processate (oppure grezze in bypass).
 - Stem WAV separati per traccia, processati con la catena del loro tipo (oppure grezzi in bypass).
 - Testo TXT.
-- Backup `.sedici.json` v2 completo: beat, testo libero, materiale, tracce, clip, registrazioni originali e impostazioni Studio automatico. L’import crea un nuovo progetto e non sovrascrive nulla; backup v1 e progetti 2.0.x restano leggibili con Studio automatico attivo di default.
+- Backup `.zeno.json` v2 completo (import anche legacy `.sedici.json`): beat, testo libero, materiale, tracce, clip, registrazioni originali e impostazioni Studio automatico. L’import crea un nuovo progetto e non sovrascrive nulla; backup v1 e progetti 2.0.x restano leggibili con Studio automatico attivo di default.
 
 L’MP3 è codificato localmente con `@breezystack/lamejs` 1.2.7 (LGPL-3.0), caricato solo quando serve. Il DSP Studio automatico è codice locale del progetto, sviluppato adattando e migliorando YIN/TD-PSOLA/gate/de-esser/limiter della prima bozza; nessuna libreria DSP aggiuntiva e nessun plugin commerciale/crackato. Vedi `THIRD_PARTY_LICENSES.md`.
 
@@ -72,13 +105,17 @@ npm run build
 npm run preview
 ```
 
-Package Android invariato: `app.sedici.rap`. Versione app 2.1.1; il workflow GitHub imposta `versionCode 5`, `versionName "2.1.1"` e dichiara nel manifest `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`. Capacitor chiede il permesso runtime quando la WebView richiede il microfono.
+Nome visibile: **ZENO**. Package Android invariato: `app.sedici.rap`, database/formati interni Sedici invariati per aggiornare senza perdere dati/backup. Versione app 2.2.0; il workflow GitHub imposta `versionCode 6`, `versionName "2.2.0"`, copia i plugin nativi, scarica e verifica i modelli Vosk/UVR, aggiunge Vosk/ONNX Runtime e limita ABI a arm64-v8a/x86_64 e dichiara nel manifest `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`. Capacitor chiede il permesso runtime quando la WebView richiede il microfono.
 
 La chiave di firma non sta nel repository. Il workflow usa il secret opzionale `ANDROID_DEBUG_KEYSTORE_B64`; senza secret GitHub genera una chiave debug del runner. Per aggiornare sopra la 1.0.0 senza disinstallare, la firma deve coincidere con quella dell'APK installato: verificare prima della pubblicazione e, in caso contrario, far fare backup completo prima di un'eventuale reinstallazione.
 
 ## Struttura
 
-- `src/App.tsx` — home, libreria beat e progetti
+- `src/App.tsx` — home, libreria beat, progetti e Traccia pronta
+- `src/Remix.tsx` — import traccia, separazione, testo facoltativo, A/B, export e salvataggio progetto
+- `src/alignment.ts` / `src/voskNative.ts` — forced alignment, gate anti-errore, allenamento e bridge Vosk
+- `src/separation.ts` — MDX, metriche, cache/checkpoint bridge e progetto remix
+- `native/android/.../SediciAlignmentPlugin.java` / `SediciSeparationPlugin.java` — plugin Capacitor nativi offline
 - `src/Studio.tsx` — Beat / Scrivi / Registra / Strumenti, player e multitraccia
 - `src/core.ts` — modello, parser testo libero, migrazione, rime, clip, backup v2/v1
 - `src/audio.ts` — mix PCM grezzo/bypass, export WAV/MP3
@@ -86,7 +123,7 @@ La chiave di firma non sta nel repository. Il workflow usa il secret opzionale `
 - `src/studioFx.ts` — Studio automatico: pitch/nota per nota, tonalità, mix per traccia, master LUFS/limiter, render cacheabile
 - `src/studioFx.test.ts` — test DSP sintetici Auto-Tune/tonalità/mix/master/bypass
 - `src/files.ts` — download/condivisione file nativa
-- `src/db.ts` — IndexedDB v4 (`beats`, `projects`, `versions`, `recordings`)
+- `src/db.ts` — IndexedDB v4 (`beats`, `projects`, `versions`, `recordings`); profilo allenamento voce in localStorage per non bloccare un eventuale rollback
 - `src/rimario.ts` — inglesismi curati e dataset italiano lazy
 - `src/core.test.ts`, `src/attacks.test.ts`, `src/audit.test.ts` — parser/migrazione, attacchi, backup/dati corrotti e integrazione Auto-Tune
 - `screenshots/v211-*.png` — screenshot mobile 390×844 attacchi/marker/mappa con dati di prova; `screenshots/v21-*.png` e `v2-*.png` — schermate precedenti

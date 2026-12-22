@@ -1,8 +1,33 @@
+import { APP_NAME } from './branding';
 export type Material = { filo: string; immagini: string; direzioni: string; frasi: string; note: string };
 export type TrackKind = 'Voce principale' | 'Doppia' | 'Sporche' | 'Adlib' | 'Cori' | 'Altra voce';
+export type RecordTarget = {
+  bars: number[]; groupIndexes: number[]; section: string; label: string;
+  origin: 'utente' | 'automatico';
+  /** Snapshot del testo scelto: se il testo cambia, il target non viene riusato in silenzio. */
+  textHash?: string; lines?: string[];
+};
+export type AlignedWord = {
+  text: string; heard?: string; bar: number; start: number; end: number;
+  confidence: number; matched: boolean; estimated?: boolean;
+};
+export type AlignedBar = {
+  bar: number; section: string; groupIndex: number; text: string;
+  start: number; end: number; confidence: number; coverage: number;
+  status: 'pronta' | 'da-confermare' | 'confermata';
+  words: AlignedWord[]; conflicts: string[];
+  candidates?: { start: number; end: number; score: number; label: string }[];
+};
+export type TakeAlignment = {
+  status: 'pronta' | 'da-confermare' | 'confermata' | 'errore';
+  engine: string; model: string; createdAt: number; targetBars: number[];
+  bars: AlignedBar[]; confidence: number; conflicts: string[];
+  recognizedWords: number; expectedWords: number; unknownWords: string[];
+};
 export type Clip = {
   id: string; sourceId: string; name: string; start: number; duration: number;
   sourceStart: number; fadeIn: number; fadeOut: number; takeGroup?: string; active?: boolean;
+  target?: RecordTarget; alignment?: TakeAlignment;
 };
 export type Track = {
   id: string; name: string; kind: TrackKind; color: string; volume: number; pan: number;
@@ -158,7 +183,7 @@ export const uid = (): string => crypto.randomUUID();
 export const barSeconds = (bpm: number) => 240 / Math.max(1, bpm);
 export const barAt = (t: number, bpm: number, offset: number) => Math.floor((t - offset) / barSeconds(bpm)) + 1;
 export const TRACK_KINDS: TrackKind[] = ['Voce principale', 'Doppia', 'Sporche', 'Adlib', 'Cori', 'Altra voce'];
-export const TRACK_COLORS = ['#ffb627', '#39d5c0', '#ff6b9d', '#8b5cf6', '#4cc9f0', '#f72585', '#80ed99', '#ffd166', '#90e0ef', '#c77dff', '#ff9770', '#a7c957'];
+export const TRACK_COLORS = ['#d7dae0', '#b7ff2e', '#8f96a3', '#42ff9e', '#f4f5f7', '#7d8590', '#c9f73a', '#a7adb8', '#e8eaee', '#7ee82e', '#9aa3ad', '#b9c4a8'];
 export function makeTrack(name: string, kind: TrackKind, index = 0): Track {
   return { id: uid(), name, kind, color: TRACK_COLORS[index % TRACK_COLORS.length], volume: 0.9, pan: 0, muted: false, solo: false, clips: [] };
 }
@@ -184,6 +209,47 @@ function legacyText(sections?: LegacySection[]): string {
   }).join('\n\n') || '[Strofa]\n';
 }
 const finite = (v: unknown, fallback: number) => Number.isFinite(Number(v)) ? Number(v) : fallback;
+function normalizeRecordTarget(input: unknown): RecordTarget | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const t = input as Partial<RecordTarget>;
+  const bars = [...new Set((Array.isArray(t.bars) ? t.bars : []).map(v => Math.round(finite(v, 0))).filter(v => v > 0 && v <= 10000))].sort((a,b)=>a-b).slice(0,512);
+  if (!bars.length) return undefined;
+  return { bars,
+    groupIndexes: [...new Set((Array.isArray(t.groupIndexes) ? t.groupIndexes : []).map(v=>Math.max(0,Math.round(finite(v,0)))) )].slice(0,512),
+    section: typeof t.section === 'string' ? t.section.slice(0,120) : 'Testo',
+    label: typeof t.label === 'string' ? t.label.slice(0,180) : `Barre ${bars[0]}–${bars[bars.length-1]}`,
+    origin: t.origin === 'utente' ? 'utente' : 'automatico',
+    textHash: typeof t.textHash === 'string' ? t.textHash.slice(0, 64) : undefined,
+    lines: (Array.isArray(t.lines) ? t.lines : []).filter(x => typeof x === 'string').slice(0, 512).map(x => x.slice(0, 1000)) };
+}
+function normalizeAlignment(input: unknown): TakeAlignment | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const a = input as Partial<TakeAlignment>;
+  const bars = (Array.isArray(a.bars) ? a.bars : []).filter(b=>b&&typeof b==='object').slice(0,512).map(raw=>{
+    const b=raw as Partial<AlignedBar>; const start=Math.max(0,finite(b.start,0)); const end=Math.max(start+0.03,finite(b.end,start+0.03));
+    const words=(Array.isArray(b.words)?b.words:[]).filter(w=>w&&typeof w==='object').slice(0,200).map(rawWord=>{
+      const w=rawWord as Partial<AlignedWord>; const ws=Math.max(0,finite(w.start,start));
+      return { text: typeof w.text==='string'?w.text.slice(0,80):'', heard: typeof w.heard==='string'?w.heard.slice(0,80):undefined,
+        bar: Math.max(1,Math.round(finite(w.bar,b.bar??1))), start:ws, end:Math.max(ws+0.01,finite(w.end,ws+0.01)),
+        confidence:Math.min(1,Math.max(0,finite(w.confidence,0))), matched:w.matched===true, estimated:w.estimated===true };
+    });
+    return { bar:Math.max(1,Math.round(finite(b.bar,1))), section:typeof b.section==='string'?b.section.slice(0,120):'Testo',
+      groupIndex:Math.max(0,Math.round(finite(b.groupIndex,0))), text:typeof b.text==='string'?b.text.slice(0,1000):'', start,end,
+      confidence:Math.min(1,Math.max(0,finite(b.confidence,0))), coverage:Math.min(1,Math.max(0,finite(b.coverage,0))),
+      status:(['pronta','da-confermare','confermata'].includes(b.status??'')?b.status:'da-confermare') as AlignedBar['status'], words,
+      conflicts:(Array.isArray(b.conflicts)?b.conflicts:[]).filter(x=>typeof x==='string').slice(0,12),
+      candidates:(Array.isArray(b.candidates)?b.candidates:[]).filter(x=>x&&typeof x==='object').slice(0,4).map(c=>({start:Math.max(0,finite(c.start,start)),end:Math.max(0.03,finite(c.end,end)),score:finite(c.score,0),label:typeof c.label==='string'?c.label.slice(0,100):'Alternativa'})) };
+  }).sort((x,y)=>x.bar-y.bar);
+  if (!bars.length) return undefined;
+  return { status:(['pronta','da-confermare','confermata','errore'].includes(a.status??'')?a.status:'da-confermare') as TakeAlignment['status'],
+    engine:typeof a.engine==='string'?a.engine.slice(0,100):'Vosk', model:typeof a.model==='string'?a.model.slice(0,100):'vosk-model-small-it-0.22',
+    createdAt:Number.isFinite(Number(a.createdAt))?Number(a.createdAt):Date.now(),
+    targetBars:[...new Set((Array.isArray(a.targetBars)?a.targetBars:bars.map(b=>b.bar)).map(v=>Math.round(finite(v,0))).filter(v=>v>0))].sort((x,y)=>x-y),
+    bars, confidence:Math.min(1,Math.max(0,finite(a.confidence,0))),
+    conflicts:(Array.isArray(a.conflicts)?a.conflicts:[]).filter(x=>typeof x==='string').slice(0,20),
+    recognizedWords:Math.max(0,Math.round(finite(a.recognizedWords,0))), expectedWords:Math.max(0,Math.round(finite(a.expectedWords,0))),
+    unknownWords:(Array.isArray(a.unknownWords)?a.unknownWords:[]).filter(x=>typeof x==='string').slice(0,100) };
+}
 export function normalizeProject(input: LegacyProject): Project {
   const now = Date.now();
   const safeString = (v: unknown, fallback = '') => typeof v === 'string' ? v : fallback;
@@ -213,13 +279,15 @@ export function normalizeProject(input: LegacyProject): Project {
           fadeOut: Math.min(duration, Math.max(0, finite(c.fadeOut, 0))),
           takeGroup: typeof c.takeGroup === 'string' ? c.takeGroup : undefined,
           active: c.active !== false,
+          target: normalizeRecordTarget(c.target),
+          alignment: normalizeAlignment(c.alignment),
         };
       });
     return {
       id,
       name: safeString(t.name, `Traccia ${i + 1}`) || `Traccia ${i + 1}`,
       kind,
-      color: typeof t.color === 'string' && /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : TRACK_COLORS[i % TRACK_COLORS.length],
+      color: typeof t.color === 'string' && TRACK_COLORS.includes(t.color.toLowerCase()) ? t.color.toLowerCase() : TRACK_COLORS[i % TRACK_COLORS.length], // palette ZENO NOIR anche per progetti Sedici
       volume: Math.min(1.5, Math.max(0, finite(t.volume, 0.9))),
       pan: Math.min(1, Math.max(-1, finite(t.pan, 0))),
       muted: t.muted === true, solo: t.solo === true, clips,
@@ -581,11 +649,11 @@ export function parseBackup(json: string): { project: Project; beat: Beat; sourc
     throw new Error('Backup troppo grande o non leggibile.');
   let data: BackupV2 & { version: number; project: LegacyProject; sources?: BackupV2['sources'] };
   try { data = JSON.parse(json); }
-  catch { throw new Error('Questo file non è un backup Sedici valido: JSON non leggibile.'); }
+  catch { throw new Error(`Questo file non è un backup ${APP_NAME} valido: JSON non leggibile.`); }
   if (!data || typeof data !== 'object' || data.format !== 'sedici-backup'
     || ![1, 2].includes(data.version) || !data.project || typeof data.project !== 'object'
     || !data.beat || typeof data.beat !== 'object' || typeof data.beat.base64 !== 'string')
-    throw new Error('Questo file non è un backup Sedici valido.');
+    throw new Error(`Questo file non è un backup ${APP_NAME} valido.`);
   const decode = (value: unknown, label: string): Uint8Array => {
     if (typeof value !== 'string' || !value || value.length > 400 * 1024 * 1024
       || !/^[A-Za-z0-9+/=\s]+$/.test(value))

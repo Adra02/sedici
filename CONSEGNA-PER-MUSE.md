@@ -1,3 +1,53 @@
+# Consegna per Muse — ZENO 2.2.0 NOIR pronta in locale
+
+ZENO 2.2.0 (nome visibile scelto da Alessandro; package/dati legacy Sedici invariati) è pronta in `~/workspace/projects/sedici`, partendo dalla 2.1.1. **Non è stata pubblicata su GitHub da questo lavoro**: caricamento, Actions, APK e verifica release restano all'agente principale.
+
+## 2.2.0 — Architettura scelta e perché
+
+- **Forced alignment**: Vosk italiano small nativo Android, grammatica vincolata al testo target + dizionario personale, timestamp/confidenza parola, DP monotono e fusione con onset/pause/BPM/griglia/sillabe. Scelto perché offline, Apache-2.0, vocabolario riconfigurabile e più adatto a non inventare barre rispetto a trascrizione libera Whisper. Gate anti-errore: conflitti/copertura/confidenza insufficienti bloccano l'applicazione e chiedono conferma con candidati/ascolto.
+- **Allenamento**: adattamento lessicale/pronunce/ritmo/pause/correzioni confermate sul telefono, export/import/cancellazione profilo. Non è fine-tuning neurale e viene chiamato correttamente.
+- **Separazione**: UVR-MDX-NET Voc FT ONNX + ONNX Runtime Android, STFT/iSTFT Java, blocchi sovrapposti raised-cosine, checkpoint/cache, qualità Rapida/Professionale con inversione. Scelto per qualità/dimensione/licenza rispetto a HT-Demucs FT pesante e Spleeter inferiore.
+- **Remix**: voce separata entra nello Studio automatico esistente; beat separato resta beat. Auto-Tune solo voce, effetti automatici, ducking, master circa -14 LUFS, A/B, WAV/MP3, stem, salvataggio progetto. Con testo usa forced alignment; senza testo Auto-Tune su tutta la voce.
+
+## 2.2.0 — File principali
+
+- `src/alignment.ts`, `src/alignment.test.ts`, `src/voskNative.ts`
+- `src/separation.ts`, `src/separation.test.ts`, `src/Remix.tsx`
+- `native/android/app/src/main/java/app/sedici/rap/SediciAlignmentPlugin.java`
+- `native/android/app/src/main/java/app/sedici/rap/SediciSeparationPlugin.java`
+- Integrazioni: `src/App.tsx`, `src/Studio.tsx`, `src/core.ts`, `src/attacks.ts`, `src/studioFx.ts`, `src/db.ts`, `src/style.css`
+- Workflow/versioni: `.github/workflows/android.yml`, `package.json`, `package-lock.json` 2.2.0, versionCode 6, release v2.2.0, artifact zeno-v2.2.0-apk.
+
+## 2.2.0 — Test e misure locali
+
+- `npm test`: 78/78 superati (core 16, attacks 12, studioFx 33, audit 5, alignment 5, separation 4).
+- Alignment fixture: intro lunga/pausa/ritornello ripetuto occorrenze distinte, target parziale/pickup, conflitto bloccato, allenamento slang migliora aggancio, migrazione/backup target+alignment.
+- Separation fixture: parametri MDX, overlap weights somma 1 e overlap-add sinusoide senza click (salto max <0,02, errore RMS <1e-5), mix sintetico noto ricostruzione beat con compensate 1.021, metriche/bleed, PCM16/resample/validazione, remix completo Auto-Tune solo voce e export WAV/MP3.
+- `npm run build`: superata; avvisi noti chunk rimario lazy circa 1,42 MB e MP3 lazy circa 169 kB.
+- Screenshot mobile 390×844 DPR2, due giri visivi, overflow 0, zero errori console/pageerror: `screenshots/v22-home.png`, `v22-traccia-pronta.png`, `v22-traccia-pronta-controlli.png`, `v22-target-registra.png`, `v22-allineamento-pronto.png`, `v22-allenamento-voce.png`. Dati screenshot allineamento/allenamento sono fixture locali di prova, non risultati ASR reali.
+- Branding ZENO NOIR finale: nome ZENO e icona 1 NOIR scelta da Alessandro applicati ad adaptive icon/fallback/splash/logo header/favicon; palette nero/grafite/argento/lime in tutta l’app, vecchi viola/blu/magenta/ciano rimossi, contrasti verificati. Export `.zeno.json`/slug zeno/APK `zeno.apk`, release `ZENO 2.2.0` tag `v2.2.0`. Package `app.sedici.rap`, DB IndexedDB `sedici` v4, formati backup/profilo e import legacy `.sedici.json` invariati.
+
+## 2.2.0 — Limiti da dichiarare ad Alessandro
+
+- Zero errori assoluto non garantibile: Vosk small italiano ha WER libero circa 17-26% su parlato letto; grammatica vincolata aiuta, ma rap veloce/slang/inglesismi/doppie/adlib/bleed possono bloccare o sbagliare. Il gate trasforma i conflitti in conferma, non in assegnazione silenziosa.
+- Parole fuori vocabolario Vosk non riconoscibili come parola: ancoraggio posizionale/allenamento e segnalazione.
+- Separazione MDX può lasciare bleed/artefatti, soprattutto voce già effettata/compressa; stem non originali. Qualità Professionale più lenta.
+- APK molto più grande: Vosk scompattato circa 91,3 MB + MDX 66,8 MB + runtime nativi. ABI arm64-v8a/x86_64.
+- Telefono vero da provare: compilazione Gradle/CI, plugin Vosk/ONNX, RAM/tempi, microfono/latenza, separazione su traccia reale, firma/update. Backup prima di installare.
+
+## Branding ZENO NOIR
+
+Nome ZENO e icona NOIR finalizzati e applicati (adaptive/fallback/splash/logo/favicon, palette tutta app). Dettaglio e contrasti in `assets/BRANDING.md`. Non cambiare package/dati/backup.
+
+## Procedura APK agente principale 2.2.0
+
+1. Scan segreti/diff: escludere `ci/`, `node_modules/`, `dist/`, `android/` generata, screenshot, chiavi/token/dati personali; includere `native/`.
+2. Caricare su `Adra02/sedici` main e seguire Actions: npm test/build, cap add android, versione 2.2.0/versionCode 6, copia plugin, download modelli con SHA-256 Vosk `9ec65e...3267` e MDX `534b20...e111`, Gradle Vosk/ONNX, assembleDebug.
+3. Verificare release `ZENO 2.2.0` tag `v2.2.0`, APK `zeno.apk`, package `app.sedici.rap`, versionCode 6/versionName 2.2.0, permessi microfono, asset `model-it/am/final.mdl`, asset `separation/UVR-MDX-NET-Voc_FT.onnx`, librerie arm64, dimensione e SHA-256.
+4. Consegnare link diretto APK, avviso backup/firma e prova telefono: target+registrazione+allineamento, conflitto/conferma, allenamento, Traccia pronta con/senza testo, A/B/export/stem/progetto salvato.
+
+---
+
 # Consegna per Muse — Sedici 2.1.1 pronta in locale
 
 Sedici 2.1.1 è pronta in `~/workspace/projects/sedici`, partendo dalla 2.1.0. **Non è stata pubblicata su GitHub da questo lavoro**: caricamento, Actions, APK e verifica release restano all'agente principale.
@@ -237,6 +287,11 @@ Dopo le correzioni: pill completa, navigazione/player dentro lo schermo, preset 
   - note release con scelta utente Auto-Tune e separazione mix/master.
 - Nessuna libreria DSP aggiuntiva, nessun plugin commerciale/crackato, nessun costo/account/cloud.
 - Licenze aggiornate in `THIRD_PARTY_LICENSES.md`.
+
+- Caveat licenza pesi MDX: fonti secondarie dicono MIT/attribuzione, ma README UVR limita MIT al codice; prima di distribuzione pubblica ampia chiarire licenza pesi o valutare SCNet int8 (12,9 MB, pesi dichiarati MIT, caveat dataset) con A/B telefono.
+
+- Transport immediato: causa vecchia lentezza = Play aspettava decode sequenziale beat+tutte le voci e render Studio completo prima di partire (cache controllata dopo copia PCM). Ora pre-decodifica all’apertura, PCM/cache prima del decode, Play grezzo immediato con passaggio allo Studio quando pronto, Pausa immediata con ramp 12 ms e posizione precisa. Benchmark headless fixture 32 s Studio attivo: Play→stato Pausa 9 ms, Pausa→stato Play 2 ms, ripresa 2 ms, posizione ferma in pausa, zero errori console.
+- Micro-animazioni NOIR sobrie/neon leggero in tutta l’app, reduced-motion e pausa a app nascosta.
 
 ## Limiti onesti
 

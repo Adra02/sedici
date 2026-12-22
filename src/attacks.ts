@@ -1,5 +1,5 @@
 import {
-  AttackAnchor, AttackKind, LyricGroup, ParsedLyrics, Project, TrackKind,
+  AlignedBar, AttackAnchor, AttackKind, LyricGroup, ParsedLyrics, Project, TrackKind,
   attackKey, barSeconds, normalizeAttacks,
 } from './core';
 import type { Pcm } from './audio';
@@ -63,9 +63,18 @@ function explicitGroupStart(
  */
 export function buildTimeline(
   parsed: ParsedLyrics, bpm: number, attacksInput: AttackAnchor[] | undefined,
-  legacyOffset = 0,
+  legacyOffset = 0, alignedBars: AlignedBar[] = [],
 ): SongTimeline {
-  const attacks = normalizeAttacks(attacksInput, legacyOffset);
+  const alignedByBar = new Map(alignedBars.filter(b=>b.status!=='da-confermare').map(b=>[b.bar,b]));
+  const attacks = normalizeAttacks([
+    ...normalizeAttacks(attacksInput, legacyOffset),
+    ...[...alignedByBar.values()].map(b=>({
+      id:`allineamento-barra-${b.bar}`, kind:'barra' as const, bar:b.bar, groupIndex:b.groupIndex,
+      section:b.section, label:`Barra ${b.bar} · ${b.section}`, time:b.start,
+      origin:b.status==='confermata'?'manuale' as const:'automatico' as const,
+      confidence:b.confidence, locked:b.status==='confermata',
+    })),
+  ], legacyOffset);
   const barSec = barSeconds(bpm);
   const beat = anchorFor(attacks, 'beat')!;
   const voice = anchorFor(attacks, 'voce');
@@ -147,7 +156,8 @@ export function buildTimeline(
     const nextStart = i + 1 < groups.length ? starts[i + 1] : undefined;
     // Fine gruppo: mai oltre l'inizio del successivo; se c'è una pausa,
     // il gruppo finisce alla sua durata nominale e la pausa resta vuota.
-    const end = Math.max(start + 0.05, nextStart !== undefined ? Math.min(nominalEnd, nextStart) : nominalEnd);
+    const alignedEnd = Math.max(0, ...group.lines.map(l=>alignedByBar.get(l.barNumber)?.end ?? 0));
+    const end = Math.max(start + 0.05, alignedEnd || (nextStart !== undefined ? Math.min(nominalEnd, nextStart) : nominalEnd));
     const confidence = clamp01(confidences[i]);
     return {
       group, start, end, confidence, origin: origins[i],
@@ -177,16 +187,17 @@ export function buildTimeline(
       const start = Math.max(0, barStarts.get(line.barNumber) ?? tg.start + bi * barSec);
       const nextLine = g.lines[bi + 1];
       const nominalEnd = start + barSec;
-      const end = Math.max(start + 0.03, Math.min(
+      const aligned = alignedByBar.get(line.barNumber);
+      const end = aligned ? Math.max(start + 0.03, aligned.end) : Math.max(start + 0.03, Math.min(
         nextLine ? (barStarts.get(nextLine.barNumber) ?? nominalEnd) : tg.end,
         bi === g.lines.length - 1 ? tg.end : nominalEnd + barSec,
       ));
       const anchor = explicit.get(line.barNumber);
-      const confidence = anchor ? anchor.confidence : tg.confidence;
+      const confidence = aligned ? aligned.confidence : anchor ? anchor.confidence : tg.confidence;
       bars.push({
         bar: line.barNumber, section: g.section, groupIndex: g.index,
         start, end, confidence,
-        origin: anchor?.origin ?? tg.origin,
+        origin: aligned ? (aligned.status==='confermata'?'manuale':'automatico') : anchor?.origin ?? tg.origin,
         uncertain: confidence < 0.55,
       });
     });

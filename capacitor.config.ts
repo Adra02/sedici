@@ -1,3 +1,6 @@
 import type { CapacitorConfig } from '@capacitor/cli';
-const config: CapacitorConfig = { appId: 'app.sedici.rap', appName: 'Sedici', webDir: 'dist' };
+import { APP_NAME } from './src/branding';
+
+// appId resta invariato anche dopo rebranding: aggiornamenti e dati compatibili.
+const config: CapacitorConfig = { appId: 'app.sedici.rap', appName: APP_NAME, webDir: 'dist' };
 export default config;

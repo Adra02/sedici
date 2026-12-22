@@ -5,6 +5,8 @@ import {
   defaultAttacks, defaultStudioSettings, filterProjects, normalizeBeat, normalizeProject, parseBackup, parseLyrics, peaks, uid,
 } from './core';
 import Studio from './Studio';
+import Remix from './Remix';
+import { APP_NAME, APP_TAGLINE } from './branding';
 import * as db from './db';
 import './style.css';
 
@@ -17,7 +19,7 @@ function App() {
   const [openId, setOpen] = useState<string>();
   const [msg, setMsg] = useState('');
   const [ok, setOk] = useState('');
-  const [tab, setTab] = useState<'beat' | 'progetti'>('beat');
+  const [tab, setTab] = useState<'beat' | 'progetti' | 'remix'>(() => new URLSearchParams(location.search).get('tab') === 'remix' ? 'remix' : 'beat');
   const [beatQuery, setBeatQuery] = useState('');
   const [folder, setFolder] = useState('Tutte');
   const [onlyFav, setOnlyFav] = useState(false);
@@ -37,6 +39,11 @@ function App() {
     setLoading(false);
   };
   useEffect(() => { navigator.storage?.persist?.().catch(() => {}); load().catch(e => { setLoading(false); fail(e); }); }, []);
+  useEffect(() => {
+    const onVis = () => document.body.classList.toggle('app-hidden', document.hidden);
+    document.addEventListener('visibilitychange', onVis); onVis();
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
   useEffect(() => { window.scrollTo({ top: 0 }); }, [openId, tab]);
 
   async function upload(files: FileList) {
@@ -142,11 +149,11 @@ function App() {
           back={() => { setOpen(undefined); load().catch(fail); }} />
       : <>
         <header className="hero">
-          <div className="brand-mark" aria-hidden="true">16</div>
-          <p className="eyebrow">Studio personale · sul tuo telefono</p>
-          <h1>Sedici</h1>
-          <p className="hero-copy">Carica il beat. Scrivi come in un blocco note. Registra voce, doppie e sporche con Studio automatico: Auto-Tune, mix e master sul telefono.</p>
-          <div className="flow" aria-label="Flusso di lavoro"><span>1 Beat</span><i>→</i><span>2 Scrivi</span><i>→</i><span>3 Registra + Studio</span></div>
+          <div className="brand-mark" aria-hidden="true"><svg viewBox="0 0 500 500" role="img"><defs><linearGradient id="zeno-silver" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#ffffff"/><stop offset=".38" stopColor="#d7dae0"/><stop offset=".62" stopColor="#8f96a3"/><stop offset="1" stopColor="#f4f5f7"/></linearGradient><linearGradient id="zeno-lime" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#b7ff2e"/><stop offset="1" stopColor="#42ff9e"/></linearGradient></defs><rect width="500" height="500" rx="112" fill="#07080a"/><path d="M118 118 H392 L392 176 L205 338 H392 V392 H108 V334 L295 172 H118 Z" fill="url(#zeno-silver)"/><path d="M92 255 H176 L198 214 L226 300 L252 255 H408" fill="none" stroke="#050505" strokeWidth="24" strokeLinecap="round" strokeLinejoin="round"/><path d="M92 255 H176 L198 214 L226 300 L252 255 H408" fill="none" stroke="url(#zeno-lime)" strokeWidth="11" strokeLinecap="round" strokeLinejoin="round"/><circle cx="408" cy="255" r="10" fill="#b7ff2e"/></svg></div>
+          <p className="eyebrow">{APP_TAGLINE}</p>
+          <h1>{APP_NAME}</h1>
+          <p className="hero-copy">Carica il beat, scrivi come in un blocco note e registra. Oppure metti una traccia già pronta: {APP_NAME} separa beat e voce e la rimixa con effetti, Auto-Tune, mix e master sul telefono.</p>
+          <div className="flow" aria-label="Flusso di lavoro"><span>1 Beat</span><i>→</i><span>2 Scrivi</span><i>→</i><span>3 Registra o Remix</span></div>
           <div className="stats">
             <span><strong>{beats.length}</strong> beat</span><span><strong>{projects.length}</strong> {projects.length === 1 ? 'progetto' : 'progetti'}</span>
             <span><strong>{beats.filter(b => b.favorite).length}</strong> {beats.filter(b => b.favorite).length === 1 ? 'preferito' : 'preferiti'}</span>
@@ -155,8 +162,10 @@ function App() {
         <nav className="home-tabs" aria-label="Sezioni">
           <button className={tab === 'beat' ? 'on' : ''} onClick={() => setTab('beat')}>♪ Beat</button>
           <button className={tab === 'progetti' ? 'on' : ''} onClick={() => setTab('progetti')}>✎ Progetti</button>
+          <button className={tab === 'remix' ? 'on' : ''} onClick={() => setTab('remix')}>✦ Traccia pronta</button>
         </nav>
         {loading && <p className="empty">Carico la tua libreria locale…</p>}
+        {!loading && tab === 'remix' && <Remix fail={fail} notice={notice} onOpenProject={async id => { await load(); setOpen(id); }} />}
         {!loading && tab === 'beat' && <>
           <label className="upload"><span>+ Carica i tuoi beat</span>
             <small>Puoi sceglierne più di uno. Restano sul dispositivo, mai online.</small>
@@ -201,7 +210,7 @@ function App() {
         {!loading && tab === 'progetti' && <>
           <div className="filters">
             <input className="grow" aria-label="Cerca progetti" placeholder="Cerca titolo, tonalità o testo…" value={projectQuery} onChange={e => setProjectQuery(e.target.value)} />
-            <label className="upload-btn">Importa backup<input type="file" accept=".json,.sedici.json,application/json"
+            <label className="upload-btn">Importa backup<input type="file" accept=".json,.zeno.json,.sedici.json,application/json"
               onChange={e => { const f = e.target.files?.[0]; if (f) importBackupFile(f).catch(fail); e.target.value = ''; }} /></label>
           </div>
           {!projects.length && <div className="empty big-empty"><strong>Nessun progetto ancora</strong><p>Scegli un beat dalla scheda Beat: testo e tracce vocali nasceranno già sul tempo giusto.</p></div>}

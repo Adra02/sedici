@@ -27,6 +27,7 @@ import {
 } from './core';
 import { mixPcm, pcmDuration, type Pcm } from './audio';
 import { buildTimeline, nearestTimelineBar, timelineBarAt, type SongTimeline } from './attacks';
+import { activeAlignmentBars } from './alignment';
 
 export type DetectedKey = {
   root: number; scale: StudioScale; label: string; confidence: number;
@@ -1129,6 +1130,11 @@ export function processVoiceClip(args: {
     timelineBarAt(timeline, clip.start + localTime)?.bar ?? 0;
   const autotuneAt = (localTime: number, section: string) => {
     const bar = barAtLocal(localTime);
+    // Traccia pronta senza testo: non esistono barre, ma se Alessandro ha
+    // scelto "Tutto il brano" l'Auto-Tune deve lavorare su tutta la voce
+    // separata. Con testo presente, intro/pausa fuori barra restano protette.
+    if (bar === 0 && timeline.bars.length === 0)
+      return autotuneActiveAt(settings, section, 1, track.kind) && settings.autotuneScope === 'tutto';
     return bar > 0 && autotuneActiveAt(settings, section, bar, track.kind);
   };
 
@@ -1564,7 +1570,7 @@ export async function renderStudioMix(args: {
 
   const parsed = parseLyrics(project.text ?? '');
   const groups = parsed.groups;
-  const timeline = buildTimeline(parsed, project.bpm, project.attacks, project.offset);
+  const timeline = buildTimeline(parsed, project.bpm, project.attacks, project.offset, activeAlignmentBars(project));
   const maxFrames = Math.ceil((duration + 2) * sampleRate);
   const voiceBus: [Float32Array, Float32Array] = [new Float32Array(maxFrames), new Float32Array(maxFrames)];
   let tail = 0;

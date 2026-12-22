@@ -210,7 +210,7 @@ test('backup v2 con registrazioni e backup v1 leggibile, senza sovrascrivere', a
   const old = parseBackup(JSON.stringify(v1));
   expect(parseLyrics(old.project.text).groups[0].label).toBe('Terzina');
   expect(old.sources).toEqual([]);
-  expect(() => parseBackup('{"format":"altro"}')).toThrow('backup Sedici');
+  expect(() => parseBackup('{"format":"altro"}')).toThrow('backup ZENO');
 });
 
 test('filtri libreria, ricerca progetti e duplicazione con tracce', () => {

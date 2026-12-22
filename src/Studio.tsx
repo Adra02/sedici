@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AttackAnchor, AudioSource, AutotuneScope, Beat, Clip, Material, Project, RhymeEntry, STUDIO_PRESETS, StudioPreset, StudioScale,
+  AttackAnchor, AudioSource, AutotuneScope, Beat, Clip, Material, Project, RecordTarget, RhymeEntry, STUDIO_PRESETS, StudioPreset, StudioScale,
   TRACK_KINDS, Track, TrackKind, assistantSuggestions, attackKey, barSeconds, defaultStudioSettings,
   autotuneActiveAt, groupAtLine, lastWord, makeBackup, makeTrack, normalizeProject, parseLyrics, peaks,
   replaceLastWordOnLine, searchRhymes, splitClip, syllables, toText, trimClip, uid,
@@ -12,14 +12,24 @@ import {
   type AttackTarget,
 } from './attacks';
 import { renderStudioMix, studioCacheKey, type StudioAnalysis } from './studioFx';
+import {
+  activeAlignmentBars, applyAlignmentToAttacks, confirmAlignment, defaultRecordTarget,
+  emptyVoiceTraining, forcedAlignTake, grammarForTarget, learnFromConfirmedAlignment,
+  loadVoiceTrainingLocal, normalizeVoiceTraining, parseVoiceTraining, saveVoiceTrainingLocal,
+  shiftAlignment, targetForBars, targetMatchesParsed,
+  trainingSummary, type VoiceTrainingProfile,
+} from './alignment';
+import { alignmentEngineAvailable, cancelAlignment, prepareAlignmentModel, recognizeTargetWords } from './voskNative';
 import { bufferToPcm, encodeMp3, encodeWav, mixPcm, type Pcm } from './audio';
 import { ENGLISH_RAP_WORDS, RIMARIO_SOURCE, loadRimario } from './rimario';
 import { deliverFile, deliverFiles, safeName } from './files';
 import * as db from './db';
+import { APP_NAME, APP_SLUG } from './branding';
+import { playbackPosition, shouldSwitchToStudioRender, transportStartMode } from './transport';
 
 type Tab = 'beat' | 'scrivi' | 'registra' | 'strumenti';
 type WriteView = 'testo' | 'struttura' | 'focus';
-type Tool = 'attacchi' | 'studio' | 'rimario' | 'assistente' | 'materiale' | 'importa' | 'versioni';
+type Tool = 'attacchi' | 'voce' | 'studio' | 'rimario' | 'assistente' | 'materiale' | 'importa' | 'versioni';
 type Version = { id: string; projectId: string; at: number; data: Project };
 type LoopRange = { start: number; end: number; label: string };
 const fmt = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
@@ -41,6 +51,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const [focusGroup, setFocusGroup] = useState(0);
   const [playhead, setPlayhead] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [loop, setLoop] = useState<LoopRange>();
   const [metro, setMetro] = useState(false);
   const [metroVol, setMetroVol] = useState(0.3);
@@ -70,13 +81,20 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const [attackZoom, setAttackZoom] = useState(() => Math.max(6, Math.min(22, 340 / Math.max(1, beat.duration))));
   const [attackBusy, setAttackBusy] = useState(false);
   const [attackNotes, setAttackNotes] = useState<string[]>([]);
+  const [recordTarget, setRecordTarget] = useState<RecordTarget>();
+  const [voiceTraining, setVoiceTraining] = useState<VoiceTrainingProfile>(() => emptyVoiceTraining());
+  const [alignmentProgress, setAlignmentProgress] = useState<{ ratio: number; phase: string } | null>(null);
+  const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>({});
+  const [trainingWord, setTrainingWord] = useState('');
+  const [trainingHeard, setTrainingHeard] = useState('');
   const parsed = useMemo(() => parseLyrics(p.text), [p.text]);
-  const timeline = useMemo(() => buildTimeline(parsed, p.bpm, p.attacks, p.offset), [parsed, p.bpm, p.attacks, p.offset]);
+  const timeline = useMemo(() => buildTimeline(parsed, p.bpm, p.attacks, p.offset, activeAlignmentBars(p)), [parsed, p.bpm, p.attacks, p.offset, p.tracks]);
   const currentGroup = groupAtLine(parsed, cursorLine);
   const selectedBarLine = parsed.lines[cursorLine]?.kind === 'bar' ? cursorLine : currentGroup?.lines[0]?.lineIndex ?? cursorLine;
   const selectedLine = parsed.lines[selectedBarLine]?.raw ?? '';
   const track = p.tracks.find(t => t.id === selectedTrack) ?? p.tracks[0];
   const clip = track?.clips.find(c => c.id === selectedClip);
+  const alignmentClip = clip ?? [...(track?.clips ?? [])].reverse().find(c => c.alignment || c.target);
   const duration = Math.max(beat.duration, ...p.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1);
   const firstSave = useRef(true);
   const ctxRef = useRef<AudioContext>();
@@ -88,7 +106,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const streamRef = useRef<MediaStream>();
   const recorderRef = useRef<MediaRecorder>();
   const chunksRef = useRef<Blob[]>([]);
-  const recRef = useRef<{ trackId: string; startPos: number; loop?: LoopRange; punchOut?: number; takeGroup: string }>();
+  const recRef = useRef<{ trackId: string; startPos: number; loop?: LoopRange; punchOut?: number; takeGroup: string; target?: RecordTarget }>();
+  const alignmentAbortRef = useRef<AbortController>();
+  const voiceTrainingRef = useRef(voiceTraining); voiceTrainingRef.current = voiceTraining;
   const timersRef = useRef<number[]>([]);
   const analyserRef = useRef<AnalyserNode>();
   const monitorGainRef = useRef<GainNode>();
@@ -104,16 +124,45 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const abPreviousRef = useRef<{ enabled: boolean; autotuneEnabled: boolean }>();
   const attackAutoRef = useRef(false);
   const metroUntilRef = useRef(0);
+  const masterGainRef = useRef<GainNode>();
+  const beatPcmRef = useRef<Pcm>();
+  const sourcePcmRef = useRef(new Map<string, Pcm>());
+  const decodePromiseRef = useRef<Promise<void>>();
+  const playingRef = useRef(false);
+  const setPlayingNow = (v: boolean) => { playingRef.current = v; setPlaying(v); };
 
   useEffect(() => {
     db.all<Version>('versions').then(v => setVersions(v.filter(x => x.projectId === p.id).sort((a, b) => b.at - a.at))).catch(fail);
     db.all<AudioSource>('recordings').then(s => setSources(s.filter(x => x.projectId === p.id))).catch(fail);
+    const profile = loadVoiceTrainingLocal();
+    setVoiceTraining(profile); voiceTrainingRef.current = profile;
     const vv = window.visualViewport;
     const onResize = () => document.body.classList.toggle('keyboard-open', !!vv && vv.height < window.innerHeight * 0.72);
     vv?.addEventListener('resize', onResize); onResize();
     return () => { vv?.removeEventListener('resize', onResize); document.body.classList.remove('keyboard-open'); stopTransport(); stopMic(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.id]);
+  // Pre-decodifica beat/voci all'apertura: Play non deve aspettare decode.
+  useEffect(() => {
+    const id = setTimeout(() => { void decodeBuffers().catch(() => {}); }, 40);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [beat.id, sources.length]);
+  // Render Studio pre-scaldato in idle (cache), senza bloccare l'apertura.
+  useEffect(() => {
+    if (!p.studio.enabled && !p.studio.autotuneEnabled) return;
+    const id = setTimeout(() => {
+      if (!recording && !renderAbortRef.current)
+        void ensureStudioRender('mix').catch(() => {});
+    }, 2600);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.id, sources.length]);
+  useEffect(() => {
+    if (!recordTarget && parsed.bars) setRecordTarget(defaultRecordTarget(parsed, timelineBarAt(timeline, playhead)?.bar ?? 1));
+    if (recordTarget && recordTarget.bars.some(b => b > parsed.bars)) setRecordTarget(defaultRecordTarget(parsed, 1));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parsed.bars]);
   useEffect(() => {
     if (firstSave.current) { firstSave.current = false; return; }
     setSaveState('Salvataggio…');
@@ -162,26 +211,65 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const undo = () => { const last = past.at(-1); if (!last) return; setFuture(f => [structuredClone(pRef.current), ...f]); pRef.current = last; setP(last); setPast(past.slice(0, -1)); };
   const redo = () => { const next = future[0]; if (!next) return; setPast(h => [...h, structuredClone(pRef.current)]); pRef.current = next; setP(next); setFuture(future.slice(1)); };
 
-  async function ensureCtx() {
+  function getCtx() {
     ctxRef.current ??= new AudioContext();
     const ctx = ctxRef.current;
-    if (ctx.state === 'suspended') await ctx.resume();
-    if (!beatBufRef.current) {
-      try { beatBufRef.current = await ctx.decodeAudioData(await beat.blob.arrayBuffer()); }
-      catch { throw new Error(`Il beat «${beat.name}» è corrotto o in un formato non leggibile da questa WebView.`); }
-    }
-    for (const s of sources) if (!sourceBufRef.current.has(s.id)) {
-      try { sourceBufRef.current.set(s.id, await ctx.decodeAudioData(await s.blob.arrayBuffer())); } catch { /* sorgente corrotta: resta in archivio, non blocca il progetto */ }
+    if (!masterGainRef.current) {
+      masterGainRef.current = ctx.createGain();
+      masterGainRef.current.gain.value = 1;
+      masterGainRef.current.connect(ctx.destination);
     }
     return ctx;
   }
-  function stopNodes() { nodesRef.current.forEach(n => { try { n.stop(); } catch { /* già fermo */ } }); nodesRef.current = []; }
+  async function decodeBuffers() {
+    if (decodePromiseRef.current) return decodePromiseRef.current;
+    const job = (async () => {
+      const ctx = getCtx();
+      if (!beatBufRef.current) {
+        try { beatBufRef.current = await ctx.decodeAudioData(await beat.blob.arrayBuffer()); }
+        catch { throw new Error(`Il beat «${beat.name}» è corrotto o in un formato non leggibile da questa WebView.`); }
+        beatPcmRef.current = bufferToPcm(beatBufRef.current);
+      }
+      // Voci in parallelo, non una dopo l'altra al click Play.
+      await Promise.all(sources.filter(src => !sourceBufRef.current.has(src.id)).map(async src => {
+        try {
+          const buf = await ctx.decodeAudioData(await src.blob.arrayBuffer());
+          sourceBufRef.current.set(src.id, buf);
+          sourcePcmRef.current.set(src.id, bufferToPcm(buf));
+        } catch { /* sorgente corrotta: resta in archivio, non blocca il progetto */ }
+      }));
+    })();
+    decodePromiseRef.current = job;
+    try { await job; } finally { if (decodePromiseRef.current === job) decodePromiseRef.current = undefined; }
+  }
+  async function ensureCtx() {
+    const ctx = getCtx();
+    if (ctx.state === 'suspended') await ctx.resume();
+    await decodeBuffers();
+    return ctx;
+  }
+  function stopNodes(immediate = false) {
+    const nodes = nodesRef.current; nodesRef.current = [];
+    const ctx = ctxRef.current; const master = masterGainRef.current;
+    if (!immediate && ctx && master && nodes.length) {
+      // Ramp brevissima anti-click, poi stop: la pausa resta immediata.
+      const now = ctx.currentTime;
+      master.gain.cancelScheduledValues(now);
+      master.gain.setValueAtTime(master.gain.value, now);
+      master.gain.linearRampToValueAtTime(0, now + 0.012);
+      nodes.forEach(n => { try { n.stop(now + 0.016); } catch { /* già fermo */ } });
+      setTimeout(() => { if (masterGainRef.current === master) master.gain.value = 1; }, 40);
+    } else {
+      nodes.forEach(n => { try { n.stop(); } catch { /* già fermo */ } });
+      if (master) master.gain.value = 1;
+    }
+  }
   function click(ctx: AudioContext, when: number, accent: boolean, vol = stateRef.current.metroVol) {
     const osc = ctx.createOscillator(); const gain = ctx.createGain();
     osc.frequency.value = accent ? 1560 : 1040;
     gain.gain.setValueAtTime(vol * (accent ? 1 : 0.65), when);
     gain.gain.exponentialRampToValueAtTime(0.001, when + 0.055);
-    osc.connect(gain).connect(ctx.destination); osc.start(when); osc.stop(when + 0.07);
+    osc.connect(gain).connect(masterGainRef.current ?? ctx.destination); osc.start(when); osc.stop(when + 0.07);
     nodesRef.current.push(osc);
   }
 
@@ -191,11 +279,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     buffer.getChannelData(1).set(pcm.channels[1] ?? pcm.channels[0]);
     return buffer;
   }
+  function studioRenderKey(mode: 'mix' | 'voices' | 'stem', onlyTrackId: string | undefined, proj: Project) {
+    const sourceIds = [...new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)))];
+    return studioCacheKey({ project: proj, mode, onlyTrackId, sourceIds });
+  }
   async function ensureStudioRender(mode: 'mix' | 'voices' | 'stem' = 'mix', onlyTrackId?: string, proj = pRef.current) {
-    const { beatPcm, sourcePcm } = await decodeAll(proj);
-    const key = studioCacheKey({ project: proj, mode, onlyTrackId, sourceIds: [...sourcePcm.keys()] });
+    // Cache prima di decode/PCM: Play con render pronto non copia audio.
+    const key = studioRenderKey(mode, onlyTrackId, proj);
     const cached = studioCacheRef.current.get(key);
     if (cached) { setStudioInfo(cached.info); return cached; }
+    const { beatPcm, sourcePcm } = await decodeAll(proj);
     renderAbortRef.current?.abort();
     const controller = new AbortController();
     renderAbortRef.current = controller;
@@ -231,16 +324,74 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const clampTime = (t: number) => Number.isFinite(t) ? Math.max(0, Math.min(duration, t)) : 0;
   async function schedule(from: number, loopRange?: LoopRange) {
     const token = ++scheduleTokenRef.current;
-    const ctx = await ensureCtx();
+    // Stato immediato al click: il pulsante diventa Pausa subito.
+    setPlayingNow(true); setPreparing(true);
+    const proj = stateRef.current.p;
+    const safeFrom = clampTime(from);
+    setPlayhead(safeFrom); playheadRef.current = safeFrom;
+    let ctx: AudioContext;
+    try {
+      ctx = getCtx();
+      if (ctx.state === 'suspended') await ctx.resume();
+      // Se la pre-decodifica è finita (caso normale) qui non si aspetta nulla.
+      if (!beatBufRef.current) await decodeBuffers();
+    } catch (e) {
+      if (token === scheduleTokenRef.current) { setPlayingNow(false); setPreparing(false); fail(e); }
+      return;
+    }
     if (token !== scheduleTokenRef.current) return;
-    stopNodes();
+    const studioWanted = proj.studio.enabled || proj.studio.autotuneEnabled;
+    const renderCached = studioWanted
+      ? studioCacheRef.current.has(studioRenderKey('mix', undefined, proj)) : false;
+    const mode = transportStartMode(studioWanted, renderCached);
+    if (mode === 'studio') {
+      const rendered = await ensureStudioRender('mix', undefined, proj).catch(() => undefined);
+      if (token !== scheduleTokenRef.current) return;
+      if (rendered) { startPlayback(ctx, safeFrom, loopRange, token, rendered); setPreparing(false); return; }
+    }
+    // Parte subito con beat+voci disponibili; Studio arriva dopo se serve.
+    startPlayback(ctx, safeFrom, loopRange, token);
+    setPreparing(false);
+    if (mode === 'raw-now-render-later') {
+      void ensureStudioRender('mix', undefined, proj).then(rendered => {
+        if (!shouldSwitchToStudioRender({
+          tokenAtStart: token, currentToken: scheduleTokenRef.current,
+          playing: playingRef.current, recording: stateRef.current.recording,
+        })) return;
+        const pos = playbackPosition(playRef.current, ctx.currentTime, playheadRef.current, duration);
+        const loopNow = playRef.current?.loop;
+        startPlayback(ctx, pos, loopNow, token, rendered);
+        notice('Studio automatico pronto: ora stai ascoltando il render processato.');
+      }).catch(e => {
+        if ((e as Error)?.name !== 'AbortError' && token === scheduleTokenRef.current)
+          notice('Studio automatico non pronto: continuo con l’audio grezzo, senza fermare il beat.');
+      });
+    }
+    // Voci non ancora decodificate: appena pronte, riaggancia senza doppie source.
+    if (proj.tracks.some(t => t.clips.some(c => c.active !== false && !sourceBufRef.current.has(c.sourceId)))) {
+      void decodeBuffers().then(() => {
+        if (!shouldSwitchToStudioRender({
+          tokenAtStart: token, currentToken: scheduleTokenRef.current,
+          playing: playingRef.current, recording: stateRef.current.recording,
+        }) || mode === 'studio') return;
+        const pos = playbackPosition(playRef.current, ctx.currentTime, playheadRef.current, duration);
+        startPlayback(ctx, pos, playRef.current?.loop, token);
+      }).catch(() => {});
+    }
+  }
+  function startPlayback(
+    ctx: AudioContext, from: number, loopRange: LoopRange | undefined, token: number,
+    rendered?: { pcm: Pcm; buffer?: AudioBuffer },
+  ) {
+    if (token !== scheduleTokenRef.current) return;
+    stopNodes(true);
+    if (masterGainRef.current) masterGainRef.current.gain.value = 1;
     const proj = stateRef.current.p;
     const projParsed = parseLyrics(proj.text);
-    const projTimeline = buildTimeline(projParsed, proj.bpm, proj.attacks, proj.offset);
-    const safeFrom = clampTime(from);
-    from = safeFrom;
+    const projTimeline = buildTimeline(projParsed, proj.bpm, proj.attacks, proj.offset, activeAlignmentBars(proj));
+    from = clampTime(from);
     const end = Math.min(duration, Math.max(from + 0.01, loopRange?.end ?? duration));
-    const t0 = ctx.currentTime + 0.06;
+    const t0 = ctx.currentTime + 0.03;
     const addBuffer = (buffer: AudioBuffer, start: number, sourceStart: number, dur: number, volume: number, pan: number, fadeIn = 0, fadeOut = 0) => {
       if (dur <= 0.01) return;
       const src = ctx.createBufferSource(); src.buffer = buffer;
@@ -251,20 +402,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       gain.gain.setValueAtTime(fadeIn > 0 && start >= from ? 0 : volume, when);
       if (fadeIn > 0 && start >= from) gain.gain.linearRampToValueAtTime(volume, when + Math.min(fadeIn, audible));
       if (fadeOut > 0) { gain.gain.setValueAtTime(volume, Math.max(when, when + audible - fadeOut)); gain.gain.linearRampToValueAtTime(0, when + audible); }
-      src.connect(gain).connect(panner).connect(ctx.destination);
+      src.connect(gain).connect(panner).connect(masterGainRef.current ?? ctx.destination);
       const safeSourceStart = Math.max(0, Math.min(buffer.duration - 0.01, sourceStart));
       src.start(when, safeSourceStart, Math.min(audible + 0.02, buffer.duration - safeSourceStart));
       nodesRef.current.push(src);
     };
-    if (proj.studio.enabled || proj.studio.autotuneEnabled) {
-      // Ascolto ed export usano lo stesso render processato in cache.
-      let rendered;
-      try { rendered = await ensureStudioRender('mix', undefined, proj); }
-      catch (e) {
-        if ((e as Error)?.name === 'AbortError') return;
-        fail(e); return;
-      }
-      if (token !== scheduleTokenRef.current) return;
+    if (rendered) {
       rendered.buffer ??= pcmToBuffer(ctx, rendered.pcm);
       addBuffer(rendered.buffer, from, from, Math.min(rendered.buffer.duration, end) - from, 1, 0);
     } else {
@@ -287,10 +430,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         click(ctx, t0 + m.time - from, m.accent);
       metroUntilRef.current = Math.min(end, clickTo);
     };
-    // Finestra scorrevole: niente migliaia di oscillatori per brani lunghi.
     scheduleClicks(from, from + 20);
     playRef.current = { startedAt: t0, startPos: from, loop: loopRange };
-    setPlaying(true); setPlayhead(from); playheadRef.current = from;
+    setPlayingNow(true); setPlayhead(from); playheadRef.current = from;
     cancelAnimationFrame(rafRef.current);
     const tick = () => {
       const pr = playRef.current; if (!pr || !ctxRef.current) return;
@@ -310,7 +452,11 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   }
   function stopTransport() {
     scheduleTokenRef.current++;
-    cancelAnimationFrame(rafRef.current); stopNodes(); playRef.current = undefined; setPlaying(false);
+    const pos = playbackPosition(playRef.current, ctxRef.current?.currentTime ?? 0, playheadRef.current, duration);
+    cancelAnimationFrame(rafRef.current);
+    setPlayingNow(false); setPreparing(false);
+    setPlayhead(pos); playheadRef.current = pos;
+    stopNodes(); playRef.current = undefined;
   }
   const seek = (t: number) => { if (recording) return; const pos = Math.max(0, Math.min(duration, t)); setPlayhead(pos); playheadRef.current = pos; if (playing) void schedule(pos, loop); };
   const playGroup = (index: number) => {
@@ -339,7 +485,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     } catch (e) {
       const name = (e as Error)?.name;
       throw new Error(name === 'NotAllowedError'
-        ? 'Permesso microfono negato: consenti il microfono a Sedici nelle impostazioni Android, poi riprova.'
+        ? 'Permesso microfono negato: consenti il microfono a ${APP_NAME} nelle impostazioni Android, poi riprova.'
         : name === 'NotFoundError' ? 'Nessun microfono trovato sul dispositivo.'
           : `Microfono non disponibile: ${(e as Error)?.message ?? e}`);
     }
@@ -383,13 +529,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     setSources(s => [...s, source]);
     const start = Math.max(0, info.startPos - latencyMs / 1000);
     const maxDur = info.loop ? info.loop.end - info.startPos : info.punchOut ? info.punchOut - info.startPos : sourceDuration;
-    const newClip: Clip = { id: uid(), sourceId: source.id, name: source.name, start, duration: Math.min(sourceDuration, Math.max(0.05, maxDur)), sourceStart: 0, fadeIn: 0, fadeOut: 0, takeGroup: info.takeGroup, active: true };
+    const newClip: Clip = { id: uid(), sourceId: source.id, name: source.name, start, duration: Math.min(sourceDuration, Math.max(0.05, maxDur)), sourceStart: 0, fadeIn: 0, fadeOut: 0, takeGroup: info.takeGroup, active: true, target: info.target };
     change(d => { const t = d.tracks.find(x => x.id === info.trackId); if (!t) return; t.clips.forEach(c => { if (c.takeGroup === info.takeGroup) c.active = false; }); t.clips.push(newClip); });
     setSelectedTrack(info.trackId); setSelectedClip(newClip.id);
     notice(buffer
       ? 'Take salvata come originale intoccabile. Puoi tagliarla o spostarla senza modificarla.'
       : 'Take salvata, ma questa WebView non riesce a decodificarla: l’originale è nel backup, prova a riaprire il progetto.');
-    if (buffer) setTimeout(() => { void analyzeAttacks(false).catch(() => {}); }, 350);
+    const savedTrack = pRef.current.tracks.find(t => t.id === info.trackId);
+    if (buffer && info.target?.bars.length && (savedTrack?.kind === 'Voce principale' || savedTrack?.kind === 'Cori'))
+      setTimeout(() => { void analyzeTakeAlignment(info.trackId, newClip.id).catch(fail); }, 350);
+    else if (buffer) setTimeout(() => { void analyzeAttacks(false).catch(() => {}); }, 350);
   }
   function beginRecorder(info: NonNullable<typeof recRef.current>) {
     const stream = streamRef.current; if (!stream) return;
@@ -420,7 +569,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     } catch (e) { startingRef.current = false; throw e; }
     const usePunch = punchIn !== undefined && punchOut !== undefined && punchOut > punchIn;
     const startPos = usePunch ? punchIn : loop ? loop.start : playhead;
-    const info = { trackId: track.id, startPos, loop: !usePunch && loop ? loop : undefined, punchOut: usePunch ? punchOut : undefined, takeGroup: uid() };
+    const info = { trackId: track.id, startPos, loop: !usePunch && loop ? loop : undefined, punchOut: usePunch ? punchOut : undefined, takeGroup: uid(), target: recordTarget };
     const bar = barSeconds(p.bpm);
     const playbackFrom = Math.max(0, startPos - (usePunch || countdown ? bar : 0));
     setRecording(true); startingRef.current = false;
@@ -453,18 +602,23 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const sourcePcm = new Map<string, Pcm>();
     const needed = new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)));
     for (const id of needed) {
+      const cachedPcm = sourcePcmRef.current.get(id);
+      if (cachedPcm) { sourcePcm.set(id, cachedPcm); continue; }
       let buf = sourceBufRef.current.get(id);
       if (!buf) {
-        const s = sources.find(x => x.id === id)
+        const src = sources.find(x => x.id === id)
           ?? (await db.all<AudioSource>('recordings')).find(x => x.id === id);
-        if (!s) throw new Error('Una registrazione usata nel progetto manca dal dispositivo: importa di nuovo il backup completo.');
-        try { buf = await ctx.decodeAudioData(await s.blob.arrayBuffer()); }
-        catch { throw new Error(`La registrazione «${s.name}» è corrotta o in un formato non leggibile da questa WebView. L’originale resta salvato nel backup.`); }
+        if (!src) throw new Error('Una registrazione usata nel progetto manca dal dispositivo: importa di nuovo il backup completo.');
+        try { buf = await ctx.decodeAudioData(await src.blob.arrayBuffer()); }
+        catch { throw new Error(`La registrazione «${src.name}» è corrotta o in un formato non leggibile da questa WebView. L’originale resta salvato nel backup.`); }
         sourceBufRef.current.set(id, buf);
       }
-      sourcePcm.set(id, bufferToPcm(buf));
+      const pcm = bufferToPcm(buf);
+      sourcePcmRef.current.set(id, pcm);
+      sourcePcm.set(id, pcm);
     }
-    return { beatPcm: bufferToPcm(beatBufRef.current!), sourcePcm };
+    beatPcmRef.current ??= bufferToPcm(beatBufRef.current!);
+    return { beatPcm: beatPcmRef.current, sourcePcm };
   }
   async function analyzeAttacks(manual = true) {
     if (attackBusy) return;
@@ -484,6 +638,15 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       const proposal = proposeAutomaticAttacks({ project: proj, parsed: projParsed, beatPcm, voices });
       edit(d => {
         d.attacks = mergeAutomaticAttacks(d.attacks, proposal.anchors);
+        // Un allineamento pronto/confermato è una prova più forte della
+        // proposta generica frasi→gruppi: non deve essere contraddetto.
+        for (const t of d.tracks) {
+          if (t.kind !== 'Voce principale' && t.kind !== 'Cori') continue;
+          for (const c of t.clips) {
+            if (c.active !== false && c.alignment && c.alignment.status !== 'da-confermare')
+              d.attacks = applyAlignmentToAttacks(d.attacks, projParsed, c.alignment);
+          }
+        }
         d.offset = d.attacks.find(a => a.kind === 'beat')?.time ?? d.offset;
       });
       setAttackNotes(proposal.notes);
@@ -491,6 +654,81 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         ? 'Attacchi analizzati: almeno uno è incerto, controlla i marker gialli o correggili a mano.'
         : 'Attacchi riconosciuti automaticamente. I marker manuali non sono stati toccati.');
     } finally { setAttackBusy(false); }
+  }
+
+  async function saveVoiceTraining(profile: VoiceTrainingProfile) {
+    const normalized = saveVoiceTrainingLocal(profile);
+    setVoiceTraining(normalized); voiceTrainingRef.current = normalized;
+  }
+  async function analyzeTakeAlignment(trackId: string, clipId: string) {
+    const proj = pRef.current;
+    const tr = proj.tracks.find(t => t.id === trackId);
+    const cl = tr?.clips.find(c => c.id === clipId);
+    if (!tr || !cl?.target?.bars.length) throw new Error('Scegli prima sezione o barre da collegare alla registrazione.');
+    if (tr.kind !== 'Voce principale' && tr.kind !== 'Cori')
+      throw new Error('L’allineamento testo si fa su Voce principale o Cori: doppie, sporche e adlib restano separate.');
+    alignmentAbortRef.current?.abort();
+    const controller = new AbortController();
+    alignmentAbortRef.current = controller;
+    setAlignmentProgress({ ratio: 0.02, phase: 'Preparo la take' });
+    try {
+      const { sourcePcm } = await decodeAll(proj);
+      const full = sourcePcm.get(cl.sourceId);
+      if (!full) throw new Error('Registrazione non leggibile per l’allineamento.');
+      const sr = full.sampleRate;
+      const from = Math.max(0, Math.floor(cl.sourceStart * sr));
+      const to = Math.min(full.channels[0]?.length ?? 0, Math.ceil((cl.sourceStart + cl.duration) * sr));
+      const voicePcm: Pcm = { sampleRate: sr, channels: full.channels.map(c => c.subarray(from, Math.max(from, to))) };
+      const projParsed = parseLyrics(proj.text);
+      if (!targetMatchesParsed(projParsed, cl.target))
+        throw new Error('Il testo è cambiato dopo la scelta delle barre: riseleziona la parte da collegare, così ZENO non assegna la take alle barre sbagliate.');
+      const grammar = grammarForTarget(projParsed, cl.target, voiceTrainingRef.current);
+      const recognized = await recognizeTargetWords({
+        pcm: voicePcm, grammar, signal: controller.signal,
+        onProgress: (ratio, phase) => setAlignmentProgress({ ratio, phase }),
+      });
+      setAlignmentProgress({ ratio: 0.94, phase: 'Controllo che nessuna barra sia assegnata male' });
+      const alignment = forcedAlignTake({
+        parsed: projParsed, target: cl.target, asrWords: recognized.words,
+        clipStart: cl.start, clipDuration: cl.duration, sourceStart: 0,
+        bpm: proj.bpm, beatAttack: proj.attacks.find(a => a.kind === 'beat')?.time,
+        voicePcm, training: voiceTrainingRef.current,
+        engine: recognized.engine, model: recognized.model,
+        unknownWords: recognized.unknownWords,
+      });
+      edit(d => {
+        const targetClip = d.tracks.find(t => t.id === trackId)?.clips.find(c => c.id === clipId);
+        if (targetClip) targetClip.alignment = alignment;
+        if (alignment.status === 'pronta') {
+          d.attacks = applyAlignmentToAttacks(d.attacks, parseLyrics(d.text), alignment);
+          d.offset = d.attacks.find(a => a.kind === 'beat')?.time ?? d.offset;
+        }
+      });
+      setSelectedTrack(trackId); setSelectedClip(clipId);
+      setAlignmentCorrections(Object.fromEntries(alignment.bars.map(b => [b.bar, { start: b.start, end: b.end }])));
+      notice(alignment.status === 'pronta'
+        ? `Testo collegato alla take: ${alignment.recognizedWords}/${alignment.expectedWords} parole agganciate, barre applicate alla timeline.`
+        : 'Mi fermo prima di assegnare male una barra: controlla le barre evidenziate, ascolta i candidati e conferma tu.');
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') notice('Analisi allineamento annullata. Take originale intatta.');
+      else throw e;
+    } finally {
+      if (alignmentAbortRef.current === controller) alignmentAbortRef.current = undefined;
+      setAlignmentProgress(null);
+    }
+  }
+  async function confirmSelectedAlignment() {
+    if (!track || !alignmentClip?.alignment) return;
+    const before = alignmentClip.alignment;
+    const after = confirmAlignment(before, alignmentCorrections);
+    change(d => {
+      const targetClip = d.tracks.find(t => t.id === track.id)?.clips.find(c => c.id === alignmentClip.id);
+      if (targetClip) targetClip.alignment = after;
+      d.attacks = applyAlignmentToAttacks(d.attacks, parseLyrics(d.text), after);
+      d.offset = d.attacks.find(a => a.kind === 'beat')?.time ?? d.offset;
+    });
+    await saveVoiceTraining(learnFromConfirmedAlignment(voiceTrainingRef.current, before, after));
+    notice('Allineamento confermato e salvato. Ho aggiornato il tuo profilo voce sul telefono, senza inviare audio online.');
   }
   async function exportAudio(kind: 'mix-wav' | 'mix-mp3' | 'voices-wav' | 'voices-mp3' | 'stems') {
     if (busy) return;
@@ -530,7 +768,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     try {
     const usedIds = new Set(p.tracks.flatMap(t => t.clips.map(c => c.sourceId)));
     const backup = await makeBackup(p, beat, sources.filter(s => usedIds.has(s.id)));
-    await deliverFile(`${safeName(p.title)}.sedici.json`, new Blob([JSON.stringify(backup)], { type: 'application/json' }));
+    await deliverFile(`${safeName(p.title)}.${APP_SLUG}.json`, new Blob([JSON.stringify(backup)], { type: 'application/json' }));
     notice('Backup completo pronto: beat, testo, attacchi, tracce e registrazioni usate.');
     } finally { setBusy(''); }
   }
@@ -544,11 +782,13 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     if (!Number.isFinite(buffer.duration) || buffer.duration <= 0) throw new Error('Audio importato senza durata valida.');
     if (buffer.duration > 3600) throw new Error('Audio troppo lungo per una clip vocale (oltre 60 minuti).');
     const source: AudioSource = { id: uid(), projectId: p.id, name: file.name, blob: file, duration: buffer.duration, peaks: peaks(buffer.getChannelData(0), 160), createdAt: Date.now() };
-    await db.add('recordings', source); sourceBufRef.current.set(source.id, buffer); setSources(s => [...s, source]);
-    const newClip: Clip = { id: uid(), sourceId: source.id, name: file.name, start: playhead, duration: buffer.duration, sourceStart: 0, fadeIn: 0, fadeOut: 0 };
+    await db.add('recordings', source); sourceBufRef.current.set(source.id, buffer); sourcePcmRef.current.set(source.id, bufferToPcm(buffer)); setSources(s => [...s, source]);
+    const newClip: Clip = { id: uid(), sourceId: source.id, name: file.name, start: playhead, duration: buffer.duration, sourceStart: 0, fadeIn: 0, fadeOut: 0, target: recordTarget };
     change(d => { d.tracks.find(t => t.id === track.id)?.clips.push(newClip); });
     setSelectedClip(newClip.id); notice(`Audio importato su ${track.name} alla posizione ${fmtMs(playhead)}.`);
-    setTimeout(() => { void analyzeAttacks(false).catch(() => {}); }, 350);
+    if (recordTarget?.bars.length && (track.kind === 'Voce principale' || track.kind === 'Cori'))
+      setTimeout(() => { void analyzeTakeAlignment(track.id, newClip.id).catch(fail); }, 350);
+    else setTimeout(() => { void analyzeAttacks(false).catch(() => {}); }, 350);
   }
 
   const rhymeResults = useMemo(() => rhymeIndex
@@ -647,13 +887,172 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     : selectedTarget.kind === 'barra'
       ? Math.max(0, parsed.groups.findIndex(g => selectedTarget.bar >= g.startBar && selectedTarget.bar <= g.endBar))
       : 0;
+
+  const alignmentPanel = (
+    <section className="alignment-panel" aria-label="Collega registrazione e testo">
+      <div className="alignment-head">
+        <div>
+          <p className="eyebrow">Testo ↔ voce</p>
+          <h3>Prima scegli cosa registri, poi {APP_NAME} collega ogni barra</h3>
+          <p>Riconoscimento italiano offline sul telefono, vincolato al tuo testo. Se le prove confliggono si ferma: non assegna una barra sbagliata in silenzio.</p>
+        </div>
+        <span className="raw-pill">{alignmentEngineAvailable() ? 'OFFLINE SUL TELEFONO' : 'APP ANDROID'}</span>
+      </div>
+      <div className="target-picker" aria-label="Sezione o barre da registrare">
+        <strong>Registrerai: {recordTarget?.label ?? 'scegli una sezione'}</strong>
+        <div className="target-groups">
+          {parsed.groups.map(group => {
+            const bars = group.lines.map(l => l.barNumber);
+            const active = bars.every(b => recordTarget?.bars.includes(b));
+            return <button key={group.index} type="button" className={active ? 'on' : ''} aria-pressed={active}
+              onClick={() => setRecordTarget(targetForBars(parsed, bars, 'utente'))}>
+              {group.section}<small>{group.label} · barre {group.startBar}–{group.endBar}</small>
+            </button>;
+          })}
+        </div>
+        {!!parsed.groups.length && <div className="target-bars" aria-label="Barre personalizzate">
+          {parsed.groups.flatMap(g => g.lines).map(line => {
+            const active = recordTarget?.bars.includes(line.barNumber);
+            return <button key={line.barNumber} type="button" className={active ? 'on' : ''} aria-pressed={!!active}
+              aria-label={`Barra ${line.barNumber}: ${line.text}`}
+              onClick={() => {
+                const current = new Set(recordTarget?.bars ?? []);
+                if (current.has(line.barNumber)) current.delete(line.barNumber); else current.add(line.barNumber);
+                if (current.size) setRecordTarget(targetForBars(parsed, [...current], 'utente'));
+              }}>{line.barNumber}</button>;
+          })}
+        </div>}
+        {!parsed.groups.length && <p className="hint">Scrivi prima il testo: qui sceglierai strofa, ritornello o singole barre.</p>}
+      </div>
+      {alignmentProgress && <div className="alignment-progress" role="status">
+        <strong>{alignmentProgress.phase}</strong>
+        <span><i style={{ width: `${Math.round(alignmentProgress.ratio * 100)}%` }} /></span>
+        <button onClick={() => { alignmentAbortRef.current?.abort(); void cancelAlignment(); }}>Annulla analisi</button>
+      </div>}
+      {alignmentClip?.alignment ? <div className={`alignment-result ${alignmentClip.alignment.status}`}>
+        <div className="alignment-result-head">
+          <div>
+            <strong>{alignmentClip.alignment.status === 'pronta' ? '✓ Barre collegate e applicate'
+              : alignmentClip.alignment.status === 'confermata' ? '✓ Allineamento confermato da te'
+              : '⛔ Mi fermo: serve la tua conferma'}</strong>
+            <small>{alignmentClip.alignment.recognizedWords}/{alignmentClip.alignment.expectedWords} parole agganciate · sicurezza media {Math.round(alignmentClip.alignment.confidence * 100)}% · {alignmentClip.alignment.engine}</small>
+          </div>
+          <button disabled={!!alignmentProgress || recording}
+            onClick={() => track && analyzeTakeAlignment(track.id, alignmentClip.id).catch(fail)}>Rianalizza take</button>
+        </div>
+        {!!alignmentClip.alignment.unknownWords.length && <p className="hint">Parole fuori dal dizionario italiano: {alignmentClip.alignment.unknownWords.join(', ')}. Le ancoro per posizione e con il tuo allenamento, non le invento.</p>}
+        <div className="alignment-bars">
+          {alignmentClip.alignment.bars.map(bar => {
+            const correction = alignmentCorrections[bar.bar] ?? { start: bar.start, end: bar.end };
+            return <article key={bar.bar} className={bar.status}>
+              <div className="alignment-bar-head">
+                <strong>Barra {bar.bar} · {bar.section}</strong>
+                <span>{fmtMs(bar.start)}–{fmtMs(bar.end)} · {Math.round(bar.confidence * 100)}%</span>
+              </div>
+              <p>{bar.text}</p>
+              <div className="alignment-words">
+                {bar.words.map((word, i) => <span key={i} className={word.matched ? 'matched' : 'estimated'}
+                  title={word.heard ? `Sentito: ${word.heard}` : 'Tempo stimato'}>{word.text}</span>)}
+              </div>
+              {!!bar.conflicts.length && <ul>{bar.conflicts.map(c => <li key={c}>{c}</li>)}</ul>}
+              <div className="row">
+                <button onClick={() => { seek(bar.start); void schedule(bar.start); }}>▶ Ascolta barra</button>
+                {bar.candidates?.map(candidate => <button key={`${candidate.label}-${candidate.start}`}
+                  onClick={() => setAlignmentCorrections(prev => ({ ...prev, [bar.bar]: { start: candidate.start, end: candidate.end } }))}>
+                  {candidate.label} {fmtMs(candidate.start)}
+                </button>)}
+              </div>
+              {alignmentClip.alignment?.status === 'da-confermare' && <div className="alignment-correction">
+                <label>Inizio (s)<input type="number" min="0" step="0.01" value={correction.start.toFixed(2)}
+                  onChange={e => setAlignmentCorrections(prev => ({ ...prev, [bar.bar]: { ...correction, start: Math.max(0, +e.target.value || 0) } }))} /></label>
+                <label>Fine (s)<input type="number" min="0" step="0.01" value={correction.end.toFixed(2)}
+                  onChange={e => setAlignmentCorrections(prev => ({ ...prev, [bar.bar]: { ...correction, end: Math.max(correction.start + 0.03, +e.target.value || correction.end) } }))} /></label>
+                <button onClick={() => setAlignmentCorrections(prev => ({ ...prev, [bar.bar]: { start: playhead, end: Math.max(playhead + 0.03, correction.end) } }))}>
+                  L’attacco è qui
+                </button>
+              </div>}
+            </article>;
+          })}
+        </div>
+        {alignmentClip.alignment.status === 'da-confermare' && <button className="primary wide"
+          onClick={() => confirmSelectedAlignment().catch(fail)}>
+          Confermo queste barre e insegno alla mia voce
+        </button>}
+      </div> : alignmentClip ? <div className="alignment-empty">
+        <p>Questa take non è ancora collegata al testo{alignmentClip.target ? ` (${alignmentClip.target.label})` : ''}.</p>
+        <button className="primary" disabled={!!alignmentProgress || recording || !alignmentClip.target}
+          onClick={() => track && analyzeTakeAlignment(track.id, alignmentClip.id).catch(fail)}>
+          Collega take al testo
+        </button>
+        {!alignmentEngineAvailable() && <small>Nell’anteprima web non mando la voce online: il riconoscimento offline funziona nell’APK Android.</small>}
+      </div> : <p className="hint">Registra una take su Voce principale: appena finisci, l’analisi parte da sola.</p>}
+    </section>
+  );
+  const voiceTrainingPanel = (
+    <section className="alignment-panel training-panel" aria-label="Allenamento voce personale">
+      <p className="eyebrow">Allenamento voce</p>
+      <h3>{APP_NAME} impara come pronunci tu</h3>
+      <p>Non è un fine-tuning neurale finto: è adattamento personale locale di pronunce, slang, ritmo, pause e correzioni confermate. La voce resta sul telefono.</p>
+      <ul className="training-summary">{trainingSummary(voiceTraining).map(note => <li key={note}>{note}</li>)}</ul>
+      <div className="row">
+        <button className="primary" onClick={() => {
+          const main = p.tracks.find(t => t.kind === 'Voce principale') ?? p.tracks[0];
+          if (main) setSelectedTrack(main.id);
+          setTab('registra');
+          notice(`Registra ${recordTarget?.label ?? 'la parte scelta'}: poi conferma le barre e ${APP_NAME} impara da quella take.`);
+        }}>Registra una frase nota</button>
+        <button disabled={!alignmentEngineAvailable()} onClick={() => prepareAlignmentModel()
+          .then(() => notice('Modello italiano offline pronto sul telefono.')).catch(fail)}>
+          Prepara modello offline
+        </button>
+      </div>
+      <div className="settings-grid">
+        <label>Parola del testo<input value={trainingWord} onChange={e => setTrainingWord(e.target.value)} placeholder="es. cash" /></label>
+        <label>Come la pronunci / viene sentita<input value={trainingHeard} onChange={e => setTrainingHeard(e.target.value)} placeholder="es. ches" /></label>
+      </div>
+      <button disabled={!trainingWord.trim() || !trainingHeard.trim()} onClick={() => {
+        const word = trainingWord.trim().toLowerCase(); const heard = trainingHeard.trim().toLowerCase();
+        const profile = normalizeVoiceTraining(voiceTrainingRef.current);
+        const entry = profile.pronunciations.find(x => x.word === word);
+        if (entry) { if (!entry.heardAs.includes(heard)) entry.heardAs.push(heard); entry.count++; entry.updatedAt = Date.now(); }
+        else profile.pronunciations.push({ word, heardAs: [heard], count: 1, updatedAt: Date.now() });
+        void saveVoiceTraining(profile).then(() => { setTrainingWord(''); setTrainingHeard(''); notice('Pronuncia personale salvata sul telefono.'); }).catch(fail);
+      }}>Aggiungi pronuncia</button>
+      {!!voiceTraining.pronunciations.length && <div className="pronunciation-list">
+        {voiceTraining.pronunciations.map(entry => <div key={entry.word}>
+          <span><strong>{entry.word}</strong> → {entry.heardAs.join(', ')} <small>×{entry.count}</small></span>
+          <button aria-label={`Elimina pronuncia ${entry.word}`} onClick={() => {
+            const profile = normalizeVoiceTraining(voiceTrainingRef.current);
+            profile.pronunciations = profile.pronunciations.filter(x => x.word !== entry.word);
+            void saveVoiceTraining(profile).catch(fail);
+          }}>Elimina</button>
+        </div>)}
+      </div>}
+      <div className="row">
+        <button onClick={() => deliverFile(`profilo-voce-${APP_SLUG}.json`,
+          new Blob([JSON.stringify(voiceTraining, null, 2)], { type: 'application/json' })).catch(fail)}>
+          Esporta profilo voce
+        </button>
+        <label className="upload-btn">Importa profilo voce<input type="file" accept="application/json,.json" onChange={e => {
+          const file = e.target.files?.[0]; e.target.value = '';
+          if (!file) return;
+          file.text().then(text => saveVoiceTraining(parseVoiceTraining(text)))
+            .then(() => notice('Profilo voce importato sul telefono.')).catch(fail);
+        }} /></label>
+        <button className="danger-ghost" onClick={() => {
+          if (confirm('Cancellare pronunce, ritmo e correzioni imparate? Le take e i progetti restano.'))
+            void saveVoiceTraining(emptyVoiceTraining()).catch(fail);
+        }}>Cancella allenamento</button>
+      </div>
+    </section>
+  );
   const attackPanel = (
     <section className="attack-panel" aria-label="Attacchi del brano">
       <div className="attack-head">
         <div>
           <p className="eyebrow">Attacchi reali</p>
           <h3>La strofa non parte per forza col beat</h3>
-          <p>Sedici riconosce beat, prima voce e sezioni. Se in una canzone è difficile, correggi tu: il marker manuale vince sempre.</p>
+          <p>{APP_NAME} riconosce beat, prima voce e sezioni. Se in una canzone è difficile, correggi tu: il marker manuale vince sempre.</p>
         </div>
         <button className="primary" disabled={attackBusy || recording}
           onClick={() => analyzeAttacks(true).catch(fail)}>
@@ -993,7 +1392,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
 
     {tab === 'beat' && <section className="screen">
       <p className="eyebrow">01 · Il beat</p><h2>La base del progetto</h2>
-      <div className="beat-hero">
+      <div className={playing ? 'beat-hero playing' : 'beat-hero'}>
         <svg viewBox="0 0 240 72" preserveAspectRatio="none" role="button" tabIndex={0} aria-label="Cerca posizione nel beat" onKeyDown={e => { if (e.key === 'ArrowLeft') seek(playhead - 1); if (e.key === 'ArrowRight') seek(playhead + 1); }} onClick={e => { const r = e.currentTarget.getBoundingClientRect(); seek(((e.clientX - r.left) / r.width) * beat.duration); }}>
           {beat.peaks.map((v, i) => <rect key={i} x={i} y={36 - v * 34} width=".72" height={Math.max(1, v * 68)} className={(i / 240) * beat.duration <= playhead ? 'played' : ''} />)}
         </svg>
@@ -1082,6 +1481,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       <div className="screen-title"><div><p className="eyebrow">03 · Registra</p><h2>Registra + Studio automatico</h2></div>
         <span className="raw-pill">{p.studio.autotuneEnabled ? 'AUTO-TUNE: DECIDI TU DOVE' : 'AUTO-TUNE OFF'}</span></div>
       <p className="headphone">🎧 Usa le cuffie: così il beat non rientra nella voce. Registri l’originale intoccabile; Tu decidi dove applicare l’Auto-Tune; mix e master automatici sono separati.</p>
+      {alignmentPanel}
       {attackPanel}
       {studioPanel}
       <div className="record-panel">
@@ -1163,7 +1563,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
                     const move = (ev: PointerEvent) => {
                       let next = Math.max(0, original + (ev.clientX - startX) / zoom);
                       if (snapOn) next = snapToTimeline(next, timeline, 'beat');
-                      edit(d => { const cc = d.tracks.find(t => t.id === tr.id)?.clips.find(x => x.id === c.id); if (cc) cc.start = next; });
+                      edit(d => { const cc = d.tracks.find(t => t.id === tr.id)?.clips.find(x => x.id === c.id); if (cc) { const delta = next - cc.start; cc.start = next; cc.alignment = shiftAlignment(cc.alignment, delta); } });
                     };
                     const up = () => {
                       removeEventListener('pointermove', move);
@@ -1209,21 +1609,21 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         {clip ? <div className="clip-editor">
           <strong>Clip: {clip.name}</strong><small>Inizio {fmtMs(clip.start)} · durata {clip.duration.toFixed(2)}s · {clip.active === false ? 'take muta (non suona)' : 'take attiva'} · originale intoccabile</small>
           <div className="row">
-            <button onClick={() => updateClip(c => { c.start = Math.max(0, snapOn ? snapToTimeline(c.start - 60 / p.bpm, timeline, 'beat') : c.start - 0.1); })}>← Sposta</button>
-            <button onClick={() => updateClip(c => { c.start = snapOn ? snapToTimeline(c.start + 60 / p.bpm, timeline, 'beat') : c.start + 0.1; })}>Sposta →</button>
-            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => Object.assign(c, trimClip(c, 'start', 0.1, src?.duration ?? c.duration))); }}>Taglia inizio +0,1s</button>
-            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => Object.assign(c, trimClip(c, 'start', -0.1, src?.duration ?? c.duration))); }}>Allunga inizio</button>
-            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => Object.assign(c, trimClip(c, 'end', -0.1, src?.duration ?? c.duration))); }}>Taglia fine −0,1s</button>
-            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => Object.assign(c, trimClip(c, 'end', 0.1, src?.duration ?? c.duration))); }}>Allunga fine</button>
+            <button onClick={() => updateClip(c => { const next = Math.max(0, snapOn ? snapToTimeline(c.start - 60 / p.bpm, timeline, 'beat') : c.start - 0.1); c.alignment = shiftAlignment(c.alignment, next - c.start); c.start = next; })}>← Sposta</button>
+            <button onClick={() => updateClip(c => { const next = snapOn ? snapToTimeline(c.start + 60 / p.bpm, timeline, 'beat') : c.start + 0.1; c.alignment = shiftAlignment(c.alignment, next - c.start); c.start = next; })}>Sposta →</button>
+            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => { Object.assign(c, trimClip(c, 'start', 0.1, src?.duration ?? c.duration)); c.alignment = undefined; }); }}>Taglia inizio +0,1s</button>
+            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => { Object.assign(c, trimClip(c, 'start', -0.1, src?.duration ?? c.duration)); c.alignment = undefined; }); }}>Allunga inizio</button>
+            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => { Object.assign(c, trimClip(c, 'end', -0.1, src?.duration ?? c.duration)); c.alignment = undefined; }); }}>Taglia fine −0,1s</button>
+            <button onClick={() => { const src = sources.find(s => s.id === clip.sourceId); updateClip(c => { Object.assign(c, trimClip(c, 'end', 0.1, src?.duration ?? c.duration)); c.alignment = undefined; }); }}>Allunga fine</button>
             <button className={clip.active === false ? 'toggle on' : 'toggle'} onClick={() => updateClip(c => { c.active = c.active === false; })}>
               {clip.active === false ? 'Riattiva take' : 'Muta take'}</button>
             <button onClick={() => change(d => {
               const t = d.tracks.find(x => x.id === track.id); if (!t) return;
-              t.clips = t.clips.flatMap(c => c.id === clip.id ? splitClip(c, playhead) : [c]);
+              t.clips = t.clips.flatMap(c => c.id === clip.id ? splitClip(c, playhead).map(part => ({ ...part, alignment: undefined })) : [c]);
             })}>Dividi al playhead</button>
             <button onClick={() => change(d => {
               const t = d.tracks.find(x => x.id === track.id);
-              t?.clips.push({ ...clip, id: uid(), name: `${clip.name} copia`, start: clip.start + clip.duration });
+              t?.clips.push({ ...clip, id: uid(), name: `${clip.name} copia`, start: clip.start + clip.duration, alignment: shiftAlignment(clip.alignment, clip.duration) });
             })}>Duplica clip</button>
             <button className="danger-ghost" onClick={() => {
               if (!confirm('Eliminare questa clip dalla timeline? L’originale resta salvato e puoi annullare.')) return;
@@ -1253,10 +1653,11 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     {tab === 'strumenti' && <section className="screen">
       <p className="eyebrow">04 · Strumenti</p><h2>Aiuti, senza confusione</h2>
       <nav className="segmented wrap-seg" aria-label="Strumenti">
-        {([['attacchi', 'Attacchi'], ['studio', 'Studio automatico'], ['rimario', 'Rimario'], ['assistente', 'Assistente'], ['materiale', 'Materiale'], ['importa', 'Importa testo'], ['versioni', 'Versioni / export']] as [Tool, string][]).map(([v, label]) =>
+        {([['attacchi', 'Attacchi'], ['voce', 'Testo e voce'], ['studio', 'Studio automatico'], ['rimario', 'Rimario'], ['assistente', 'Assistente'], ['materiale', 'Materiale'], ['importa', 'Importa testo'], ['versioni', 'Versioni / export']] as [Tool, string][]).map(([v, label]) =>
           <button key={v} className={tool === v ? 'on' : ''} onClick={() => setTool(v)}>{label}</button>)}
       </nav>
       {tool === 'attacchi' && attackPanel}
+      {tool === 'voce' && <>{alignmentPanel}{voiceTrainingPanel}</>}
       {tool === 'studio' && studioPanel}
       {tool === 'rimario' && <div className="tool-panel">
         <h3>Rimario offline</h3>
@@ -1323,7 +1724,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     </section>}
 
     <div className="transport">
-      <button className="play" disabled={recording} aria-label={playing ? 'Pausa' : 'Play'} onClick={() => playing ? stopTransport() : void schedule(playhead, loop)}>{playing ? '❚❚' : '▶'}</button>
+      <button className={playing ? 'play on' : 'play'} disabled={recording} aria-label={playing ? 'Pausa' : 'Play'} aria-pressed={playing} onClick={() => playing ? stopTransport() : void schedule(playhead, loop)}>{preparing ? '…' : playing ? '❚❚' : '▶'}</button>
       <button className="chip" onClick={() => {
         const prev = [...timeline.bars].reverse().find(b => b.start < playhead - 0.05);
         seek(prev?.start ?? Math.max(0, playhead - barSeconds(p.bpm)));
