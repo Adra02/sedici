@@ -1,0 +1,52 @@
+name: APK Android
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Ripristina icona e chiave di firma
+        env:
+          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          base64 --decode assets/icon-only.png.b64 > assets/icon-only.png
+          if [ -n "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+          fi
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx cap add android
+      - name: Genera icone Android
+        run: npx --yes @capacitor/assets@3.0.5 generate --android
+        continue-on-error: true
+      - run: npx cap sync android
+      - name: Costruisci APK
+        run: cd android && ./gradlew assembleDebug
+      - name: Verifica APK
+        run: |
+          test -s android/app/build/outputs/apk/debug/app-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk sedici.apk
+          sha256sum sedici.apk | tee sedici.apk.sha256
+          ls -lh sedici.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sedici-apk
+          path: |
+            sedici.apk
+            sedici.apk.sha256
+          if-no-files-found: error
