@@ -1,0 +1,9 @@
+node_modules/
+dist/
+android/
+screenshots/
+assets/icon-only.png
+ci/debug.keystore
+*.log
+.DS_Store
+ci/*.b64
