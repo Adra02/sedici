@@ -1,0 +1,35 @@
+name: Restore ZENO 2.2.4 missing files
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore paths missing from ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          old=8bcb57b
+          for p in native ci docs supabase public package-lock.json; do
+            if git cat-file -e "$old:$p" 2>/dev/null; then
+              echo "Restoring $p"
+              git checkout "$old" -- "$p" || true
+            else
+              echo "Not in old tree: $p"
+            fi
+          done
+          npm install --package-lock-only --ignore-scripts
+          git add -f native ci docs supabase public package-lock.json 2>/dev/null || git add -f native ci package-lock.json
+          git status --short
+          git config user.name "Adra02"
+          git config user.email "Adra02@users.noreply.github.com"
+          git commit -m "Ripristina file Android ZENO 2.2.4"
+          git push origin HEAD:main
