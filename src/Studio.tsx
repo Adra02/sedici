@@ -426,7 +426,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           <button key={v} className={writeView === v ? 'on' : ''} onClick={() => setWriteView(v)}>{label}</button>)}
       </nav>
       {writeView === 'testo' && <>
-        <p className="write-help">Una riga = una barra. <strong>Riga vuota = nuovo gruppo.</strong> Terzine, quartine e gruppi liberi restano esattamente come li scrivi.</p>
+        <p className="write-help">Una riga = una barra. <strong>Riga vuota = nuovo gruppo.</strong> La parte che si ripete viene riconosciuta automaticamente come ritornello.</p>
         <div className="group-strip" aria-label="Gruppi riconosciuti">
           {parsed.groups.map(g => <button key={g.index} className={currentGroup?.index === g.index ? 'group-chip on' : 'group-chip'}
             onClick={() => { setCursorLine(g.startLine); setFocusGroup(g.index);

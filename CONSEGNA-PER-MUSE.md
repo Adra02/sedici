@@ -1,4 +1,4 @@
-# Consegna per Muse — Sedici 2.0.0 implementata in locale
+# Consegna per Muse — Sedici 2.0.1 implementata in locale
 
 Alessandro ha detto: “Vabbè usalo tu il prompt al posto di Claude”. Sedici V2 è stata implementata direttamente in `~/workspace/projects/sedici` seguendo `~/workspace/your_files/prompt-claude-sedici-v2.md`. Non è stato consegnato solo un motore: editor, redesign, Registra multitraccia, export, backup, test e screenshot sono nel progetto.
 
@@ -12,7 +12,7 @@ Backup locale pre-V2 fuori dal repository: `~/workspace/backups/sedici-v1-before
 4. **Export reali**: mix WAV/MP3, sole voci WAV/MP3, stem WAV per traccia, TXT, backup v2 completo con registrazioni. MP3 via `@breezystack/lamejs` 1.2.7 LGPL-3.0 lazy.
 5. **Mantenuti**: libreria beat/BPM/tonalità/offset/waveform/metronomo, rimario offline 123.435 parole, assistente locale non-AI, materiale, versioni/undo/redo/autosave.
 6. **Migrazione**: progetti 1.0.0 `sections/quartine` convertiti in testo libero preservando barre/gruppi scritti; backup v1 leggibile; backup v2 importato come nuovo progetto senza sovrascrivere. IndexedDB v4 aggiunge `recordings`.
-7. **Android**: package `app.sedici.rap` invariato, package.json 2.0.0, workflow con versionCode 2/versionName 2.0.0, permessi manifest `RECORD_AUDIO` e `MODIFY_AUDIO_SETTINGS`, release `v2.0.0`. Nessuna chiave/segreto nel progetto da pubblicare; `ci/debug.keystore` resta locale ed è in `.gitignore`.
+7. **Android**: package `app.sedici.rap` invariato, package.json 2.0.0, workflow con versionCode 3/versionName 2.0.1, permessi manifest `RECORD_AUDIO` e `MODIFY_AUDIO_SETTINGS`, release `v2.0.1`. Nessuna chiave/segreto nel progetto da pubblicare; `ci/debug.keystore` resta locale ed è in `.gitignore`.
 
 ## File principali cambiati/aggiunti
 
@@ -52,5 +52,5 @@ Backup locale pre-V2 fuori dal repository: `~/workspace/backups/sedici-v1-before
 2. Caricare su `Adra02/sedici` branch `main` i sorgenti aggiornati, incluso `.github/workflows/android.yml` (se il connettore non ha permesso workflow, caricarlo dal browser come per la V1).
 3. Verificare/impostare il secret `ANDROID_DEBUG_KEYSTORE_B64` fuori dal repository se si vuole aggiornamento sopra la 1.0.0; non incollarlo in chat/repo.
 4. Seguire GitHub Actions `APK Android` fino a successo; controllare nei log versionCode 2, versionName 2.0.0, applicationId `app.sedici.rap` e permessi nel manifest stampato dal workflow.
-5. Scaricare `sedici.apk` dalla release `v2.0.0`, verificare dimensione, SHA-256, integrità ZIP/APK, package e presenza `RECORD_AUDIO`; consegnare APK + link release ad Alessandro.
+5. Scaricare `sedici.apk` dalla release `v2.0.1`, verificare dimensione, SHA-256, integrità ZIP/APK, package e presenza `RECORD_AUDIO`; consegnare APK + link release ad Alessandro.
 6. Chiedere prova su telefono: apertura progetto esistente, testo/gruppi, permesso microfono, registrazione voce principale/doppia/sporche, playback, export mix e backup.

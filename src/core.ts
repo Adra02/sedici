@@ -124,8 +124,80 @@ export function parseLyrics(text: string): ParsedLyrics {
     lines.push({ raw, index, kind: 'bar', barNumber: bar, section, groupIndex: current.index });
   });
   close();
-  if (!sections.length && bar) sections.push('Testo');
-  return { lines, groups, bars: bar, sections };
+  detectRepeatedChorus(groups, lines);
+  const detectedSections = [...new Set(groups.map(g => g.section))];
+  return { lines, groups, bars: bar, sections: detectedSections.length ? detectedSections : sections };
+}
+
+function normalizedLyricLine(text: string): string {
+  return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[’‘`]/g, "'").replace(/[^a-z0-9']+/g, ' ').trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * Il ritornello è la parte del brano che si ripete: non serve scriverlo come
+ * intestazione. Cerchiamo la sequenza di gruppi ripetuta più lunga (anche con
+ * punteggiatura/maiuscole diverse o una piccola variazione) e la chiamiamo
+ * Ritornello, Ritornello 2, ecc. Il testo originale non viene mai modificato.
+ */
+function detectRepeatedChorus(groups: LyricGroup[], lines: LyricLine[]) {
+  if (groups.length < 2) return;
+  const normalized = groups.map(g => g.lines.map(l => normalizedLyricLine(l.text)));
+  const sequenceBars = (start: number, length: number) =>
+    groups.slice(start, start + length).reduce((n, g) => n + g.lines.length, 0);
+  const matches = (a: number, b: number, length: number) => {
+    let total = 0; let equal = 0;
+    for (let offset = 0; offset < length; offset++) {
+      const left = normalized[a + offset]; const right = normalized[b + offset];
+      if (!left || !right || left.length !== right.length) return false;
+      total += left.length;
+      equal += left.filter((line, i) => line === right[i]).length;
+    }
+    return total >= 2 && equal >= Math.max(2, Math.ceil(total * 0.75));
+  };
+
+  let best: { start: number; length: number; bars: number; occurrences: number[] } | null = null;
+  for (let start = 0; start < groups.length; start++) {
+    for (let length = 1; length <= Math.min(8, groups.length - start); length++) {
+      const bars = sequenceBars(start, length);
+      if (bars < 2 || bars > 32) continue;
+      const occurrences: number[] = [];
+      for (let candidate = 0; candidate + length <= groups.length; candidate++) {
+        if (occurrences.some(o => candidate < o + length && o < candidate + length)) continue;
+        if (matches(start, candidate, length)) occurrences.push(candidate);
+      }
+      if (occurrences.length < 2) continue;
+      const score = bars * 100 + occurrences.length;
+      const bestScore = best ? best.bars * 100 + best.occurrences.length : -1;
+      if (score > bestScore) best = { start, length, bars, occurrences };
+    }
+  }
+  if (!best) return;
+
+  const chorusGroups = new Set<number>();
+  best.occurrences.forEach((start, occurrence) => {
+    const name = occurrence ? `Ritornello ${occurrence + 1}` : 'Ritornello';
+    for (let offset = 0; offset < best!.length; offset++) {
+      const group = groups[start + offset];
+      chorusGroups.add(group.index);
+      // Un'intestazione esplicita diversa (Intro, Bridge, Outro...) vince;
+      // Strofa/Testo generici vengono corretti perché questa parte si ripete.
+      if (/^(testo|strofa(?:\s*\d+)?|ritornello(?:\s*\d+)?|hook|chorus)$/i.test(group.section)) group.section = name;
+    }
+  });
+
+  // Senza intestazioni, le parti non ripetute sono le strofe.
+  if (groups.every(g => /^(testo|strofa(?:\s*\d+)?|ritornello(?:\s*\d+)?)$/i.test(g.section))) {
+    let verse = 0; let inVerse = false;
+    for (const group of groups) {
+      if (chorusGroups.has(group.index)) { inVerse = false; continue; }
+      if (!inVerse) { verse++; inVerse = true; }
+      group.section = verse > 1 ? `Strofa ${verse}` : 'Strofa';
+    }
+  }
+  for (const line of lines) {
+    if (line.kind === 'bar' && line.groupIndex !== undefined) line.section = groups[line.groupIndex].section;
+  }
 }
 export function groupAtLine(parsed: ParsedLyrics, lineIndex: number): LyricGroup | undefined {
   return parsed.groups.find(g => lineIndex >= g.startLine && lineIndex <= g.endLine)

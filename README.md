@@ -1,4 +1,4 @@
-# Sedici 2.0.0 — beat, blocco note e voce grezza
+# Sedici 2.0.1 — beat, blocco note e voce grezza
 
 App Android Capacitor personale e mobile-first. Flusso semplice: **prima il beat, poi il testo, poi la registrazione**. Beat, progetti, testi, tracce e registrazioni restano in locale sul dispositivo (IndexedDB). Nessun account, nessuna community, nessun costo, nessuna chiave API nel client e nessun invio online dei testi o delle voci.
 

@@ -47,6 +47,24 @@ nona barra`;
   expect(groupLoopRange(parsed.groups[1], 120, 0)).toEqual({ start: 6, end: 14, bars: 4 });
 });
 
+test('riconosce il ritornello perché è la parte che si ripete, senza intestazioni', () => {
+  const chorus = 'resto sveglio nella notte\ncerco luce nelle strade\nse mi perdo torno a casa\ncon il cuore che non cade';
+  const parsed = parseLyrics(`prima strofa uno\nprima strofa due\nprima strofa tre\nprima strofa quattro\n\n${chorus}\n\nseconda strofa uno\nseconda strofa due\nseconda strofa tre\nseconda strofa quattro\n\n${chorus}`);
+  expect(parsed.groups.map(g => g.section)).toEqual(['Strofa', 'Ritornello', 'Strofa 2', 'Ritornello 2']);
+});
+
+test('riconosce un ritornello di due quartine anche con piccola variazione finale', () => {
+  const first = 'torno sempre nello stesso posto\ncon le tasche piene di sogni\nse la notte chiama rispondo\nnon mi fermo fino a domani\n\nquesta strada mi conosce\nogni passo lascia un segno\nse cado mi rialzo forte\nporto il fuoco dentro al petto';
+  const second = first.replace('porto il fuoco dentro al petto', 'porto ancora il fuoco in petto!');
+  const parsed = parseLyrics(`verso uno\nverso due\nverso tre\nverso quattro\n\n${first}\n\naltro verso uno\naltro verso due\naltro verso tre\naltro verso quattro\n\n${second}`);
+  expect(parsed.groups.map(g => g.section)).toEqual([
+    'Strofa', 'Ritornello', 'Ritornello', 'Strofa 2', 'Ritornello 2', 'Ritornello 2',
+  ]);
+  // Una singola frase/adlib ripetuta non basta per inventare un ritornello.
+  expect(parseLyrics('yeah\n\nverso uno\nverso due\n\nyeah').groups.map(g => g.section))
+    .toEqual(['Testo', 'Testo', 'Testo']);
+});
+
 test('gruppi 1-8, righe vuote multiple, CRLF e intestazioni non contano', () => {
   for (let n = 1; n <= 8; n++) {
     const parsed = parseLyrics(Array.from({ length: n }, (_, i) => `barra ${i + 1}`).join('\n'));
