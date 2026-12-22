@@ -1,0 +1,38 @@
+name: Estrai ZENO 2.2.5
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Sostituisci con ZIP dal ramo temporaneo
+        run: |
+          set -e
+          git fetch origin tmp-zeno-225
+          git checkout origin/tmp-zeno-225 -- zeno-2.2.5-repository.zip
+          mkdir -p /tmp/zeno225
+          unzip -q zeno-2.2.5-repository.zip -d /tmp/zeno225
+          SRC=/tmp/zeno225
+          if [ ! -f "$SRC/package.json" ]; then
+            INNER=$(find /tmp/zeno225 -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            if [ -n "$INNER" ] && [ -f "$INNER/package.json" ]; then SRC="$INNER"; fi
+          fi
+          echo "SRC=$SRC"
+          ls -la "$SRC"
+          ls -la "$SRC/assets"
+          ls "$SRC"/assets/*.png
+          test -d "$SRC/native/android"
+          ls -la "$SRC/native/android"
+          rsync -a --delete --exclude '.git' "$SRC"/ ./
+          rm -f zeno-2.2.5-repository.zip
+          git config user.name "Adra02"
+          git config user.email "Adra02@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "ZENO 2.2.5 online senza PIN e icona NOIR"
+          git push origin HEAD:main
