@@ -26,16 +26,19 @@ jobs:
           fi
           echo "Sorgente: $SRC"
           find "$SRC" -maxdepth 3 -print | sort
-          test -d "$SRC/assets/native"
-          test -n "$(find "$SRC/assets/native" -type f -print -quit)"
+          test -d "$SRC/assets"
+          test -n "$(find "$SRC/assets" -type f -print -quit)"
+          test -d "$SRC/native"
+          test -n "$(find "$SRC/native" -type f -print -quit)"
           grep -R -l "2.2.6" "$SRC/.github/workflows"
           grep -R "2.2.6" "$SRC/.github/workflows"
+          grep -R "2.2.6" "$SRC/package.json" "$SRC/app.json" || true
           if git ls-remote --tags origin | grep -q "refs/tags/v2.2.6$"; then echo "Tag v2.2.6 gia esistente"; exit 1; fi
           find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           cp -a "$SRC/." .
           rm -rf __MACOSX
           rm -f zeno-2.2.6-repository.zip .github/workflows/bootstrap-226.yml
-          test -d assets/native
+          test -d assets && test -d native
           grep -R "2.2.6" .github/workflows
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
