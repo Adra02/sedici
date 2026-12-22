@@ -247,20 +247,25 @@ jobs:
           # manifest unito dell'APK (non solo in quello sorgente).
           share_in_dex=0
           for dex in $(unzip -Z1 android/app/build/outputs/apk/debug/app-debug.apk 'classes*.dex'); do
-            if unzip -p android/app/build/outputs/apk/debug/app-debug.apk "$dex" | grep -a -q 'SediciSharePlugin'; then
+            unzip -p android/app/build/outputs/apk/debug/app-debug.apk "$dex" > /tmp/classes.dex
+            if grep -a -q 'SediciSharePlugin' /tmp/classes.dex; then
               share_in_dex=1
+              echo "SediciSharePlugin trovato in $dex"
             fi
           done
-          test "$share_in_dex" = 1
+          if [ "$share_in_dex" != 1 ]; then
+            echo "ERRORE: SediciSharePlugin non trovato nei dex dell'APK"
+            exit 1
+          fi
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           AAPT2=$(ls "$SDK_ROOT"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
           test -n "$AAPT2"
           "$AAPT2" dump xmltree android/app/build/outputs/apk/debug/app-debug.apk --file AndroidManifest.xml > /tmp/merged-manifest.txt
-          grep -q '"android.intent.action.SEND"' /tmp/merged-manifest.txt
-          grep -q '"android.intent.action.SEND_MULTIPLE"' /tmp/merged-manifest.txt
-          grep -q '"android.intent.category.DEFAULT"' /tmp/merged-manifest.txt
-          grep -q '"audio/\*"' /tmp/merged-manifest.txt
-          grep -Eq 'android:launchMode\(0x[0-9a-f]+\)=\(type 0x10\)0x[12]' /tmp/merged-manifest.txt
+          grep -q '"android.intent.action.SEND"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "android.intent.action.SEND"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
+          grep -q '"android.intent.action.SEND_MULTIPLE"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "android.intent.action.SEND_MULTIPLE"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
+          grep -q '"android.intent.category.DEFAULT"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "android.intent.category.DEFAULT"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
+          grep -q '"audio/\*"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "audio/\*"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
+          grep -Eq 'android:launchMode\(0x[0-9a-f]+\)=\(type 0x10\)0x[12]' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: launchMode non singleTop/singleTask'; grep -E 'launchMode|MainActivity' /tmp/merged-manifest.txt || true; exit 1; }
           echo "Share intent audio presente nell'APK"
           cp android/app/build/outputs/apk/debug/app-debug.apk zeno.apk
           sha256sum zeno.apk | tee zeno.apk.sha256
