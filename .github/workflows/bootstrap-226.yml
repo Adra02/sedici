@@ -1,0 +1,47 @@
+name: Bootstrap import ZENO 2.2.6
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Sostituisci repository dallo ZIP e verifica
+        run: |
+          set -euo pipefail
+          test -f zeno-2.2.6-repository.zip
+          rm -rf /tmp/import && mkdir -p /tmp/import
+          python3 -c "import zipfile; zipfile.ZipFile('zeno-2.2.6-repository.zip').extractall('/tmp/import')"
+          find /tmp/import -name __MACOSX -type d -prune -exec rm -rf {} + || true
+          find /tmp/import -name .DS_Store -delete || true
+          SRC=/tmp/import
+          if [ ! -f "$SRC/package.json" ]; then
+            TOP=$(find /tmp/import -mindepth 1 -maxdepth 1 | wc -l)
+            ONLY=$(find /tmp/import -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            if [ "$TOP" = "1" ] && [ -n "$ONLY" ]; then SRC="$ONLY"; fi
+          fi
+          echo "Sorgente: $SRC"
+          find "$SRC" -maxdepth 3 -print | sort
+          test -d "$SRC/assets/native"
+          test -n "$(find "$SRC/assets/native" -type f -print -quit)"
+          grep -R -l "2.2.6" "$SRC/.github/workflows"
+          grep -R "2.2.6" "$SRC/.github/workflows"
+          if git ls-remote --tags origin | grep -q "refs/tags/v2.2.6$"; then echo "Tag v2.2.6 gia esistente"; exit 1; fi
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$SRC/." .
+          rm -rf __MACOSX
+          rm -f zeno-2.2.6-repository.zip .github/workflows/bootstrap-226.yml
+          test -d assets/native
+          grep -R "2.2.6" .github/workflows
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "ZENO 2.2.6 collegamento online nativo"
+          git push origin HEAD:main
+          git tag v2.2.6
+          git push origin v2.2.6
