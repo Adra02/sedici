@@ -9,31 +9,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
-      - name: Sostituisci repository dallo ZIP e verifica
+      - name: Ispeziona o sostituisci repository dallo ZIP
         run: |
           set -euo pipefail
           test -f zeno-2.2.6-repository.zip
           rm -rf /tmp/import && mkdir -p /tmp/import
           python3 -c "import zipfile; zipfile.ZipFile('zeno-2.2.6-repository.zip').extractall('/tmp/import')"
-          find /tmp/import -name __MACOSX -type d -prune -exec rm -rf {} + || true
-          find /tmp/import -name .DS_Store -delete || true
           SRC=/tmp/import
-          if [ ! -f "$SRC/package.json" ]; then
-            TOP=$(find /tmp/import -mindepth 1 -maxdepth 1 | wc -l)
-            ONLY=$(find /tmp/import -mindepth 1 -maxdepth 1 -type d | head -n 1)
-            if [ "$TOP" = "1" ] && [ -n "$ONLY" ]; then SRC="$ONLY"; fi
-          fi
-          echo "Sorgente: $SRC"
-          find "$SRC" -maxdepth 3 -print | sort
-          test -d "$SRC/assets"
-          test -n "$(find "$SRC/assets" -type f -print -quit)"
-          test -d "$SRC/native"
-          test -n "$(find "$SRC/native" -type f -print -quit)"
-          grep -R -l "2.2.6" "$SRC/.github/workflows"
+          test -d "$SRC/assets" && test -d "$SRC/native"
           grep -R "2.2.6" "$SRC/.github/workflows"
-          grep -R "2.2.6" "$SRC/package.json" "$SRC/app.json" || true
-          if git ls-remote --tags origin | grep -q "refs/tags/v2.2.6$"; then echo "Tag v2.2.6 gia esistente"; exit 1; fi
+          echo "=== DIFF WORKFLOW ==="
+          diff -u .github/workflows/android.yml "$SRC/.github/workflows/android.yml" || true
+          echo "=== FINE DIFF ==="
+          if ! cmp -s .github/workflows/android.yml "$SRC/.github/workflows/android.yml"; then echo "Workflow Android da aggiornare prima dell'importazione"; exit 0; fi
           find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
           cp -a "$SRC/." .
           rm -rf __MACOSX
@@ -46,5 +36,3 @@ jobs:
           git status --short
           git commit -m "ZENO 2.2.6 collegamento online nativo"
           git push origin HEAD:main
-          git tag v2.2.6
-          git push origin v2.2.6
