@@ -1,6 +1,48 @@
-# Consegna per Muse — Sedici 2.1.0 implementata in locale
+# Consegna per Muse — Sedici 2.1.1 pronta in locale
 
-Sedici 2.1.0 è pronta in `~/workspace/projects/sedici`, partendo dalla 2.0.1. **Non è stata pubblicata su GitHub da questo lavoro**: caricamento, Actions, APK e verifica release restano all'agente principale.
+Sedici 2.1.1 è pronta in `~/workspace/projects/sedici`, partendo dalla 2.1.0. **Non è stata pubblicata su GitHub da questo lavoro**: caricamento, Actions, APK e verifica release restano all'agente principale.
+
+## 2.1.1 — Attacchi reali
+
+Problema corretto: la strofa non è più ancorata per scontato all'inizio/offset del beat.
+
+- Modello `Project.attacks`: ancore `beat` (primo 1/drop), `voce` (prima voce), `gruppo` (sezione/gruppo) e `barra` (singola barra), con tempo, origine automatica/manuale/predefinita, sicurezza, blocco e candidati. Manuale/bloccata vince sempre; migrazione vecchio offset positivo come beat manuale; salvataggio in progetto/versioni/duplicazione/backup.
+- `src/attacks.ts`: timeline reale con intro, pause, ripartenze e pickup; singola barra senza spostare altre o con opzione sposta seguenti; range gruppo/sezione, snap e metronomo su confini reali.
+- Riconoscimento beat locale: onset/flux spettrale, transienti, energia sostenuta, fase BPM; distingue silenzio, tag/intro, fade-in, pickup e drop, con candidati/sicurezza.
+- Riconoscimento voce locale: frasi da Voce principale/Cori attive, porzione clip reale, respinge respiri/rumore; Adlib/Sporche non definiscono attacco strofa; prima frase anche dopo intro lunga e sezioni dopo pause.
+- Sicurezza bassa = **attacco incerto**, marker gialli e note oneste; nessuna finzione.
+- Pannello Attacchi in Beat/Registra/Strumenti: waveform zoomabile con regioni/marker trascinabili, lista tempo/origine/sicurezza, singole barre, “L'attacco è qui” durante ascolto, −/+10/100 ms, aggancia al beat, ascolta da qui, blocca/sblocca, usa automatico, candidati, sposta seguenti.
+- Applicazione coerente: barra corrente/Intro/Pausa, Struttura/Focus, loop gruppo/sezione, transport ±1 barra reale, countdown/punch/registrazione, snap clip, marker multitraccia, metronomo, mappa Auto-Tune e zone render/export. In intro/pausa senza barra Auto-Tune non corregge; scelte Auto-Tune restano di Alessandro.
+- Cache Studio include attacchi.
+
+## 2.1.1 — Audit completo: difetti trovati e correzioni
+
+- Dati/backup: normalizzazione robusta progetto/beat/clip/materiale/studio, ID duplicati rigenerati, valori NaN/enormi clampati, legacy corrotto tollerato; backup valida JSON/base64/sorgenti duplicate/mancanti e rifiuta incompleti; export solo sorgenti usate/deduplicate; duplicazione con cleanup su errore; home filtra record corrotti.
+- Import/upload: limiti 250 MB/60 min beat/audio, 512 MB backup; dedup batch; analisi beat su mix tutti i canali; AudioContext chiuso su errore; formati/durate non validi con messaggi chiari; analisi attacchi dopo import/take.
+- Player/registrazione: clamp posizione/loop/sourceStart, metronomo a finestra scorrevole, latenza clamp/NaN, selezioni stale pulite, flush autosave prima di uscire, errori microfono/MediaRecorder chiari, stream interrotto gestito, take salvata anche se decode fallisce, sorgenti mancanti/corrotte con errori chiari, clip drag `pointercancel`, focus/cursor/attacco clampati, metriche Studio vecchie azzerate, undo slider Studio, hint stem mute.
+- Studio/export/cache: cache max 4 render/circa 96 MB PCM, guard doppio export/backup, beat assente senza crash, metrica nota parzialmente corretta a cavallo barra, nomi export sanitizzati, annullamento share non errore, guard PCM/WAV/MP3, beat corrotto chiaro.
+- UI/mobile/accessibilità: waveform Beat da tastiera, marker aria/testo incerto, etichetta Versioni/export corretta, zoom attacchi iniziale su tutto il brano, marker compatti e Prima voce sfalsata se coincide con Strofa, testi allineati.
+
+## 2.1.1 — File, prove, versione
+
+Creati: `src/attacks.ts`, `src/attacks.test.ts`, `src/audit.test.ts`.
+Modificati: `src/core.ts`, `src/App.tsx`, `src/Studio.tsx`, `src/studioFx.ts`, `src/audio.ts`, `src/files.ts`, `src/db.ts`, `src/style.css`, test esistenti, `package.json`, `package-lock.json`, workflow, README e questa consegna.
+
+- `npm test`: **66/66** (core 16, studioFx 33, attacks 12, audit 5).
+- `npm run build`: superata, 45 moduli; JS principale circa 310,60 kB/gzip 104,24 kB, CSS 28,39/gzip 6,63, rimario lazy 1.421,47/gzip 548,72, MP3 lazy 168,95/gzip 58,47.
+- Preview Chrome headless mobile 390×844 DPR2 con beat intro/drop 44 s, Strofa 0:18 manuale, Ritornello 0:26 incerto 44%, Auto-Tune solo ritornello: due giri visivi, zero errori console/pageerror, overflow assente.
+- Screenshot locali esclusi da Git: `screenshots/v211-beat-attacchi.png`, `v211-beat-pannello-attacchi.png`, `v211-attacchi-incerto-lista.png`, `v211-editor-attacco-manuale.png`, `v211-registra-attacchi.png`, `v211-registra-studio.png`, `v211-strumenti-attacchi.png`, `v211-mappa-autotune-attacchi.png`.
+- Versione 2.1.1, workflow `versionCode 5`, `versionName "2.1.1"`, release `v2.1.1`, artifact `sedici-v2.1.1-apk`, package `app.sedici.rap`.
+
+Limiti residui: in canzoni complesse l'automatico può sbagliare (intro/tag ambigui, fade/drop morbidi, pickup, pause, voce effettata); sicurezza/candidati/manuale sempre disponibili e manuale vince. Senza voce principale/cori riconoscibile attacchi sezione provvisori/incerti. BPM/tonalità da verificare; microfono/latenza/MediaRecorder su telefono vero da confermare; loop take possibile piccolo stacco; Studio locale non identico a plugin commerciali; dati locali/backup necessario; firma Android può impedire update sopra 2.1.0 se diversa.
+
+Procedura APK agente principale: scan segreti/diff senza `ci/`, `node_modules/`, `dist/`, `android/`, screenshot; carica `Adra02/sedici` main; attendi Actions con test 66/66/build/Capacitor/Gradle; verifica release `v2.1.1`, APK package/versionCode 5/versionName 2.1.1/permessi microfono/SHA-256; avvisa backup prima installazione; prova telefono intro/drop, pausa ritornello, marker manuale/incerto, loop/punch, Auto-Tune solo dove acceso, export e backup/import.
+
+---
+
+## Storico 2.1.0
+
+Sedici 2.1.0 era pronta in locale partendo dalla 2.0.1.
 
 Correzione decisiva di Alessandro applicata sopra il brief iniziale:
 

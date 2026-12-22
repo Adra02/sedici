@@ -1,5 +1,5 @@
 /**
- * Motore DSP puro di Sedici 2.1.0 — "Studio automatico".
+ * Motore DSP puro di Sedici 2.1.1 — "Studio automatico".
  *
  * Principi (decisioni di Alessandro):
  * - Mix/master (settings.enabled) e Auto-Tune (settings.autotuneEnabled)
@@ -22,10 +22,11 @@
  */
 import {
   autotuneActiveAt, barSeconds, normalizeStudioSettings, parseLyrics,
-  type Clip, type LyricGroup, type Project, type StudioScale,
+  type AttackAnchor, type Clip, type LyricGroup, type Project, type StudioScale,
   type StudioSettings, type Track, type TrackKind,
 } from './core';
 import { mixPcm, pcmDuration, type Pcm } from './audio';
+import { buildTimeline, nearestTimelineBar, timelineBarAt, type SongTimeline } from './attacks';
 
 export type DetectedKey = {
   root: number; scale: StudioScale; label: string; confidence: number;
@@ -634,8 +635,10 @@ export function autotunePcm(pcm: Pcm, args: {
       count++;
       if (activeAt((f + 0.5) * hopSec)) activeCount++;
     }
-    const mostlyActive = count > 0 && activeCount / count > 0.5;
-    if (amount > 0 && mostlyActive && Math.abs(seg.targetMidi - seg.medianMidi) >= 0.07) {
+    // Una nota può stare a cavallo tra barra scelta e non scelta: se una
+    // parte reale viene corretta, la metrica deve dirlo.
+    const partlyActive = count > 0 && activeCount >= Math.min(10, count) && activeCount / count >= 0.15;
+    if (amount > 0 && partlyActive && Math.abs(seg.targetMidi - seg.medianMidi) >= 0.07) {
       correctedNotes++;
       correctionsCents.push(Math.abs(seg.targetMidi - seg.medianMidi) * amount * 100);
     }
@@ -1094,6 +1097,7 @@ function applySaturation(ch: [Float32Array, Float32Array], amount: number): void
 export function processVoiceClip(args: {
   source: Pcm; clip: Clip; track: Track; settings: StudioSettings;
   key: DetectedKey; bpm: number; offset: number; groups: LyricGroup[];
+  attacks?: AttackAnchor[]; timeline?: SongTimeline;
 }): { pcm: Pcm; tail: number; analysis: Omit<StudioAnalysis, 'key'> } {
   const { clip, track, bpm, offset, groups } = args;
   const settings = normalizeStudioSettings(args.settings);
@@ -1110,19 +1114,23 @@ export function processVoiceClip(args: {
   };
   if (!extracted.channels.length) extracted.channels = [new Float32Array(frames)];
 
-  const barSec = barSeconds(bpm);
+  // Zone barra/sezione dalla timeline degli attacchi reali: intro, pause
+  // e drop non devono spostare l'Auto-Tune sulla barra sbagliata.
+  const timeline = args.timeline ?? buildTimeline(
+    { lines: [], groups, bars: groups.at(-1)?.endBar ?? 0, sections: [...new Set(groups.map(g => g.section))] },
+    bpm, args.attacks, offset,
+  );
   const sectionAt = (localTime: number): string => {
     const global = clip.start + localTime;
-    const bar = Math.floor((global - offset) / barSec) + 1;
-    const group = groups.find(g => bar >= g.startBar && bar <= g.endBar)
-      ?? [...groups].reverse().find(g => g.endBar < bar)
-      ?? groups[0];
-    return group?.section ?? 'Strofa';
+    return timelineBarAt(timeline, global)?.section
+      ?? nearestTimelineBar(timeline, global)?.section ?? 'Strofa';
   };
   const barAtLocal = (localTime: number) =>
-    Math.floor((clip.start + localTime - offset) / barSec) + 1;
-  const autotuneAt = (localTime: number, section: string) =>
-    autotuneActiveAt(settings, section, barAtLocal(localTime), track.kind);
+    timelineBarAt(timeline, clip.start + localTime)?.bar ?? 0;
+  const autotuneAt = (localTime: number, section: string) => {
+    const bar = barAtLocal(localTime);
+    return bar > 0 && autotuneActiveAt(settings, section, bar, track.kind);
+  };
 
   const tuned = autotunePcm(extracted, {
     key: args.key, amount: settings.tuneAmount, speed: settings.tuneSpeed,
@@ -1489,7 +1497,7 @@ const panGains = (pan: number): [number, number] => {
  * yield periodico per non bloccare la UI.
  */
 export async function renderStudioMix(args: {
-  project: Project; beat: Pcm; sources: Map<string, Pcm>; duration: number;
+  project: Project; beat: Pcm | null; sources: Map<string, Pcm>; duration: number;
   mode: 'mix' | 'voices' | 'stem'; onlyTrackId?: string;
 } & RenderOptions): Promise<{
   pcm: Pcm; key: DetectedKey; analysis: StudioAnalysis;
@@ -1517,9 +1525,9 @@ export async function renderStudioMix(args: {
 
   checkAbort();
   progress('tonalita', 0.03);
-  const sampleRate = args.beat.sampleRate
+  const sampleRate = args.beat?.sampleRate
     || args.sources.values().next().value?.sampleRate || 44100;
-  const beat = resamplePcm(args.beat, sampleRate);
+  const beat = args.beat ? resamplePcm(args.beat, sampleRate) : null;
   const sourceCache = new Map<string, Pcm>();
   const sourceOf = (id: string): Pcm => {
     let src = sourceCache.get(id);
@@ -1531,7 +1539,7 @@ export async function renderStudioMix(args: {
   };
   const voiceSources = [...new Set(audibleClips.map(c => c.clip.sourceId))].map(sourceOf);
   const key = detectKey({
-    beat, voices: voiceSources, keyText: project.key, settings,
+    beat: beat ?? undefined, voices: voiceSources, keyText: project.key, settings,
   });
   await tick(); checkAbort();
 
@@ -1539,7 +1547,7 @@ export async function renderStudioMix(args: {
   if (!settings.enabled && !settings.autotuneEnabled) {
     progress('mix-grezzo', 0.6);
     const pcm = mixPcm({
-      sampleRate, duration, beat,
+      sampleRate, duration, beat: beat ?? undefined,
       beatVolume: project.beatVolume, beatPan: project.beatPan,
       tracks: project.tracks, sources: args.sources,
       includeBeat: mode === 'mix', voicesOnly: mode !== 'mix', onlyTrackId,
@@ -1554,7 +1562,9 @@ export async function renderStudioMix(args: {
     };
   }
 
-  const groups = parseLyrics(project.text ?? '').groups;
+  const parsed = parseLyrics(project.text ?? '');
+  const groups = parsed.groups;
+  const timeline = buildTimeline(parsed, project.bpm, project.attacks, project.offset);
   const maxFrames = Math.ceil((duration + 2) * sampleRate);
   const voiceBus: [Float32Array, Float32Array] = [new Float32Array(maxFrames), new Float32Array(maxFrames)];
   let tail = 0;
@@ -1569,6 +1579,7 @@ export async function renderStudioMix(args: {
     const processed = processVoiceClip({
       source: sourceOf(clip.sourceId), clip, track, settings, key,
       bpm: project.bpm, offset: project.offset, groups,
+      attacks: project.attacks, timeline,
     });
     notes += processed.analysis.notes;
     correctedNotes += processed.analysis.correctedNotes;
@@ -1611,8 +1622,8 @@ export async function renderStudioMix(args: {
     const [gl, gr] = panGains(project.beatPan);
     const volL = project.beatVolume * gl; const volR = project.beatVolume * gr;
     const beatFrames = Math.min(
-      Math.round(duration * sampleRate), beat.channels[0]?.length ?? 0, outFrames);
-    const beatL = beat.channels[0]; const beatR = beat.channels[1] ?? beatL;
+      Math.round(duration * sampleRate), beat?.channels[0]?.length ?? 0, outFrames);
+    const beatL = beat?.channels[0]; const beatR = beat?.channels[1] ?? beatL;
     if (settings.enabled) {
       // Ducking leggero del beat sotto la voce (solo con mix attivo).
       const depth = 0.3 * settings.mixMaster;
@@ -1685,10 +1696,11 @@ export function studioCacheKey(args: {
 }): string {
   const p = args.project;
   const payload = JSON.stringify({
-    v: 'sedici-studio-2.1.0',
+    v: 'sedici-studio-2.1.1',
     mode: args.mode, onlyTrackId: args.onlyTrackId ?? null,
     sourceIds: [...args.sourceIds].sort(),
     beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text,
+    attacks: p.attacks ?? [],
     beatVolume: p.beatVolume, beatPan: p.beatPan,
     studio: normalizeStudioSettings(p.studio),
     tracks: p.tracks.map(t => ({

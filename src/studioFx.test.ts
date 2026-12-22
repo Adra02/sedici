@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  defaultStudioSettings, emptyMaterial, parseLyrics,
+  defaultAttacks, defaultStudioSettings, emptyMaterial, parseLyrics,
   type Clip, type Project, type StudioSettings, type Track, type TrackKind,
 } from './core';
 import { mixPcm, type Pcm } from './audio';
@@ -265,7 +265,7 @@ function makeProject(patch: Partial<Project> = {}): Project {
     id: 'p1', title: 'Prova', beatId: 'beat1', bpm: 240, offset: 0, key: 'La minore',
     text: TEXT, material: emptyMaterial(),
     tracks: [makeTrack('Voce principale', [makeClip()])],
-    beatVolume: 0.9, beatPan: 0, studio: settings(), createdAt: 0, updatedAt: 0,
+    beatVolume: 0.9, beatPan: 0, studio: settings(), attacks: defaultAttacks(), createdAt: 0, updatedAt: 0,
     ...patch,
   };
 }

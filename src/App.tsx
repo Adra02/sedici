@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   AudioSource, Beat, Project, defaultTracks, duplicateProject, emptyMaterial, estimateBpm, filterBeats,
-  defaultStudioSettings, filterProjects, normalizeBeat, normalizeProject, parseBackup, parseLyrics, peaks, uid,
+  defaultAttacks, defaultStudioSettings, filterProjects, normalizeBeat, normalizeProject, parseBackup, parseLyrics, peaks, uid,
 } from './core';
 import Studio from './Studio';
 import * as db from './db';
@@ -28,38 +28,60 @@ function App() {
     : `Operazione non riuscita: ${(e as Error)?.message ?? e}`);
   const notice = (s: string) => { setOk(s); setMsg(''); };
   const load = async () => {
-    setBeats((await db.all<Beat>('beats')).map(normalizeBeat));
-    setProjects((await db.all<Project>('projects')).map(p => normalizeProject(p as never)));
+    const rawBeats = await db.all<Beat>('beats');
+    const rawProjects = await db.all<Project>('projects');
+    setBeats((Array.isArray(rawBeats) ? rawBeats : [])
+      .filter(b => b && typeof b === 'object' && b.blob instanceof Blob).map(normalizeBeat));
+    setProjects((Array.isArray(rawProjects) ? rawProjects : [])
+      .filter(p => p && typeof p === 'object').map(p => normalizeProject(p as never)));
     setLoading(false);
   };
   useEffect(() => { navigator.storage?.persist?.().catch(() => {}); load().catch(e => { setLoading(false); fail(e); }); }, []);
   useEffect(() => { window.scrollTo({ top: 0 }); }, [openId, tab]);
 
   async function upload(files: FileList) {
-    const ctx = new AudioContext(); let added = 0;
-    for (const f of files) {
-      try {
-        setMsg(`Analizzo ${f.name}…`); setOk('');
-        const buf = await f.arrayBuffer();
-        const id = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buf)), b => b.toString(16).padStart(2, '0')).join('');
-        if ((await db.all<Beat>('beats')).some(b => b.id === id)) { setMsg(`${f.name} è già in libreria.`); continue; }
-        const a = await ctx.decodeAudioData(buf.slice(0));
-        const x = a.getChannelData(0);
-        await db.add('beats', normalizeBeat({
-          id, name: f.name, blob: f, duration: a.duration, peaks: peaks(x),
-          favorite: false, folder: 'Senza cartella', tags: [], createdAt: Date.now(), ...estimateBpm(x, a.sampleRate),
-        }));
-        added++;
-      } catch (e) { fail(e); }
-    }
-    await ctx.close().catch(() => {}); await load();
+    const ctx = new AudioContext(); let added = 0; const seen = new Set<string>();
+    try {
+      for (const f of files) {
+        try {
+          if (f.size > 250 * 1024 * 1024) throw new Error('oltre 250 MB');
+          setMsg(`Analizzo ${f.name}…`); setOk('');
+          const buf = await f.arrayBuffer();
+          const id = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buf)), b => b.toString(16).padStart(2, '0')).join('');
+          if (seen.has(id) || (await db.all<Beat>('beats')).some(b => b.id === id)) {
+            setMsg(`${f.name} è già in libreria.`); continue;
+          }
+          seen.add(id);
+          let a: AudioBuffer;
+          try { a = await ctx.decodeAudioData(buf.slice(0)); }
+          catch { throw new Error('formato non leggibile da questa WebView (prova WAV, MP3, M4A o FLAC supportato)'); }
+          if (!Number.isFinite(a.duration) || a.duration <= 0) throw new Error('durata audio non valida');
+          if (a.duration > 3600) throw new Error('beat oltre 60 minuti');
+          // Mix di tutti i canali: un beat con transienti solo a destra
+          // non deve risultare silenzioso/BPM sbagliato.
+          const x = new Float32Array(a.length);
+          for (let ch = 0; ch < a.numberOfChannels; ch++) {
+            const data = a.getChannelData(ch);
+            for (let i = 0; i < data.length; i++) x[i] += data[i] / a.numberOfChannels;
+          }
+          await db.add('beats', normalizeBeat({
+            id, name: f.name || 'Beat senza nome', blob: f, duration: a.duration, peaks: peaks(x),
+            favorite: false, folder: 'Senza cartella', tags: [], createdAt: Date.now(), ...estimateBpm(x, a.sampleRate),
+          }));
+          added++;
+        } catch (e) {
+          setMsg(`Beat non aggiunto (${f.name}): ${(e as Error)?.message ?? e}`);
+        }
+      }
+    } finally { await ctx.close().catch(() => {}); }
+    await load();
     if (added) notice(added === 1 ? 'Beat aggiunto. Ora crea il progetto e scrivi.' : `${added} beat aggiunti alla libreria.`);
   }
   async function create(b: Beat) {
     const now = Date.now();
     const p: Project = {
       id: uid(), title: b.name.replace(/\.[^.]+$/, ''), beatId: b.id, bpm: b.bpm, offset: 0, key: '',
-      text: '[Strofa]\n', material: emptyMaterial(), tracks: defaultTracks(), beatVolume: 0.9, beatPan: 0, studio: defaultStudioSettings(),
+      text: '[Strofa]\n', material: emptyMaterial(), tracks: defaultTracks(), beatVolume: 0.9, beatPan: 0, studio: defaultStudioSettings(), attacks: defaultAttacks(),
       createdAt: now, updatedAt: now,
     };
     await db.put(p); await load(); setOpen(p.id);
@@ -83,14 +105,21 @@ function App() {
     const copy = duplicateProject(p);
     const oldSources = (await db.all<AudioSource>('recordings')).filter(s => s.projectId === p.id);
     const map = new Map<string, string>();
-    for (const s of oldSources) {
-      const id = uid(); map.set(s.id, id);
-      await db.add('recordings', { ...s, id, projectId: copy.id });
+    try {
+      for (const s of oldSources) {
+        const id = uid(); map.set(s.id, id);
+        await db.add('recordings', { ...s, id, projectId: copy.id });
+      }
+      copy.tracks.forEach(t => t.clips.forEach(c => { c.sourceId = map.get(c.sourceId) ?? c.sourceId; }));
+      await db.put(copy);
+    } catch (e) {
+      for (const id of map.values()) await db.remove('recordings', id).catch(() => {});
+      throw e;
     }
-    copy.tracks.forEach(t => t.clips.forEach(c => { c.sourceId = map.get(c.sourceId) ?? c.sourceId; }));
-    await db.put(copy); await load(); notice('Progetto duplicato con testo, tracce e registrazioni.');
+    await load(); notice('Progetto duplicato con testo, attacchi, tracce e registrazioni.');
   }
   async function importBackupFile(f: File) {
+    if (f.size > 512 * 1024 * 1024) throw new Error('Backup oltre 512 MB: troppo grande per importarlo in sicurezza sul telefono.');
     const { project, beat, sources } = parseBackup(await f.text());
     if (!(await db.all<Beat>('beats')).some(b => b.id === beat.id)) await db.add('beats', beat);
     for (const s of sources) await db.add('recordings', s);

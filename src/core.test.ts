@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import {
   AudioSource, Beat, Project, assistantSuggestions, autotuneActiveAt, barAt, buildRhymeIndex, defaultTracks, duplicateProject,
-  defaultStudioSettings, emptyMaterial, estimateBpm, filterBeats, filterProjects, groupLabel, groupLoopRange, makeBackup,
+  defaultAttacks, defaultStudioSettings, emptyMaterial, estimateBpm, filterBeats, filterProjects, groupLabel, groupLoopRange, makeBackup,
   normalizeProject, parseBackup, parseLyrics, peaks, phonetic, replaceLastWordOnLine, rhyme, rhymeKey,
   searchRhymes, snapTime, splitClip, syllables, toText, trimClip,
 } from './core';
@@ -12,7 +12,7 @@ const project = (): Project => ({
   id: 'p1', title: 'Prova', beatId: 'b1', bpm: 140, offset: 0, key: 'La minore',
   text: '[Strofa]\ncorro nella notte\ncerco la mia strada\n\n[Ritornello]\nresto qui',
   material: { ...emptyMaterial(), immagini: 'luci del porto' }, tracks: defaultTracks(),
-  beatVolume: 0.9, beatPan: 0, studio: defaultStudioSettings(), createdAt: 1, updatedAt: 2,
+  beatVolume: 0.9, beatPan: 0, studio: defaultStudioSettings(), attacks: defaultAttacks(), createdAt: 1, updatedAt: 2,
 });
 const beat = (): Beat => ({
   id: 'b1', name: 'beat.mp3', blob: new Blob(['fake-audio'], { type: 'audio/mpeg' }), duration: 120,

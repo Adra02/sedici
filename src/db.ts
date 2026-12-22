@@ -6,14 +6,21 @@ const open = () => new Promise<IDBDatabase>((ok, ko) => {
     if (db.objectStoreNames.contains('takes')) db.deleteObjectStore('takes');
     ['beats', 'projects', 'versions', 'recordings'].forEach(n => db.objectStoreNames.contains(n) || db.createObjectStore(n, { keyPath: 'id' }));
   };
-  r.onsuccess = () => ok(r.result);
+  r.onsuccess = () => {
+    const db = r.result;
+    db.onversionchange = () => db.close();
+    ok(db);
+  };
   r.onerror = () => ko(r.error);
   r.onblocked = () => ko(new Error('Archivio locale occupato da un’altra finestra: chiudila e riprova.'));
 });
 async function run<T>(store: string, mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRequest): Promise<T> {
   const db = await open();
   return new Promise<T>((ok, ko) => {
-    const t = db.transaction(store, mode), r = op(t.objectStore(store));
+    let t: IDBTransaction; let r: IDBRequest;
+    try { t = db.transaction(store, mode); r = op(t.objectStore(store)); }
+    catch (e) { db.close(); ko(e); return; }
+    r.onerror = () => { /* l'errore arriva anche sulla transazione */ };
     t.oncomplete = () => { db.close(); ok(r.result); };
     t.onabort = () => { db.close(); ko(t.error ?? new Error('Salvataggio locale non riuscito.')); };
     t.onerror = () => { db.close(); ko(t.error ?? new Error('Salvataggio locale non riuscito.')); };

@@ -1,6 +1,15 @@
-# Sedici 2.1.0 — beat, blocco note e Studio automatico
+# Sedici 2.1.1 — attacchi reali, blocco note e Studio automatico
 
 App Android Capacitor personale e mobile-first. Flusso semplice: **prima il beat, poi il testo, poi la registrazione e Studio automatico**. Beat, progetti, testi, tracce e registrazioni restano in locale sul dispositivo (IndexedDB). Nessun account, nessuna community, nessun costo, nessuna chiave API nel client e nessun invio online dei testi o delle voci.
+
+## Attacchi reali: la strofa non parte per forza col beat
+
+- Ancore indipendenti e salvate nel progetto/backup: **attacco beat / primo 1-drop**, **prima voce**, ogni **sezione/gruppo** e, se serve, **singola barra**. Ogni ancora ha tempo, origine automatica/manuale/predefinita, sicurezza e blocco; manuale/bloccata vince sempre sull'automatico.
+- Riconoscimento locale sul telefono: onset/flux spettrale, transienti, energia sostenuta e fase BPM distinguono silenzio, tag/intro, fade-in, pickup e drop; candidati alternativi con sicurezza. Dalle voci principali/cori riconosce frasi e attacchi di sezione, ignorando respiri, rumore e adlib/sporche isolati per l'attacco della strofa.
+- Timeline reale con pause e ripartenze: intro, pausa prima del ritornello e pickup non spostano più le barre all'inizio del beat. Barra corrente, Struttura/Focus, loop gruppo/sezione, countdown/punch, snap clip, metronomo e mappa/zone Auto-Tune usano gli stessi attacchi.
+- Pannello **Attacchi** in Beat, Registra e Strumenti: waveform zoomabile con regioni/marker trascinabili, lista con tempo/origine/sicurezza, singole barre, **“L'attacco è qui”** anche mentre ascolti, −/+10 ms, −/+100 ms, aggancia al beat, ascolta da qui, blocca/sblocca, usa automatico, candidati e opzione “sposta anche le sezioni seguenti”.
+- Se la sicurezza è bassa l'app dice **“attacco incerto”** e mostra marker gialli: non finge. In canzoni complesse l'automatico può sbagliare; il manuale è sempre disponibile e resta salvato.
+- Compatibilità: progetti senza attacchi vengono migrati; un vecchio offset positivo diventa attacco beat manuale/bloccato. Backup e duplicazione conservano attacchi, candidati e blocchi.
 
 ## Editor blocco note
 
@@ -38,7 +47,7 @@ L’MP3 è codificato localmente con `@breezystack/lamejs` 1.2.7 (LGPL-3.0), car
 
 ## Beat, progetti e strumenti
 
-- Libreria beat personali: caricamento multiplo, deduplica SHA-256, waveform, durata, BPM stimato correggibile (anche ÷2/×2), tonalità manuale, attacco dell'1, volume/pan beat, ricerca, cartelle, tag, preferiti, rinomina, eliminazione con conferma e avviso progetti collegati.
+- Libreria beat personali: caricamento multiplo, deduplica SHA-256, waveform, durata, BPM stimato correggibile (anche ÷2/×2), tonalità manuale, attacchi beat/voce/sezioni, volume/pan beat, ricerca, cartelle, tag, preferiti, rinomina, eliminazione con conferma e avviso progetti collegati.
 - Progetti: ricerca, apertura, duplicazione con registrazioni, eliminazione, barre/gruppi/clip e data aggiornamento.
 - Player compatto: play/pausa, seek, salti ±1 barra, loop gruppo, barra corrente; si nasconde con tastiera aperta.
 - Rimario offline italiano + inglesismi rap/trap, rime/assonanze per suono approssimato, conteggio reale, filtro sillabe e inserimento nella barra corrente.
@@ -46,7 +55,8 @@ L’MP3 è codificato localmente con `@breezystack/lamejs` 1.2.7 (LGPL-3.0), car
 
 ## Limiti onesti
 
-- BPM, sillabe e rime sono stime/approssimazioni: BPM da controllare a orecchio, rime non IPA.
+- Attacchi automatici, BPM, sillabe e rime sono stime: in intro/tag/drop ambigui, fade lunghi, pickup, pause o voci molto effettate l'attacco può essere incerto o sbagliato. Controllare marker/sicurezza e correggere a mano; il marker manuale non viene sovrascritto.
+- BPM da controllare a orecchio; rime non IPA.
 - La qualità e la latenza della registrazione dipendono da telefono, microfono e WebView Android. Il monitoraggio può avere ritardo: usare cuffie e spegnerlo se crea eco/fischi.
 - Nel loop di registrazione il passaggio tra una take e la successiva può avere un piccolo stacco dovuto a MediaRecorder.
 - Dati solo locali: prima di disinstallare o cambiare telefono fare il backup completo. Il backup JSON con audio in base64 è più grande degli originali (~+33%).
@@ -62,7 +72,7 @@ npm run build
 npm run preview
 ```
 
-Package Android invariato: `app.sedici.rap`. Versione app 2.1.0; il workflow GitHub imposta `versionCode 4`, `versionName "2.1.0"` e dichiara nel manifest `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`. Capacitor chiede il permesso runtime quando la WebView richiede il microfono.
+Package Android invariato: `app.sedici.rap`. Versione app 2.1.1; il workflow GitHub imposta `versionCode 5`, `versionName "2.1.1"` e dichiara nel manifest `RECORD_AUDIO` + `MODIFY_AUDIO_SETTINGS`. Capacitor chiede il permesso runtime quando la WebView richiede il microfono.
 
 La chiave di firma non sta nel repository. Il workflow usa il secret opzionale `ANDROID_DEBUG_KEYSTORE_B64`; senza secret GitHub genera una chiave debug del runner. Per aggiornare sopra la 1.0.0 senza disinstallare, la firma deve coincidere con quella dell'APK installato: verificare prima della pubblicazione e, in caso contrario, far fare backup completo prima di un'eventuale reinstallazione.
 
@@ -72,10 +82,11 @@ La chiave di firma non sta nel repository. Il workflow usa il secret opzionale `
 - `src/Studio.tsx` — Beat / Scrivi / Registra / Strumenti, player e multitraccia
 - `src/core.ts` — modello, parser testo libero, migrazione, rime, clip, backup v2/v1
 - `src/audio.ts` — mix PCM grezzo/bypass, export WAV/MP3
+- `src/attacks.ts` — timeline reale, riconoscimento beat/voce, ancore manuali/automatiche, snap e metronomo
 - `src/studioFx.ts` — Studio automatico: pitch/nota per nota, tonalità, mix per traccia, master LUFS/limiter, render cacheabile
 - `src/studioFx.test.ts` — test DSP sintetici Auto-Tune/tonalità/mix/master/bypass
 - `src/files.ts` — download/condivisione file nativa
 - `src/db.ts` — IndexedDB v4 (`beats`, `projects`, `versions`, `recordings`)
 - `src/rimario.ts` — inglesismi curati e dataset italiano lazy
-- `src/core.test.ts` — test parser/migrazione/audio/export/backup
-- `screenshots/v21-*.png` — screenshot mobile 390×844 Studio automatico con dati di prova; `screenshots/v2-*.png` — schermate V2
+- `src/core.test.ts`, `src/attacks.test.ts`, `src/audit.test.ts` — parser/migrazione, attacchi, backup/dati corrotti e integrazione Auto-Tune
+- `screenshots/v211-*.png` — screenshot mobile 390×844 attacchi/marker/mappa con dati di prova; `screenshots/v21-*.png` e `v2-*.png` — schermate precedenti

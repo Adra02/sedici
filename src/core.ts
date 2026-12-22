@@ -70,10 +70,77 @@ export function normalizeStudioSettings(input?: Partial<StudioSettings> | null):
     scale: input?.scale && scales.includes(input.scale) ? input.scale : d.scale,
   };
 }
+export type AttackKind = 'beat' | 'voce' | 'gruppo' | 'barra';
+export type AttackOrigin = 'automatico' | 'manuale' | 'predefinito';
+/**
+ * Ancora temporale reale del brano. Il beat può partire molto prima della
+ * strofa: attacco del beat, prima voce, sezioni/gruppi e singole barre sono
+ * quindi indipendenti. Un'ancora manuale o bloccata vince sempre
+ * sull'analisi automatica.
+ */
+export type AttackAnchor = {
+  id: string; kind: AttackKind; time: number; origin: AttackOrigin;
+  confidence: number; locked: boolean;
+  groupIndex?: number; bar?: number; section?: string; label?: string;
+  candidates?: number[];
+};
+export const attackKey = (a: Pick<AttackAnchor, 'kind' | 'groupIndex' | 'bar'>): string =>
+  a.kind === 'gruppo' ? `gruppo:${a.groupIndex ?? 0}`
+    : a.kind === 'barra' ? `barra:${a.bar ?? 0}` : a.kind;
+export function defaultAttacks(offset = 0): AttackAnchor[] {
+  const manual = offset > 0;
+  return [{
+    id: 'attacco-beat', kind: 'beat', time: Math.max(0, offset),
+    origin: manual ? 'manuale' : 'predefinito', confidence: manual ? 1 : 0.25,
+    locked: manual, label: 'Attacco beat / primo 1',
+  }];
+}
+export function normalizeAttacks(input: unknown, offset = 0): AttackAnchor[] {
+  const kinds: AttackKind[] = ['beat', 'voce', 'gruppo', 'barra'];
+  const origins: AttackOrigin[] = ['automatico', 'manuale', 'predefinito'];
+  const byKey = new Map<string, AttackAnchor>();
+  if (Array.isArray(input)) {
+    for (const raw of input) {
+      if (!raw || typeof raw !== 'object') continue;
+      const a = raw as Partial<AttackAnchor>;
+      if (!a.kind || !kinds.includes(a.kind)) continue;
+      const groupIndex = a.kind === 'gruppo' ? Math.max(0, Math.round(Number(a.groupIndex) || 0)) : undefined;
+      const bar = a.kind === 'barra' ? Math.max(1, Math.round(Number(a.bar) || 1)) : undefined;
+      const origin = a.origin && origins.includes(a.origin) ? a.origin : 'predefinito';
+      const anchor: AttackAnchor = {
+        id: typeof a.id === 'string' && a.id ? a.id : `attacco-${attackKey({ kind: a.kind, groupIndex, bar }).replace(':', '-')}`,
+        kind: a.kind, time: Math.max(0, Number.isFinite(Number(a.time)) ? Number(a.time) : 0),
+        origin, confidence: Math.min(1, Math.max(0, Number.isFinite(Number(a.confidence)) ? Number(a.confidence) : 0.25)),
+        locked: a.locked === true || origin === 'manuale', groupIndex, bar,
+        section: typeof a.section === 'string' ? a.section : undefined,
+        label: typeof a.label === 'string' ? a.label : undefined,
+        candidates: Array.isArray(a.candidates)
+          ? [...new Set(a.candidates.map(Number).filter(v => Number.isFinite(v) && v >= 0))].sort((x, y) => x - y).slice(0, 8)
+          : undefined,
+      };
+      const key = attackKey(anchor);
+      const previous = byKey.get(key);
+      // In caso di duplicati vince manuale/bloccata, poi la più sicura.
+      const rank = (x: AttackAnchor) => (x.origin === 'manuale' ? 4 : 0) + (x.locked ? 2 : 0) + x.confidence;
+      if (!previous || rank(anchor) >= rank(previous)) byKey.set(key, anchor);
+    }
+  }
+  if (!byKey.has('beat')) {
+    const fallback = defaultAttacks(offset)[0];
+    byKey.set('beat', fallback);
+  } else if (offset > 0) {
+    // Compatibilità: il vecchio offset era stato impostato a mano come
+    // attacco dell'1; non deve essere perso nella migrazione.
+    const beat = byKey.get('beat')!;
+    if (beat.origin === 'predefinito' && Math.abs(beat.time - offset) > 0.001)
+      byKey.set('beat', { ...beat, time: offset, origin: 'manuale', confidence: 1, locked: true });
+  }
+  return [...byKey.values()].sort((a, b) => a.time - b.time || attackKey(a).localeCompare(attackKey(b)));
+}
 export type Project = {
   id: string; title: string; beatId: string; bpm: number; offset: number; key: string;
   text: string; material: Material; tracks: Track[]; beatVolume: number; beatPan: number;
-  studio: StudioSettings;
+  studio: StudioSettings; attacks: AttackAnchor[];
   createdAt: number; updatedAt: number;
 };
 export type Beat = {
@@ -104,42 +171,98 @@ export function defaultTracks(): Track[] {
   return defs.map(([name, kind], i) => makeTrack(name, kind, i));
 }
 function legacyText(sections?: LegacySection[]): string {
-  if (!sections?.length) return '[Strofa]\n';
-  return sections.map(s => {
-    const groups = (s.quartine ?? []).map(q => {
-      const lines = [...q];
+  if (!Array.isArray(sections) || !sections.length) return '[Strofa]\n';
+  return sections.filter(s => s && typeof s === 'object').map(s => {
+    const quartine = Array.isArray(s.quartine) ? s.quartine : [];
+    const groups = quartine.map(q => {
+      const lines = (Array.isArray(q) ? q : []).map(v => typeof v === 'string' ? v : '');
       while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
       return lines.join('\n');
     }).filter(g => g.trim());
-    return `[${s.name || 'Strofa'}]${groups.length ? `\n${groups.join('\n\n')}` : '\n'}`;
-  }).join('\n\n');
+    const name = typeof s.name === 'string' && s.name.trim() ? s.name.trim() : 'Strofa';
+    return `[${name}]${groups.length ? `\n${groups.join('\n\n')}` : '\n'}`;
+  }).join('\n\n') || '[Strofa]\n';
 }
 const finite = (v: unknown, fallback: number) => Number.isFinite(Number(v)) ? Number(v) : fallback;
 export function normalizeProject(input: LegacyProject): Project {
   const now = Date.now();
-  const tracks = Array.isArray(input.tracks) && input.tracks.length ? input.tracks.filter(t => t && typeof t === 'object').map((t, i) => ({
-    ...makeTrack(t.name || `Traccia ${i + 1}`, TRACK_KINDS.includes(t.kind) ? t.kind : 'Altra voce', i),
-    ...t,
-    volume: Math.min(1.5, Math.max(0, finite(t.volume, 0.9))),
-    pan: Math.min(1, Math.max(-1, finite(t.pan, 0))),
-    clips: Array.isArray(t.clips) ? t.clips.filter(c => c && typeof c.sourceId === 'string').map(c => ({
-      ...c, start: Math.max(0, finite(c.start, 0)), duration: Math.max(0.05, finite(c.duration, 0.05)),
-      sourceStart: Math.max(0, finite(c.sourceStart, 0)), fadeIn: Math.max(0, finite(c.fadeIn, 0)),
-      fadeOut: Math.max(0, finite(c.fadeOut, 0)), active: c.active !== false })) : [],
-  })) : defaultTracks();
+  const safeString = (v: unknown, fallback = '') => typeof v === 'string' ? v : fallback;
+  const seenTrackIds = new Set<string>();
+  const seenClipIds = new Set<string>();
+  const rawTracks = Array.isArray(input.tracks) ? input.tracks.filter(t => t && typeof t === 'object').slice(0, 64) : [];
+  const tracks = rawTracks.length ? rawTracks.map((t, i) => {
+    const kind = TRACK_KINDS.includes(t.kind) ? t.kind : 'Altra voce';
+    let id = typeof t.id === 'string' && t.id ? t.id : uid();
+    if (seenTrackIds.has(id)) id = uid();
+    seenTrackIds.add(id);
+    const clips = (Array.isArray(t.clips) ? t.clips : [])
+      .filter(c => c && typeof c === 'object' && typeof c.sourceId === 'string' && c.sourceId)
+      .slice(0, 1000)
+      .map(c => {
+        let clipId = typeof c.id === 'string' && c.id ? c.id : uid();
+        if (seenClipIds.has(clipId)) clipId = uid();
+        seenClipIds.add(clipId);
+        const duration = Math.min(3600, Math.max(0.05, finite(c.duration, 0.05)));
+        return {
+          id: clipId, sourceId: c.sourceId,
+          name: safeString(c.name, 'Clip'),
+          start: Math.min(86400, Math.max(0, finite(c.start, 0))),
+          duration,
+          sourceStart: Math.min(86400, Math.max(0, finite(c.sourceStart, 0))),
+          fadeIn: Math.min(duration, Math.max(0, finite(c.fadeIn, 0))),
+          fadeOut: Math.min(duration, Math.max(0, finite(c.fadeOut, 0))),
+          takeGroup: typeof c.takeGroup === 'string' ? c.takeGroup : undefined,
+          active: c.active !== false,
+        };
+      });
+    return {
+      id,
+      name: safeString(t.name, `Traccia ${i + 1}`) || `Traccia ${i + 1}`,
+      kind,
+      color: typeof t.color === 'string' && /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : TRACK_COLORS[i % TRACK_COLORS.length],
+      volume: Math.min(1.5, Math.max(0, finite(t.volume, 0.9))),
+      pan: Math.min(1, Math.max(-1, finite(t.pan, 0))),
+      muted: t.muted === true, solo: t.solo === true, clips,
+    };
+  }) : defaultTracks();
+  const attacks = normalizeAttacks(input.attacks, Math.max(0, finite(input.offset, 0)));
+  const materialInput = input.material && typeof input.material === 'object' ? input.material : emptyMaterial();
+  const material = Object.fromEntries(Object.keys(emptyMaterial()).map(key => [
+    key, safeString((materialInput as Record<string, unknown>)[key]),
+  ])) as Material;
+  const createdAt = Number.isFinite(Number(input.createdAt)) ? Number(input.createdAt) : now;
+  const updatedAt = Number.isFinite(Number(input.updatedAt)) ? Number(input.updatedAt) : createdAt;
   return {
-    id: input.id, title: input.title ?? 'Senza titolo', beatId: input.beatId,
-    bpm: Math.min(240, Math.max(40, finite(input.bpm, 140))), offset: Math.max(0, finite(input.offset, 0)), key: input.key ?? '',
+    id: typeof input.id === 'string' && input.id ? input.id : uid(),
+    title: safeString(input.title, 'Senza titolo') || 'Senza titolo',
+    beatId: safeString(input.beatId),
+    bpm: Math.min(240, Math.max(40, finite(input.bpm, 140))),
+    offset: attacks.find(a => a.kind === 'beat')?.time ?? Math.max(0, finite(input.offset, 0)),
+    key: safeString(input.key),
     text: typeof input.text === 'string' ? input.text : legacyText(input.sections),
-    material: { ...emptyMaterial(), ...(input.material ?? {}) }, tracks,
+    material, tracks,
     beatVolume: Math.min(1.5, Math.max(0, finite(input.beatVolume, 0.9))),
     beatPan: Math.min(1, Math.max(-1, finite(input.beatPan, 0))),
     studio: normalizeStudioSettings(input.studio),
-    createdAt: input.createdAt ?? now, updatedAt: input.updatedAt ?? input.createdAt ?? now,
+    attacks, createdAt, updatedAt,
   };
 }
 export function normalizeBeat(b: Beat): Beat {
-  return { ...b, favorite: !!b.favorite, folder: b.folder ?? 'Senza cartella', tags: Array.isArray(b.tags) ? b.tags : [], createdAt: b.createdAt ?? 0 };
+  const peaks = Array.isArray(b.peaks)
+    ? b.peaks.slice(0, 2000).map(v => Math.min(1, Math.max(0, finite(v, 0)))) : [];
+  return {
+    ...b,
+    id: typeof b.id === 'string' && b.id ? b.id : uid(),
+    name: typeof b.name === 'string' && b.name.trim() ? b.name : 'Beat senza nome',
+    duration: Math.max(0, finite(b.duration, 0)),
+    bpm: Math.min(240, Math.max(40, finite(b.bpm, 140))),
+    confidence: Math.min(1, Math.max(0, finite(b.confidence, 0))),
+    peaks: peaks.length ? peaks : [0],
+    favorite: b.favorite === true,
+    folder: typeof b.folder === 'string' && b.folder.trim() ? b.folder : 'Senza cartella',
+    tags: Array.isArray(b.tags) ? b.tags.filter(t => typeof t === 'string').slice(0, 50) : [],
+    createdAt: Number.isFinite(Number(b.createdAt)) ? Number(b.createdAt) : 0,
+  };
 }
 export function duplicateProject(p: Project): Project {
   const now = Date.now();
@@ -286,6 +409,8 @@ export function syllables(line: string) {
   return n;
 }
 export function peaks(x: Float32Array, n = 240) {
+  if (!x.length || !Number.isFinite(n) || n <= 0) return [0];
+  n = Math.min(2000, Math.max(1, Math.floor(n)));
   const size = Math.max(1, Math.floor(x.length / n));
   return Array.from({ length: n }, (_, i) => {
     let m = 0;
@@ -294,7 +419,9 @@ export function peaks(x: Float32Array, n = 240) {
   });
 }
 export function estimateBpm(x: Float32Array, rate: number) {
+  if (!x.length || !Number.isFinite(rate) || rate <= 0) return { bpm: 140, confidence: 0 };
   const hop = 256, frames = Math.floor(x.length / hop);
+  if (frames < 32) return { bpm: 140, confidence: 0 };
   const env = new Float64Array(frames);
   for (let i = 0; i < frames; i++) {
     let e = 0;
@@ -415,7 +542,10 @@ export function splitClip(clip: Clip, at: number): Clip[] {
   ];
 }
 export function trimClip(clip: Clip, edge: 'start' | 'end', delta: number, sourceDuration: number): Clip {
-  if (edge === 'end') return { ...clip, duration: Math.max(0.05, Math.min(sourceDuration - clip.sourceStart, clip.duration + delta)) };
+  if (edge === 'end') {
+    const available = Number.isFinite(sourceDuration) ? Math.max(0.05, sourceDuration - clip.sourceStart) : clip.duration;
+    return { ...clip, duration: Math.max(0.05, Math.min(available, clip.duration + delta)) };
+  }
   const move = Math.max(-clip.sourceStart, -clip.start, Math.min(clip.duration - 0.05, delta));
   return { ...clip, start: Math.max(0, clip.start + move), sourceStart: clip.sourceStart + move, duration: clip.duration - move };
 }
@@ -443,25 +573,64 @@ export async function makeBackup(p: Project, b: Beat, sources: AudioSource[] = [
   return {
     format: 'sedici-backup', version: 2, exportedAt: new Date().toISOString(), project: structuredClone(p),
     beat: { ...beatRest, ...(await encodeBlob(blob)) },
-    sources: await Promise.all(sources.map(async s => { const { blob: sb, ...rest } = s; return { ...rest, ...(await encodeBlob(sb)) }; })),
+    sources: await Promise.all([...new Map(sources.map(s => [s.id, s])).values()].map(async s => { const { blob: sb, ...rest } = s; return { ...rest, ...(await encodeBlob(sb)) }; })),
   };
 }
 export function parseBackup(json: string): { project: Project; beat: Beat; sources: AudioSource[] } {
-  const data = JSON.parse(json) as BackupV2 & { version: number; project: LegacyProject; sources?: BackupV2['sources'] };
-  if (data?.format !== 'sedici-backup' || ![1, 2].includes(data.version) || !data.project || !data.beat?.base64)
+  if (typeof json !== 'string' || json.length > 512 * 1024 * 1024)
+    throw new Error('Backup troppo grande o non leggibile.');
+  let data: BackupV2 & { version: number; project: LegacyProject; sources?: BackupV2['sources'] };
+  try { data = JSON.parse(json); }
+  catch { throw new Error('Questo file non è un backup Sedici valido: JSON non leggibile.'); }
+  if (!data || typeof data !== 'object' || data.format !== 'sedici-backup'
+    || ![1, 2].includes(data.version) || !data.project || typeof data.project !== 'object'
+    || !data.beat || typeof data.beat !== 'object' || typeof data.beat.base64 !== 'string')
     throw new Error('Questo file non è un backup Sedici valido.');
+  const decode = (value: unknown, label: string): Uint8Array => {
+    if (typeof value !== 'string' || !value || value.length > 400 * 1024 * 1024
+      || !/^[A-Za-z0-9+/=\s]+$/.test(value))
+      throw new Error(`Backup non valido: audio ${label} mancante o corrotto.`);
+    try { return base64ToBytes(value.replace(/\s/g, '')); }
+    catch { throw new Error(`Backup non valido: audio ${label} corrotto.`); }
+  };
   const { mime, base64, ...beatRest } = data.beat;
-  const beatBytes = base64ToBytes(base64);
-  const beat = normalizeBeat({ ...beatRest, blob: new Blob([beatBytes.buffer as ArrayBuffer], { type: mime || 'audio/*' }) });
+  const beatBytes = decode(base64, 'del beat');
+  if (!beatBytes.length) throw new Error('Backup non valido: beat vuoto.');
+  const beat = normalizeBeat({
+    ...beatRest,
+    id: typeof beatRest.id === 'string' && beatRest.id ? beatRest.id : uid(),
+    blob: new Blob([beatBytes.buffer as ArrayBuffer], { type: typeof mime === 'string' ? mime : 'audio/*' }),
+  });
   const projectId = uid();
   const sourceIdMap = new Map<string, string>();
-  const sources = (data.sources ?? []).map(s => {
+  const rawSources = data.sources === undefined ? [] : data.sources;
+  if (!Array.isArray(rawSources) || rawSources.length > 2000)
+    throw new Error('Backup non valido: elenco registrazioni corrotto.');
+  const sources = rawSources.map((s, index) => {
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id)
+      throw new Error(`Backup non valido: registrazione ${index + 1} senza identificativo.`);
+    if (sourceIdMap.has(s.id)) throw new Error('Backup non valido: registrazioni duplicate.');
     const { mime: sm, base64: sb, ...rest } = s;
-    const bytes = base64ToBytes(sb); const id = uid(); sourceIdMap.set(s.id, id);
-    return { ...rest, id, projectId, blob: new Blob([bytes.buffer as ArrayBuffer], { type: sm || 'audio/*' }) } as AudioSource;
+    const bytes = decode(sb, `«${typeof rest.name === 'string' ? rest.name : index + 1}»`);
+    if (!bytes.length) throw new Error('Backup non valido: registrazione vuota.');
+    const id = uid(); sourceIdMap.set(s.id, id);
+    return {
+      ...rest, id, projectId,
+      name: typeof rest.name === 'string' && rest.name ? rest.name : `Registrazione ${index + 1}`,
+      duration: Math.max(0, finite(rest.duration, 0)),
+      peaks: Array.isArray(rest.peaks) ? rest.peaks.slice(0, 2000).map(v => Math.min(1, Math.max(0, finite(v, 0)))) : [0],
+      createdAt: Number.isFinite(Number(rest.createdAt)) ? Number(rest.createdAt) : Date.now(),
+      blob: new Blob([bytes.buffer as ArrayBuffer], { type: typeof sm === 'string' ? sm : 'audio/*' }),
+    } as AudioSource;
   });
   const normalized = normalizeProject({ ...data.project, id: projectId, beatId: beat.id, updatedAt: Date.now() });
-  normalized.tracks = normalized.tracks.map(t => ({ ...t, id: uid(), clips: t.clips.map(c => ({ ...c, id: uid(), sourceId: sourceIdMap.get(c.sourceId) ?? c.sourceId })) }));
+  const missing = normalized.tracks.flatMap(t => t.clips)
+    .find(c => !sourceIdMap.has(c.sourceId));
+  if (missing) throw new Error('Backup incompleto: manca una registrazione usata dalle clip.');
+  normalized.tracks = normalized.tracks.map(t => ({
+    ...t, id: uid(),
+    clips: t.clips.map(c => ({ ...c, id: uid(), sourceId: sourceIdMap.get(c.sourceId)! })),
+  }));
   return { project: normalized, beat, sources };
 }
 

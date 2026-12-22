@@ -23,8 +23,10 @@ export type MixOptions = {
 };
 /** Mix grezzo: solo volume, pan, fade, mute/solo e tagli. Nessun effetto o alterazione timbrica. */
 export function mixPcm(opts: MixOptions): Pcm {
-  const sampleRate = opts.sampleRate ?? opts.beat?.sampleRate ?? 44100;
-  const frames = Math.max(1, Math.ceil(opts.duration * sampleRate));
+  const sampleRate = Number.isFinite(opts.sampleRate) && (opts.sampleRate ?? 0) > 0
+    ? opts.sampleRate! : opts.beat?.sampleRate || 44100;
+  const duration = Number.isFinite(opts.duration) ? Math.min(7200, Math.max(0.01, opts.duration)) : 0.01;
+  const frames = Math.max(1, Math.ceil(duration * sampleRate));
   const out: Pcm = { sampleRate, channels: [new Float32Array(frames), new Float32Array(frames)] };
   const add = (pcm: Pcm, start: number, sourceStart: number, duration: number, volume: number, pan: number, fadeIn = 0, fadeOut = 0) => {
     const [gl, gr] = panGains(pan);
@@ -44,7 +46,7 @@ export function mixPcm(opts: MixOptions): Pcm {
     }
   };
   if (opts.includeBeat !== false && !opts.voicesOnly && !opts.onlyTrackId && opts.beat)
-    add(opts.beat, 0, 0, Math.min(opts.duration, pcmDuration(opts.beat)), opts.beatVolume ?? 0.9, opts.beatPan ?? 0);
+    add(opts.beat, 0, 0, Math.min(duration, pcmDuration(opts.beat)), opts.beatVolume ?? 0.9, opts.beatPan ?? 0);
   const anySolo = opts.tracks.some(t => t.solo);
   for (const track of opts.tracks) {
     if (opts.onlyTrackId && track.id !== opts.onlyTrackId) continue;
@@ -58,7 +60,7 @@ export function mixPcm(opts: MixOptions): Pcm {
   return out;
 }
 export function encodeWav(pcm: Pcm): Blob {
-  const frames = pcm.channels[0]?.length ?? 0;
+  const frames = Math.max(1, pcm.channels[0]?.length ?? 0);
   const buffer = new ArrayBuffer(44 + frames * 4);
   const v = new DataView(buffer);
   const str = (off: number, s: string) => [...s].forEach((c, i) => v.setUint8(off + i, c.charCodeAt(0)));
@@ -79,6 +81,8 @@ const toInt16 = (x: Float32Array) => {
   return out;
 };
 export async function encodeMp3(pcm: Pcm, kbps = 192): Promise<Blob> {
+  if (!pcm.channels[0]?.length || !Number.isFinite(pcm.sampleRate) || pcm.sampleRate <= 0)
+    throw new Error('Audio vuoto: niente da codificare in MP3.');
   const mod = await import('@breezystack/lamejs');
   const Mp3Encoder = (mod as unknown as { Mp3Encoder: new (ch: number, rate: number, kbps: number) => { encodeBuffer(l: Int16Array, r: Int16Array): Uint8Array; flush(): Uint8Array } }).Mp3Encoder;
   const encoder = new Mp3Encoder(2, pcm.sampleRate, kbps);
