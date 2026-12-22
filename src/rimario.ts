@@ -1,0 +1,30 @@
+import { buildRhymeIndex, type RhymeEntry } from './core';
+
+/** Inglesismi e termini rap/trap usati in Italia, curati per questo progetto. */
+export const ENGLISH_RAP_WORDS = [
+  'flow','show','slow','glow','bro','go','no','oh','low','snow','blow','grow','know','throw','below','shadow','window','follow','hollow','tomorrow','sorrow',
+  'night','light','right','fight','flight','bright','tight','white','sight','height','mic','like','life','knife','wife','strife','vibe','tribe','dive','alive','survive','drive','five','side','ride','hide','pride','slide','wide','guide','outside','inside','midnight','sunlight','spotlight','highlight','alright','tonight',
+  'game','name','fame','flame','same','shame','blame','claim','frame','aim','pain','rain','chain','brain','train','again','main','plain','sane','lane','gain','stain','vein','remain','explain','complain','contain','refrain','hurricane','champagne','cocaine','insane','domain','campaign',
+  'money','honey','funny','sunny','dummy','mummy','body','party','shorty','shawty','baby','lady','crazy','lazy','shady','daily','maybe','heavy','ready','steady','already','city','pretty','pity','kitty','gritty','dizzy','busy','easy','freezy','breezy','cheesy','greasy',
+  'beat','street','heat','sweet','feet','meet','seat','cheat','repeat','defeat','elite','concrete','complete','discrete','receipt','athlete','backseat','deadbeat','heartbeat',
+  'king','ring','thing','sing','swing','sting','string','bring','spring','bling','wing','young','tongue','hung','sung','among','strong','song','wrong','long','along','belong','throne','alone','stone','phone','zone','bone','tone','known','grown','blown','own','clone','crown','down','town','brown','sound','ground','round','found','bound','pound','around','background','underground','playground',
+  'trap','rap','cap','map','gap','snap','clap','slap','strap','back','black','stack','pack','track','crack','attack','jack','snack','smack','whack','cash','flash','crash','dash','trash','stash','splash','bash','ash','fast','last','past','blast','cast','vast','mask','task','ask','glass','class','pass','gas','bass','mass','grass',
+  'flex','next','text','sex','checks','flexing','texting','stepping','weapon','second','reckon','legend','heaven','seven','eleven','weapon','session','pressure','measure','treasure','pleasure','forever','never','ever','clever','whatever','together','weather','leather','feather','better','letter','center','enter','winter','winner','dinner','sinner','inner','thinner','beginner','spinner',
+  'drip','sip','trip','clip','flip','ship','grip','slip','whip','chip','tip','zip','ice','price','nice','slice','dice','twice','device','advice','sacrifice','paradise','roll','soul','control','goal','hole','whole','cold','gold','hold','fold','sold','bold','old','told','road','load','code','mode','explode','episode','overload',
+  'hype','type','pipe','wipe','stripe','swipe','smoke','joke','broke','woke','coke','choke','spoke','stroke','dope','hope','scope','rope','slope','cope','fashion','passion','action','faction','reaction','satisfaction','attraction','distraction','addiction','fiction','mission','vision','decision','precision','division','collision','television','prison','reason','season','treason','poison','demon','freedom','kingdom','wisdom','random','fandom','phantom','anthem','problem','system','victim','rhythm','album','stadium','medium','premium',
+  'gang','bang','hang','sang','rang',' slang','dang','fang','boomerang','mustang','chain','diamonds','bands','hands','plans','fans','brands','stands','lands','commands','demands','expands','understands','thousands','hundreds','seconds','legends','friends','ends','trends','bends','sends','spends','depends','pretends','defends','extends','weekends','boyfriends','girlfriends',
+  'shawty','shorty','party','body','hottie','naughty','forty','sporty','dirty','thirty','flirty','thirsty','worthy','mercy','jersey','verse','curse','worse','nurse','purse','rehearse','universe','converse','reverse','diverse','adverse','perverse','disperse','immerse','traverse',
+  'hood','good','stood','wood','blood','flood','mud','bud','club','dub','hub','sub','grub','pub','love','above','dove','glove','shove','enough','tough','rough','stuff','bluff','cuff','puff','snuff','hustle','muscle','struggle','trouble','double','bubble','rubble','puzzle','muzzle','fumble','humble','tumble','stumble','crumble','rumble','jumble',
+  'real','feel','deal','steel','wheel','heal','steal','meal','seal','reveal','appeal','ideal','surreal','conceal','ordeal','nightmare','somewhere','nowhere','anywhere','everywhere','despair','repair','prepare','compare','declare','aware','beware','affair','prayer','layer','player','hater','later','greater','paper','vapor','favor','flavor','savior','behavior','major','danger','stranger','anger','hunger','thunder','wonder','under','blunder','plunder','sunder','number','summer','runner','gunner','stunner','corner','former','warmer','performer','transformer','informer','reformer',
+  'check','neck','deck','wreck','spec','tech','respect','protect','connect','direct','select','collect','reject','reflect','inspect','expect','effect','perfect','correct','object','subject','project','suspect','detect','infect','neglect','aspect','prospect','architect','intellect','disconnect','reconnect','overprotect','indirect',
+  'boss','loss','cross','sauce','toss','floss','gloss','across',
+  'yeah','okay','away','today','delay','decay','betray','display','highway','runway','birthday','holiday','yesterday','anyway','someday','doorway','hallway','pathway','gateway','stairway','broadway','subway','freeway','midway','halfway'
+].map(w => w.trim());
+
+export const RIMARIO_SOURCE = 'Parole italiane: pacchetto npm an-array-of-italian-words 1.2.0 (licenza MIT, autore hexapode). Inglesismi rap/trap: lista curata in questo progetto.';
+
+let cache: Promise<RhymeEntry[]> | null = null;
+export function loadRimario(): Promise<RhymeEntry[]> {
+  cache ??= import('an-array-of-italian-words').then(m => buildRhymeIndex(m.default, ENGLISH_RAP_WORDS));
+  return cache;
+}
