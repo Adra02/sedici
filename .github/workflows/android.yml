@@ -31,10 +31,10 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx cap add android
-      - name: Imposta versione Sedici 2.1.0
+      - name: Imposta versione Sedici 2.1.1
         run: |
-          sed -i 's/versionCode 1/versionCode 4/' android/app/build.gradle
-          sed -i 's/versionName "1.0"/versionName "2.1.0"/' android/app/build.gradle
+          sed -i 's/versionCode 1/versionCode 5/' android/app/build.gradle
+          sed -i 's/versionName "1.0"/versionName "2.1.1"/' android/app/build.gradle
           grep -E 'versionCode|versionName|applicationId' android/app/build.gradle
           python3 - <<'PY'
           from pathlib import Path
@@ -62,11 +62,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view v2.1.0 >/dev/null 2>&1 || gh release create v2.1.0 --title "Sedici 2.1.0" --notes "Studio automatico: decidi tu se e dove usare Auto-Tune, anche barra per barra e per tipo traccia. Mix/master separati, preset semplici, bypass grezzo, originali intoccabili."
-          gh release upload v2.1.0 sedici.apk sedici.apk.sha256 --clobber
+          gh release view v2.1.1 >/dev/null 2>&1 || gh release create v2.1.1 --title "Sedici 2.1.1" --notes "Attacchi reali: Sedici riconosce primo 1/drop, prima voce, strofe e ritornelli dopo intro, pause e pickup, con confidenza e correzione manuale sempre disponibile. Audit completo: dati corrotti, backup, microfono, export, cache e mobile rafforzati. Auto-Tune resta dove decidi tu."
+          gh release upload v2.1.1 sedici.apk sedici.apk.sha256 --clobber
       - uses: actions/upload-artifact@v4
         with:
-          name: sedici-v2.1-apk
+          name: sedici-v2.1.1-apk
           path: |
             sedici.apk
             sedici.apk.sha256
