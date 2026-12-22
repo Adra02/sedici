@@ -138,8 +138,10 @@ jobs:
           if 'abiFilters' not in text:
               text = text.replace('versionName "2.2.1"', 'versionName "2.2.1"\n        ndk { abiFilters "arm64-v8a" }', 1)
           if 'noCompress' not in text:
-              text = text.replace('buildTypes {', 'androidResources { noCompress "onnx", "mdl", "fst" }\n    buildTypes {', 1)
-          for marker in ('vosk-android','onnxruntime-android','abiFilters "arm64-v8a"','noCompress'):
+              text = text.replace('buildTypes {', 'androidResources { noCompress "onnx", "mdl", "fst" }\n    signingConfigs {\n        release {\n            storeFile file(System.getProperty("user.home") + "/.android/debug.keystore")\n            storePassword "android"\n            keyAlias "androiddebugkey"\n            keyPassword "android"\n        }\n    }\n    buildTypes {', 1)
+          if 'signingConfig signingConfigs.release' not in text:
+              text = text.replace('release {', 'release {\n            signingConfig signingConfigs.release\n            debuggable false\n            minifyEnabled false\n            shrinkResources false', 1)
+          for marker in ('vosk-android','onnxruntime-android','abiFilters "arm64-v8a"','noCompress','signingConfig signingConfigs.release','debuggable false'):
               if marker not in text: raise SystemExit(f'Patch Gradle incompleta: manca {marker}')
           if 'x86_64' in text: raise SystemExit('ABI x86_64 non deve entrare nell APK telefono')
           gradle.write_text(text)
@@ -252,23 +254,23 @@ jobs:
         run: npx --yes @capacitor/assets@3.0.5 generate --android
       - run: npx cap sync android
       - name: Costruisci APK
-        run: cd android && ./gradlew assembleDebug
+        run: cd android && ./gradlew assembleRelease
       - name: Verifica APK
         run: |
-          test -s android/app/build/outputs/apk/debug/app-debug.apk
-          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E 'assets/model-it/am/final.mdl|assets/separation/UVR-MDX-NET-Voc_FT.onnx|lib/arm64-v8a/'
-          if unzip -Z1 android/app/build/outputs/apk/debug/app-debug.apk | grep -q '^lib/x86_64/'; then echo 'ERRORE: APK contiene x86_64'; exit 1; fi
-          unzip -p android/app/build/outputs/apk/debug/app-debug.apk assets/separation/UVR-MDX-NET-Voc_FT.onnx > /tmp/mdx-in-apk.onnx
+          test -s android/app/build/outputs/apk/release/app-release.apk
+          unzip -l android/app/build/outputs/apk/release/app-release.apk | grep -E 'assets/model-it/am/final.mdl|assets/separation/UVR-MDX-NET-Voc_FT.onnx|lib/arm64-v8a/'
+          if unzip -Z1 android/app/build/outputs/apk/release/app-release.apk | grep -q '^lib/x86_64/'; then echo 'ERRORE: APK contiene x86_64'; exit 1; fi
+          unzip -p android/app/build/outputs/apk/release/app-release.apk assets/separation/UVR-MDX-NET-Voc_FT.onnx > /tmp/mdx-in-apk.onnx
           echo "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111  /tmp/mdx-in-apk.onnx" | sha256sum -c -
           for plugin in SediciAlignmentPlugin SediciSeparationPlugin SediciSharePlugin; do
-            found=0; for dex in $(unzip -Z1 android/app/build/outputs/apk/debug/app-debug.apk 'classes*.dex'); do unzip -p android/app/build/outputs/apk/debug/app-debug.apk "$dex" > /tmp/classes.dex; grep -a -q "$plugin" /tmp/classes.dex && found=1; done
+            found=0; for dex in $(unzip -Z1 android/app/build/outputs/apk/release/app-release.apk 'classes*.dex'); do unzip -p android/app/build/outputs/apk/release/app-release.apk "$dex" > /tmp/classes.dex; grep -a -q "$plugin" /tmp/classes.dex && found=1; done
             test "$found" = 1 || { echo "ERRORE: $plugin assente dai dex"; exit 1; }
           done
           # Share intent: plugin compilato nel dex e intent-filter audio nel
           # manifest unito dell'APK (non solo in quello sorgente).
           share_in_dex=0
-          for dex in $(unzip -Z1 android/app/build/outputs/apk/debug/app-debug.apk 'classes*.dex'); do
-            unzip -p android/app/build/outputs/apk/debug/app-debug.apk "$dex" > /tmp/classes.dex
+          for dex in $(unzip -Z1 android/app/build/outputs/apk/release/app-release.apk 'classes*.dex'); do
+            unzip -p android/app/build/outputs/apk/release/app-release.apk "$dex" > /tmp/classes.dex
             if grep -a -q 'SediciSharePlugin' /tmp/classes.dex; then
               share_in_dex=1
               echo "SediciSharePlugin trovato in $dex"
@@ -281,7 +283,7 @@ jobs:
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           AAPT2=$(ls "$SDK_ROOT"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
           test -n "$AAPT2"
-          "$AAPT2" dump xmltree android/app/build/outputs/apk/debug/app-debug.apk --file AndroidManifest.xml > /tmp/merged-manifest.txt
+          "$AAPT2" dump xmltree android/app/build/outputs/apk/release/app-release.apk --file AndroidManifest.xml > /tmp/merged-manifest.txt
           grep -q '"android.intent.action.SEND"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "android.intent.action.SEND"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
           grep -q '"android.intent.action.SEND_MULTIPLE"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "android.intent.action.SEND_MULTIPLE"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
           grep -q '"android.intent.category.DEFAULT"' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: manca "android.intent.category.DEFAULT"'; grep -E 'intent|mimeType|launchMode' /tmp/merged-manifest.txt || true; exit 1; }
@@ -291,21 +293,21 @@ jobs:
           grep -q 'android.permission.RECORD_AUDIO' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: RECORD_AUDIO assente'; exit 1; }
           grep -q 'android.permission.MODIFY_AUDIO_SETTINGS' /tmp/merged-manifest.txt || { echo 'ERRORE manifest APK: MODIFY_AUDIO_SETTINGS assente'; exit 1; }
           echo "Share intent audio presente nell'APK"
-          "$AAPT2" dump badging android/app/build/outputs/apk/debug/app-debug.apk > /tmp/badging.txt
+          "$AAPT2" dump badging android/app/build/outputs/apk/release/app-release.apk > /tmp/badging.txt
           grep -q "package: name='app.sedici.rap' versionCode='7' versionName='2.2.1'" /tmp/badging.txt || { echo 'ERRORE APK: package/versionCode/versionName non  app.sedici.rap/7/2.2.1'; cat /tmp/badging.txt; exit 1; }
           grep -q "application-label:'ZENO'" /tmp/badging.txt || { echo 'ERRORE APK: label ZENO assente'; cat /tmp/badging.txt; exit 1; }
           grep -Eq "application: label='ZENO' icon='res/[^']+'" /tmp/badging.txt || { echo 'ERRORE APK: icona applicazione assente'; cat /tmp/badging.txt; exit 1; }
           if grep -q 'android:debuggable.*true' /tmp/merged-manifest.txt; then echo 'ERRORE APK: debuggable=true'; exit 1; fi
-          unzip -Z1 android/app/build/outputs/apk/debug/app-debug.apk > /tmp/apk-files.txt
+          unzip -Z1 android/app/build/outputs/apk/release/app-release.apk > /tmp/apk-files.txt
           for required in assets/model-it/am/final.mdl assets/model-it/graph/HCLr.fst assets/model-it/graph/Gr.fst assets/separation/UVR-MDX-NET-Voc_FT.onnx assets/licenses/THIRD_PARTY_LICENSES.md; do
             grep -qx "$required" /tmp/apk-files.txt || { echo "ERRORE APK: manca $required"; exit 1; }
           done
           if grep -qx 'assets/model-it/graph/words.txt' /tmp/apk-files.txt; then echo 'Nota: words.txt presente nel modello Vosk'; else echo 'Nota verificata: words.txt assente nel modello Vosk italiano; OOV gestito con [unk]/copertura'; fi
           APKSIGNER=$(ls "$SDK_ROOT"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
           test -n "$APKSIGNER"
-          "$APKSIGNER" verify --verbose --print-certs android/app/build/outputs/apk/debug/app-debug.apk | tee /tmp/apksigner.txt
+          "$APKSIGNER" verify --verbose --print-certs android/app/build/outputs/apk/release/app-release.apk | tee /tmp/apksigner.txt
           grep -q 'Verifies' /tmp/apksigner.txt || { echo 'ERRORE APK: firma non verificata'; exit 1; }
-          cp android/app/build/outputs/apk/debug/app-debug.apk zeno.apk
+          cp android/app/build/outputs/apk/release/app-release.apk zeno.apk
           sha256sum zeno.apk | tee zeno.apk.sha256
           ls -lh zeno.apk
       - name: Pubblica APK nella release
