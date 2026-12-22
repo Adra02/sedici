@@ -7,6 +7,8 @@ import { analyzeVoicePhrases, type VoicePhrase } from './attacks';
 import type { Pcm } from './audio';
 
 export type AsrWord = { word: string; start: number; end: number; conf: number };
+// Vosk/worker legacy possono usare text/confidence: mai fidarsi del JSON grezzo.
+export type RawAsrWord = Partial<AsrWord> & { text?: unknown; confidence?: unknown };
 export type PronunciationEntry = {
   word: string; heardAs: string[]; count: number; updatedAt: number;
 };
@@ -85,11 +87,13 @@ const NUMBER_WORDS: Record<string, string> = {
   '6': 'sei', '7': 'sette', '8': 'otto', '9': 'nove', '10': 'dieci',
   '16': 'sedici', '100': 'cento', '1000': 'mille',
 };
-export function normalizeWord(word: string): string {
-  return word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+export function normalizeWord(word: unknown): string {
+  if (typeof word !== 'string' && typeof word !== 'number') return '';
+  return String(word).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[’‘`]/g, "'").replace(/[^a-z0-9']/g, '').replace(/^'+|'+$/g, '');
 }
-export function tokenizeLine(text: string): string[] {
+export function tokenizeLine(text: unknown): string[] {
+  if (typeof text !== 'string') return [];
   return text.replace(/[’‘`]/g, "'").split(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9']+/)
     .flatMap(raw => {
       const w = normalizeWord(raw);
@@ -108,7 +112,7 @@ const ENGLISH_HEARD: Record<string, string[]> = {
   night: ['nait', 'night'], life: ['laif', 'life'], love: ['lav', 'love'],
   street: ['strit', 'street'], block: ['bloc', 'block'], boss: ['bos', 'boss'],
 };
-function phoneticKey(word: string): string {
+function phoneticKey(word: unknown): string {
   return normalizeWord(word)
     .replace(/ch/g, 'k').replace(/gh/g, 'g').replace(/gn/g, 'n')
     .replace(/sc([ei])/g, 's$1').replace(/([aeiou])h/g, '$1')
@@ -126,7 +130,7 @@ function editSimilarity(a: string, b: string): number {
   }
   return clamp01(1 - dp[a.length][b.length] / Math.max(a.length, b.length));
 }
-export function wordSimilarity(expected: string, heard: string, training?: VoiceTrainingProfile): number {
+export function wordSimilarity(expected: unknown, heard: unknown, training?: VoiceTrainingProfile): number {
   const e = normalizeWord(expected); const h = normalizeWord(heard);
   if (!e || !h || h === '[unk]' || h === 'unk') return 0;
   if (e === h) return 1;
@@ -257,11 +261,11 @@ function phraseNear(phrases: VoicePhrase[], time: number, tolerance = 0.45): Voi
 }
 
 export type AlignmentInput = {
-  parsed: ParsedLyrics; target: RecordTarget; asrWords: AsrWord[];
+  parsed: ParsedLyrics; target: RecordTarget; asrWords: RawAsrWord[];
   clipStart: number; clipDuration: number; sourceStart?: number;
   bpm: number; beatAttack?: number; voicePcm?: Pcm;
   training?: VoiceTrainingProfile; engine?: string; model?: string;
-  unknownWords?: string[];
+  unknownWords?: unknown[];
 };
 
 /**
@@ -272,22 +276,25 @@ export type AlignmentInput = {
 export function forcedAlignTake(input: AlignmentInput): TakeAlignment {
   const expected = expectedTokens(input.parsed, input.target);
   const sourceStart = input.sourceStart ?? 0;
-  const asr = input.asrWords
-    .filter(w => Number.isFinite(w.start) && Number.isFinite(w.end) && w.end >= w.start)
+  const asr = (Array.isArray(input.asrWords) ? input.asrWords : [])
+    .filter(w => w && typeof w === 'object' && Number.isFinite(Number(w.start)) && Number.isFinite(Number(w.end)) && Number(w.end) >= Number(w.start))
     .map(w => ({
-      word: w.word, conf: clamp01(w.conf),
-      start: input.clipStart + Math.max(0, w.start - sourceStart),
-      end: input.clipStart + Math.max(0, w.end - sourceStart),
+      word: typeof w.word === 'string' ? w.word : typeof w.text === 'string' ? w.text : '',
+      conf: clamp01(Number(w.conf ?? w.confidence)),
+      start: input.clipStart + Math.max(0, Number(w.start) - sourceStart),
+      end: input.clipStart + Math.max(0, Number(w.end) - sourceStart),
     }))
+    .filter(w => normalizeWord(w.word))
     .filter(w => w.end >= input.clipStart - 0.05 && w.start <= input.clipStart + input.clipDuration + 0.05)
     .sort((a, b) => a.start - b.start);
   const phrases = input.voicePcm ? analyzeVoicePhrases(input.voicePcm).phrases.map(p => ({
     ...p, start: input.clipStart + Math.max(0, p.start - sourceStart),
     end: input.clipStart + Math.max(0, p.end - sourceStart),
   })) : [];
-  const { matches } = alignTokens(expected, asr, input.training);
+  const training = input.training ? normalizeVoiceTraining(input.training) : undefined;
+  const { matches } = alignTokens(expected, asr, training);
   const barSec = barSeconds(input.bpm);
-  const pace = median(input.training?.syllablesPerSecond ?? []) || 5.2;
+  const pace = median(training?.syllablesPerSecond ?? []) || 5.2;
   const bars: AlignedBar[] = [];
   const allConflicts: string[] = [];
 
@@ -332,7 +339,7 @@ export function forcedAlignTake(input: AlignmentInput): TakeAlignment {
       Math.max(1, syllables(line?.text ?? '')) / Math.max(2.5, pace)));
     if (!matchedWords.length) {
       const previous = bars[bars.length - 1];
-      start = previous ? previous.end + median(input.training?.pauseSeconds ?? []) : input.clipStart;
+      start = previous ? previous.end + median(training?.pauseSeconds ?? []) : input.clipStart;
       end = start + expectedDuration;
       conflicts.push('Nessuna parola della barra riconosciuta: non assegno in automatico');
     } else {
@@ -401,7 +408,7 @@ export function forcedAlignTake(input: AlignmentInput): TakeAlignment {
     conflicts: allConflicts,
     recognizedWords: bars.reduce((s, b) => s + b.words.filter(w => w.matched).length, 0),
     expectedWords: expected.length,
-    unknownWords: [...new Set([...(input.unknownWords ?? []), ...(asr.some(w => normalizeWord(w.word) === 'unk' || w.word === '[unk]') ? bars.flatMap(b => b.words.filter(w => !w.matched).map(w => w.text)) : [])])].slice(0, 100),
+    unknownWords: [...new Set([...(Array.isArray(input.unknownWords) ? input.unknownWords.filter((x): x is string => typeof x === 'string') : []), ...(asr.some(w => normalizeWord(w.word) === 'unk' || w.word === '[unk]') ? bars.flatMap(b => b.words.filter(w => !w.matched).map(w => w.text)) : [])])].slice(0, 100),
   };
 }
 

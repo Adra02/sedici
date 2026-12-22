@@ -35,7 +35,7 @@ try{
   const page=await list({prefix:`jobs/${jobId}/input/`,limit:1000});
   const parts=page.blobs.sort((a,b)=>a.pathname.localeCompare(b.pathname));
   if(parts.length!==state.chunks) throw new Error(`Upload incompleto: ${parts.length}/${state.chunks} blocchi`);
-  const inputPath=path.join(dir,'input'+path.extname(state.filename||'.audio'));
+  const inputPath=path.join(dir,'input'+path.extname(typeof state.filename === 'string' ? state.filename : '.audio'));
   const out=fs.createWriteStream(inputPath);
   for(const part of parts){out.write(await blobBuffer(part.pathname));}
   await new Promise(r=>out.end(r));
@@ -46,9 +46,9 @@ try{
   const separate=state.settings?.production?.separate!==false;
   if(separate){
     const model=process.env.ZENO_MDX_MODEL||path.join(process.cwd(),'models/UVR-MDX-NET-Voc_FT.onnx');
-    await run('python3',['online/worker/separate.py',path.join(dir,'original.wav'),model,path.join(dir,'vocals.wav'),path.join(dir,'beat.wav'),'--quality',state.settings?.quality||'professionale']);
+    await run('python3',['online/worker/separate.py',path.join(dir,'original.wav'),model,path.join(dir,'vocals.wav'),path.join(dir,'beat.wav'),'--quality',state.settings?.quality==='rapida'?'rapida':'professionale']);
   }
-  if(separate && state.lyrics?.trim()){
+  if(separate && typeof state.lyrics === 'string' && state.lyrics.trim()){
     fs.writeFileSync(path.join(dir,'lyrics.txt'),state.lyrics);
     await run('ffmpeg',['-y','-v','error','-i',path.join(dir,'vocals.wav'),'-ar','16000','-ac','1','-c:a','pcm_s16le',path.join(dir,'vocals16.wav')]);
     const vosk=process.env.ZENO_VOSK_MODEL||path.join(process.cwd(),'models/vosk-model-small-it-0.22');

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { estimateBpm, makeTrack, parseLyrics, uid } from '../../src/core';
 import { encodeWav, pcmDuration, type Pcm } from '../../src/audio';
-import { makeRemixProject, separationMetrics, type RemixSettings } from '../../src/separation';
+import { makeRemixProject, normalizeRemixSettings, separationMetrics } from '../../src/separation';
 import { proposeAutomaticAttacks } from '../../src/attacks';
 import { applyAlignmentToAttacks, forcedAlignTake, targetForBars } from '../../src/alignment';
 import { detectKey, renderStudioMix } from '../../src/studioFx';
@@ -31,8 +31,8 @@ async function writeWav(name: string, pcm: Pcm) {
   fs.writeFileSync(path.join(dir, name), Buffer.from(await encodeWav(pcm).arrayBuffer()));
 }
 const state = readJson('state.json');
-const settings = state.settings as RemixSettings;
-const lyrics = state.lyrics || '', keyText = state.keyText || '';
+const settings = normalizeRemixSettings(state?.settings);
+const lyrics = typeof state.lyrics === 'string' ? state.lyrics : '', keyText = typeof state.keyText === 'string' ? state.keyText : '';
 const original = readWav(path.join(dir, 'original.wav'));
 const separated = settings.production.separate;
 const vocals = separated ? readWav(path.join(dir, 'vocals.wav')) : { sampleRate: 44100, channels: [new Float32Array(0), new Float32Array(0)] };
@@ -44,15 +44,15 @@ const bpmInfo = estimateBpm(monoBeat, beat.sampleRate), bpm = Math.round(bpmInfo
 const parsed = parseLyrics(lyrics);
 const sourceId = uid();
 const target = parsed.bars ? targetForBars(parsed, parsed.groups.flatMap(g => Array.from({length:g.endBar-g.startBar+1},(_,i)=>g.startBar+i)), 'utente') : undefined;
-let project = makeRemixProject({ title: state.filename.replace(/\.[^.]+$/,'') + ' · remix ZENO', beatId:'remix-temporaneo', sourceId, duration, bpm, keyText, lyrics, settings, target });
+let project = makeRemixProject({ title: (typeof state.filename === 'string' && state.filename ? state.filename : 'demo').replace(/\.[^.]+$/,'') + ' · remix ZENO', beatId:'remix-temporaneo', sourceId, duration, bpm, keyText, lyrics, settings, target });
 const proposed = proposeAutomaticAttacks({ project, parsed, beatPcm: beat, voices:[{pcm:vocals,clipStart:0,sourceStart:0,duration,trackKind:'Voce principale'}] });
 project = { ...project, attacks: proposed.anchors };
 const notes = [...proposed.notes];
 let alignment: any;
 const needsAlignment = separated && parsed.bars && target && ((settings.autotuneEnabled && settings.autotuneScope !== 'tutto') || settings.production.doubles || settings.production.sporche || settings.production.harmonies);
 if (needsAlignment && fs.existsSync(path.join(dir,'recognized.json'))) {
-  const rec = readJson('recognized.json');
-  alignment = forcedAlignTake({ parsed, target, asrWords: rec.words || [], clipStart:0, clipDuration:duration, bpm, beatAttack:proposed.beat.time, voicePcm:vocals, engine:rec.engine||'Vosk online', model:rec.model||'vosk-model-small-it-0.22', unknownWords:rec.unknownWords||[] });
+  const recRaw = readJson('recognized.json'); const rec = recRaw && typeof recRaw === 'object' ? recRaw : {};
+  alignment = forcedAlignTake({ parsed, target, asrWords: Array.isArray(rec.words) ? rec.words : [], clipStart:0, clipDuration:duration, bpm, beatAttack:proposed.beat.time, voicePcm:vocals, engine:typeof rec.engine==='string'?rec.engine:'Vosk online', model:typeof rec.model==='string'?rec.model:'vosk-model-small-it-0.22', unknownWords:Array.isArray(rec.unknownWords)?rec.unknownWords:[] });
   if (alignment.status === 'da-confermare' && settings.autotuneEnabled && settings.autotuneScope !== 'tutto')
     throw new Error('CONFIRM_ALIGNMENT: controlla le barre in ZENO prima di mettere Auto-Tune sulle zone scelte.');
   project = makeRemixProject({ title:project.title, beatId:project.beatId, sourceId, duration, bpm, keyText, lyrics, settings, attacks:applyAlignmentToAttacks(project.attacks,parsed,alignment), target, alignment });

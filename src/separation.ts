@@ -31,6 +31,23 @@ export const defaultRemixSettings = (): RemixSettings => ({
   doubler: true, production: defaultProductionSettings(true),
 });
 
+export function normalizeRemixSettings(input: unknown): RemixSettings {
+  const d = defaultRemixSettings();
+  const x = input && typeof input === 'object' ? input as Partial<RemixSettings> : {};
+  const num = (v: unknown, fallback: number, min: number, max: number) =>
+    Number.isFinite(Number(v)) ? clamp(Number(v), min, max) : fallback;
+  return {
+    quality: x.quality === 'rapida' ? 'rapida' : 'professionale',
+    preset: ['naturale','professionale','trap'].includes(String(x.preset)) ? x.preset as StudioPreset : d.preset,
+    autotuneEnabled: typeof x.autotuneEnabled === 'boolean' ? x.autotuneEnabled : d.autotuneEnabled,
+    autotuneScope: ['tutto','ritornello','strofe','personalizzato','nessuna'].includes(String(x.autotuneScope)) ? x.autotuneScope as AutotuneScope : d.autotuneScope,
+    tuneAmount: num(x.tuneAmount,d.tuneAmount,0,1), tuneSpeed: num(x.tuneSpeed,d.tuneSpeed,0,1),
+    mixMaster: num(x.mixMaster,d.mixMaster,0,1), space: num(x.space,d.space,0,1),
+    voiceBalance: num(x.voiceBalance,d.voiceBalance,0,2), beatBalance: num(x.beatBalance,d.beatBalance,0,2),
+    doubler: typeof x.doubler === 'boolean' ? x.doubler : d.doubler,
+    production: normalizeProductionSettings(x.production && typeof x.production === 'object' ? x.production : undefined, true),
+  };
+}
 export type SeparationMetrics = {
   vocalEnergyRatio: number; beatEnergyRatio: number; correlation: number;
   reconstructionError: number; vocalPeak: number; beatPeak: number;

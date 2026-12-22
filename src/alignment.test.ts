@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { normalizeProject, parseLyrics } from './core';
 import {
   applyAlignmentToAttacks, confirmAlignment, defaultRecordTarget, emptyVoiceTraining,
-  forcedAlignTake, grammarForTarget, learnFromConfirmedAlignment, parseVoiceTraining,
+  forcedAlignTake, grammarForTarget, learnFromConfirmedAlignment, normalizeWord, parseVoiceTraining,
   targetForBars, targetMatchesParsed, wordSimilarity, type AsrWord,
 } from './alignment';
 import { buildTimeline } from './attacks';
@@ -63,6 +63,27 @@ describe('forced alignment testo noto', () => {
     const timeline = buildTimeline(parsed, 120, attacks, 2, result.bars);
     expect(timeline.bars[0].start).toBeCloseTo(18, 1);
     expect(timeline.bars[6].start).toBeCloseTo(33, 1);
+  });
+
+  test('regressione Piano piano: Vosk legacy text/confidence e token malformati non crashano', () => {
+    const parsed = parseLyrics('[Ritornello]\npiano piano senza fretta');
+    const target = targetForBars(parsed, [1]);
+    const legacy = [
+      { text: 'piano', start: 1, end: 1.3, confidence: 0.95 },
+      { text: 'piano', start: 1.35, end: 1.65, confidence: 0.94 },
+      { word: undefined, start: 1.7, end: 1.8, conf: 0.9 },
+      { word: null, text: 'senza', start: 1.85, end: 2.1, confidence: '0.93' },
+      { word: 123, start: 2.15, end: 2.2, conf: null },
+      null, undefined, { text: { bad: true }, start: 'x', end: 2.4 },
+      { text: 'fretta', start: 2.45, end: 2.8, confidence: 0.92 },
+    ] as never[];
+    expect(normalizeWord(undefined)).toBe('');
+    expect(wordSimilarity('piano', undefined as never)).toBe(0);
+    const result = forcedAlignTake({ parsed, target, asrWords: legacy, clipStart: 0, clipDuration: 4,
+      bpm: 120, voicePcm: voicePcm([[1, 2.8]], 4), unknownWords: [undefined, null, 42, 'ok'] as never[] });
+    expect(result.bars[0].coverage).toBe(1);
+    expect(result.bars[0].words.map(w => w.heard)).toEqual(['piano', 'piano', 'senza', 'fretta']);
+    expect(result.unknownWords).toContain('ok');
   });
 
   test('target parziale e pickup: collega solo barre scelte', () => {

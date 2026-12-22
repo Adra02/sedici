@@ -455,7 +455,8 @@ export type LyricGroup = {
 };
 export type ParsedLyrics = { lines: LyricLine[]; groups: LyricGroup[]; bars: number; sections: string[] };
 const SECTION_RE = /^(intro|strofa|ritornello|bridge|outro|pre[-\s]?ritornello|hook|verse|chorus)(\s*\d+)?\s*:?$/i;
-export function headingName(raw: string): string | null {
+export function headingName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
   const line = raw.trim();
   const bracket = line.match(/^\[(.+)\]$/);
   if (bracket?.[1]?.trim() && SECTION_RE.test(bracket[1].trim())) return bracket[1].trim();
@@ -466,8 +467,8 @@ export function groupLabel(n: number): string {
   return ({ 1: 'Singola', 2: 'Coppia', 3: 'Terzina', 4: 'Quartina', 5: 'Gruppo da 5 barre', 6: 'Sestina', 7: 'Gruppo da 7 barre', 8: 'Ottava' } as Record<number, string>)[n]
     ?? `Gruppo da ${n} barre`;
 }
-export function parseLyrics(text: string): ParsedLyrics {
-  const rawLines = text.replace(/\r\n?/g, '\n').split('\n');
+export function parseLyrics(text: unknown): ParsedLyrics {
+  const rawLines = (typeof text === 'string' ? text : '').replace(/\r\n?/g, '\n').split('\n');
   const lines: LyricLine[] = []; const groups: LyricGroup[] = []; const sections: string[] = [];
   let section = 'Testo'; let bar = 0; let current: LyricGroup | null = null;
   const close = () => { if (current) { current.label = groupLabel(current.lines.length); current.endBar = current.lines.at(-1)!.barNumber; groups.push(current); current = null; } };
@@ -492,8 +493,8 @@ export function parseLyrics(text: string): ParsedLyrics {
   return { lines, groups, bars: bar, sections: detectedSections.length ? detectedSections : sections };
 }
 
-function normalizedLyricLine(text: string): string {
-  return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+function normalizedLyricLine(text: unknown): string {
+  return (typeof text === 'string' ? text : '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[’‘`]/g, "'").replace(/[^a-z0-9']+/g, ' ').trim().replace(/\s+/g, ' ');
 }
 
@@ -578,9 +579,9 @@ export function replaceLastWordOnLine(text: string, lineIndex: number, word: str
   return lines.join('\n');
 }
 
-export function syllables(line: string) {
+export function syllables(line: unknown) {
   let n = 0;
-  for (const g of line.toLowerCase().match(/[aeiouàèéìíòóùúy]+/g) ?? [])
+  for (const g of (typeof line === 'string' ? line : '').toLowerCase().match(/[aeiouàèéìíòóùúy]+/g) ?? [])
     n += 1 + (g.match(/[aeoàèéòóìù](?=[aeoàèéòóìù])/g)?.length ?? 0);
   return n;
 }
@@ -621,9 +622,9 @@ export function estimateBpm(x: Float32Array, rate: number) {
 }
 
 /* ---------------- Rime per suono approssimato ---------------- */
-export const cleanWord = (w: string) => w.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z'-]/g, '').replace(/^'+|'+$/g, '');
-export const lastWord = (line: string) => cleanWord(line.trim().split(/\s+/).pop() ?? '');
-export function phonetic(word: string, english = false): string {
+export const cleanWord = (w: unknown) => (typeof w === 'string' || typeof w === 'number' ? String(w) : '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z'-]/g, '').replace(/^'+|'+$/g, '');
+export const lastWord = (line: unknown) => cleanWord((typeof line === 'string' ? line : '').trim().split(/\s+/).pop() ?? '');
+export function phonetic(word: unknown, english = false): string {
   let w = cleanWord(word).replace(/[-']/g, '');
   if (!w) return '';
   if (english) {
@@ -643,14 +644,14 @@ export function phonetic(word: string, english = false): string {
   return w.replace(/(.)\1+/g, '$1');
 }
 const VOWELS = 'aeiouAEOUY';
-export function rhymeKey(word: string, english = false): string {
+export function rhymeKey(word: unknown, english = false): string {
   const p = phonetic(word, english); const groups: number[] = [];
   for (let i = 0; i < p.length; i++) if (VOWELS.includes(p[i]) && !VOWELS.includes(p[i - 1] ?? '')) groups.push(i);
   if (!groups.length) return p;
   return p.slice(groups.length >= 2 ? groups[groups.length - 2] : groups[0]);
 }
-export const rhyme = (line: string) => rhymeKey(lastWord(line));
-export const assonanceKey = (word: string, english = false) => rhymeKey(word, english).replace(/[^aeiouAEOUY]/g, '');
+export const rhyme = (line: unknown) => rhymeKey(lastWord(line));
+export const assonanceKey = (word: unknown, english = false) => rhymeKey(word, english).replace(/[^aeiouAEOUY]/g, '');
 export type RhymeEntry = { word: string; english: boolean; syllables: number; key: string; assonance: string };
 export function buildRhymeIndex(italian: string[], english: string[]): RhymeEntry[] {
   const seen = new Set<string>(); const out: RhymeEntry[] = [];

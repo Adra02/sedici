@@ -5,7 +5,18 @@ export default async function handler(req,res){
   const id=req.query.id; const state=await loadState(id);
   if(!state||state.expiresAt<Date.now()) return json(res,404,{error:'Lavoro non trovato o scaduto'});
   const action=req.query.action||'';
-  if(req.method==='GET'&&!action) return json(res,200,publicState(state));
+  if(req.method==='GET'&&!action){
+    if(state.status!=='done'){
+      const page=await list({prefix:`jobs/${id}/output/`,limit:100}).catch(()=>({blobs:[]}));
+      const names=new Set(page.blobs.map(b=>b.pathname));
+      if(names.has(`jobs/${id}/output/final.wav`)&&names.has(`jobs/${id}/output/meta.json`)){
+        const map={final:'final.wav',meta:'meta.json',vocals:'stem-vocals.wav',beat:'stem-beat.wav',doppie:'stem-doppie.wav',sporche:'stem-sporche.wav',armonie:'stem-armonie.wav'};
+        state.outputs=Object.fromEntries(Object.entries(map).filter(([,n])=>names.has(`jobs/${id}/output/${n}`)).map(([k,n])=>[k,`jobs/${id}/output/${n}`]));
+        state.status='done';state.ratio=1;state.phase='Traccia pronta da scaricare';state.updatedAt=Date.now();
+      }
+    }
+    return json(res,200,publicState(state));
+  }
   if(req.method==='POST'&&action==='chunk'){
     if(state.status!=='upload') return json(res,409,{error:'Produzione già avviata'});
     const n=Number(req.query.n); if(!Number.isInteger(n)||n<0||n>=state.chunks) return json(res,400,{error:'Blocco non valido'});
@@ -31,7 +42,8 @@ export default async function handler(req,res){
   }
   if(req.method==='GET'&&action==='download'){
     const kind=String(req.query.kind||'final');
-    const path=state.outputs?.[kind]; if(!path) return json(res,404,{error:'File non pronto'});
+    const map={final:'final.wav',meta:'meta.json',vocals:'stem-vocals.wav',beat:'stem-beat.wav',doppie:'stem-doppie.wav',sporche:'stem-sporche.wav',armonie:'stem-armonie.wav'};
+    const path=state.outputs?.[kind]||(map[kind]?`jobs/${id}/output/${map[kind]}`:null); if(!path) return json(res,404,{error:'File non pronto'});
     const r=await get(path,{access:'private'}); if(!r?.stream) return json(res,404,{error:'File scaduto'});
     cors(res);res.statusCode=200;res.setHeader('content-type',kind==='meta'?'application/json':'audio/wav');
     res.setHeader('content-disposition',`attachment; filename="zeno-${kind}.${kind==='meta'?'json':'wav'}"`);
