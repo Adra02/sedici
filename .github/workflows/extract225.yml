@@ -10,7 +10,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-      - name: Sostituisci con ZIP dal ramo temporaneo
+      - name: Copia android.yml 2.2.5
         run: |
           set -e
           git fetch origin tmp-zeno-225
@@ -22,20 +22,13 @@ jobs:
             INNER=$(find /tmp/zeno225 -mindepth 1 -maxdepth 1 -type d | head -n 1)
             if [ -n "$INNER" ] && [ -f "$INNER/package.json" ]; then SRC="$INNER"; fi
           fi
-          echo "SRC=$SRC"
-          ls -la "$SRC"
-          ls -la "$SRC/assets"
           ls "$SRC"/assets/*.png
           test -d "$SRC/native/android"
-          ls -la "$SRC/native/android"
-          echo '--- DIFF android.yml ---'
-          diff -u .github/workflows/android.yml "$SRC/.github/workflows/android.yml" || true
-          echo '--- FINE DIFF ---'
-          rsync -a --delete --exclude '.git' --exclude '.github/workflows/' "$SRC"/ ./
+          cp "$SRC/.github/workflows/android.yml" ./android225.txt
           rm -f zeno-2.2.5-repository.zip
           git config user.name "Adra02"
           git config user.email "Adra02@users.noreply.github.com"
-          git add -A
+          git add android225.txt
           git status --short
-          git commit -m "ZENO 2.2.5 online senza PIN e icona NOIR"
+          git commit -m "tmp: android.yml 2.2.5"
           git push origin HEAD:main
