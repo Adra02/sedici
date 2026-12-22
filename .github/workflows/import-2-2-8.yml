@@ -1,0 +1,61 @@
+name: Import ZENO 2.2.8
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Extract package and commit alignment
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/zeno-pkg && mkdir -p /tmp/zeno-pkg
+          unzip -q zeno-2.2.8-repository.zip -d /tmp/zeno-pkg
+          SRC=/tmp/zeno-pkg
+          entries=("$SRC"/* "$SRC"/.[!.]*)
+          existing=()
+          for e in "${entries[@]}"; do [ -e "$e" ] && existing+=("$e"); done
+          if [ "${#existing[@]}" -eq 1 ] && [ -d "${existing[0]}" ]; then SRC="${existing[0]}"; fi
+          echo "Package source: $SRC"
+          find "$SRC" -maxdepth 2 -print | sort
+          rm -rf "$SRC/.git" "$SRC/__MACOSX"
+          find "$SRC" -name __pycache__ -type d -prune -exec rm -rf {} +
+          find "$SRC" -name '*.pyc' -delete
+          cp -a "$SRC/." .
+          rm -f zeno-2.2.8-repository.zip .DS_Store
+          for f in workflow-*.txt; do
+            [ -e "$f" ] || continue
+            name="${f#workflow-}"; name="${name%.txt}"
+            echo "=== Workflow diff for $name (package vs current) ==="
+            diff -u ".github/workflows/$name.yml" "$f" || true
+            rm -f "$f"
+          done
+          if [ -d "$SRC/.github/workflows" ]; then
+            for f in "$SRC"/.github/workflows/*; do
+              [ -e "$f" ] || continue
+              base="$(basename "$f")"
+              echo "=== Workflow diff for $base (current vs package) ==="
+              git diff -- ".github/workflows/$base" || true
+              if git cat-file -e "HEAD:.github/workflows/$base" 2>/dev/null; then
+                git checkout HEAD -- ".github/workflows/$base"
+              else
+                rm -f ".github/workflows/$base"
+              fi
+            done
+          fi
+          rm -f .github/workflows/import-2-2-8.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -m "ZENO 2.2.8 alignment testo voce"
+          git push origin HEAD:main
