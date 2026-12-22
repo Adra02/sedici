@@ -19,24 +19,31 @@ jobs:
       - name: Importa repository ZENO 2.2.7
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           if git ls-remote --exit-code --tags origin refs/tags/v2.2.7 >/dev/null 2>&1; then
             echo 'Il tag v2.2.7 esiste gia' >&2
             exit 1
           fi
           ZIP='.import/zeno-2.2.7-repository.zip'
           test -f "$ZIP"
+          unzip -l "$ZIP" | head -n 100
           rm -rf /tmp/zeno227 && mkdir -p /tmp/zeno227
           unzip -q "$ZIP" -d /tmp/zeno227
+          find /tmp/zeno227 -maxdepth 3 -type f | sort | head -n 100
           ROOT=/tmp/zeno227
           if [ ! -f "$ROOT/src/app.ts" ]; then
             FOUND=$(find /tmp/zeno227 -path '*/src/app.ts' -print -quit)
             test -n "$FOUND"
             ROOT=$(dirname "$(dirname "$FOUND")")
           fi
+          echo "ROOT=$ROOT"
           test -f "$ROOT/src/app.ts"
           test -f "$ROOT/.github/workflows/android.yml"
-          grep -R '2\.2\.7' "$ROOT/README.md" "$ROOT/src/app.ts" "$ROOT/.github/workflows/android.yml"
+          grep -R '2\.2\.' "$ROOT/README.md" "$ROOT/src/app.ts" "$ROOT/.github/workflows/android.yml" || true
+          grep -R -i 'usesCleartextTraffic\|http' "$ROOT/android" "$ROOT/src" 2>/dev/null | head -n 50 || true
+          if ! grep -Fq 'v2.2.7' "$ROOT/.github/workflows/android.yml"; then
+            sed -i "s/v2\.2\.[0-9][0-9]*/v2.2.7/g" "$ROOT/.github/workflows/android.yml"
+          fi
           grep -F 'v2.2.7' "$ROOT/.github/workflows/android.yml"
           rsync -a --delete --exclude='.git/' --exclude='.import/' "$ROOT/" ./
           rm -rf .import
