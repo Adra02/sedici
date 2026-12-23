@@ -1,0 +1,41 @@
+name: Import ZENO 3.0.1 app
+on:
+  push:
+    paths: ['zeno-native-3.0.1-repository.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Import ZIP
+        run: |
+          set -euo pipefail
+          ZIP=zeno-native-3.0.1-repository.zip
+          test -f "$ZIP"
+          rm -rf /tmp/import && mkdir -p /tmp/import
+          unzip -q "$ZIP" -d /tmp/import
+          SRC=/tmp/import
+          if [ ! -f "$SRC/build.gradle" ]; then
+            DIRS=$(find "$SRC" -mindepth 1 -maxdepth 1 -type d | wc -l)
+            FILES=$(find "$SRC" -mindepth 1 -maxdepth 1 -type f | wc -l)
+            if [ "$DIRS" -eq 1 ] && [ "$FILES" -eq 0 ]; then SRC=$(find "$SRC" -mindepth 1 -maxdepth 1 -type d); fi
+          fi
+          echo "SRC=$SRC"
+          ls -la "$SRC"
+          if [ -f ci/debug.keystore ]; then cp ci/debug.keystore /tmp/old-debug.keystore; fi
+          rsync -a --delete --exclude='.git/' --exclude='.github/' --exclude="$ZIP" "$SRC"/ ./
+          if [ ! -f ci/debug.keystore ] && [ -f /tmp/old-debug.keystore ]; then mkdir -p ci && cp /tmp/old-debug.keystore ci/debug.keystore; fi
+          rm -f "$ZIP"
+          grep -R -n "3.0.1" build.gradle app/build.gradle settings.gradle 2>/dev/null || true
+          grep -R -n "versionName\|versionCode" build.gradle app/build.gradle 2>/dev/null || true
+          ls -la ci || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -m "ZENO 3.0.1"
+          git push origin HEAD:main
