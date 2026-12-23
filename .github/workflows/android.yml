@@ -24,29 +24,28 @@ jobs:
           gradle-version: '8.9'
       - name: Decodifica chiave di firma stabile
         env:
-          ZENO_KEYSTORE_BASE64: ${{ secrets.ZENO_KEYSTORE_BASE64 }}
+          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
-          test -n "$ZENO_KEYSTORE_BASE64"
-          echo "$ZENO_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/zeno-release.jks"
-          keytool -list -v -keystore "$RUNNER_TEMP/zeno-release.jks" -storepass zeno2026 -alias zeno > "$RUNNER_TEMP/cert.txt"
+          test -n "$ANDROID_DEBUG_KEYSTORE_B64"
+          mkdir -p "$HOME/.android"
+          echo "$ANDROID_DEBUG_KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey > "$RUNNER_TEMP/cert.txt"
           grep -i "SHA256:" "$RUNNER_TEMP/cert.txt"
           grep -qi "A9:1F:75:E6" "$RUNNER_TEMP/cert.txt"
-      - name: Test e build APK release firmato
-        env:
-          ZENO_KEYSTORE_PATH: ${{ runner.temp }}/zeno-release.jks
-          ZENO_KEYSTORE_PASSWORD: zeno2026
-          ZENO_KEY_ALIAS: zeno
-          ZENO_KEY_PASSWORD: zeno2026
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
+      - name: Test e build APK firmato
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - name: Verifica APK
         run: |
-          APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
           test -n "$APK"
           cp "$APK" zeno.apk
           ls -lh zeno.apk
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort | tail -1)
           "$AAPT" dump badging zeno.apk | head -5
           "$AAPT" dump badging zeno.apk | grep "versionName='3.0.2'"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)
+          "$APKSIGNER" verify --print-certs zeno.apk | tee "$RUNNER_TEMP/apksig.txt"
+          grep -qi "a91f75e6" "$RUNNER_TEMP/apksig.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: zeno-3.0.2-apk
