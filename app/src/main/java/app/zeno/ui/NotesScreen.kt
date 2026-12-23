@@ -32,8 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.zeno.data.NotesRepository
 import app.zeno.data.RhymingDictionary
-import app.zeno.audio.AudioEngine
-import app.zeno.audio.ProjectState
+import app.zeno.BeatPlayer
+import app.zeno.data.UpdateInfo
 
 /**
  * Blocco note libero (testo esatto, niente raggruppamenti) + rimario.
@@ -44,10 +44,11 @@ import app.zeno.audio.ProjectState
 fun NotesScreen(
     notes: NotesRepository,
     rhymes: RhymingDictionary,
-    engine: AudioEngine,
-    project: ProjectState,
+    beat: BeatPlayer,
+    update: UpdateInfo?,
     onImportBeat: () -> Unit,
-    onBack: () -> Unit,
+    onInstallUpdate: (UpdateInfo) -> Unit,
+    onDismissUpdate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var text by remember { mutableStateOf(notes.loadNote()) }
@@ -95,20 +96,21 @@ fun NotesScreen(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        ZenoTopBar(
-            title = "Blocco note",
-            subtitle = "$lineCount righe · $wordCount parole · salvato in automatico",
-            onBack = onBack,
-        )
+        Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)){
+            Text("ZENO",color=ZenoColors.TextPrimary,fontSize=24.sp)
+            Text("$lineCount righe · $wordCount parole · salvato in automatico",color=ZenoColors.TextSecondary,fontSize=12.sp)
+            if(update!=null){Spacer(Modifier.height(8.dp));Row(verticalAlignment=Alignment.CenterVertically){Text("Aggiornamento ${update.versionName}",color=ZenoColors.TextPrimary,modifier=Modifier.weight(1f));PillChip("Aggiorna",true,{onInstallUpdate(update)});Spacer(Modifier.width(8.dp));PillChip("Dopo",false,onDismissUpdate)}}
+        }
 
         Row(Modifier.fillMaxWidth().background(ZenoColors.Surface).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-            if(project.hasBeat){
-                PillChip(if(project.isPlaying)"❚❚ Pausa beat" else "▶ Play beat",project.isPlaying,{if(project.isPlaying)engine.pause() else engine.play()})
-                Spacer(Modifier.width(8.dp)); PillChip("↺ Da capo",false,{engine.seekTo(0f)})
-                Spacer(Modifier.width(8.dp)); Text(project.title,color=ZenoColors.TextSecondary,fontSize=13.sp,maxLines=1,modifier=Modifier.weight(1f))
+            if(beat.name.isNotBlank()){
+                PillChip(if(beat.playing)"❚❚ Pausa" else "▶ Play",beat.playing,{beat.toggle()})
+                Spacer(Modifier.width(8.dp)); PillChip("↺ Da capo",false,{beat.restart()})
+                Spacer(Modifier.width(8.dp)); Text(if(beat.error.isNotBlank())beat.error else beat.name,color=ZenoColors.TextSecondary,fontSize=13.sp,maxLines=1,modifier=Modifier.weight(1f))
+                PillChip("Cambia",false,onImportBeat)
             }else{
                 Text("Beat mentre scrivi",color=ZenoColors.TextSecondary,fontSize=13.sp,modifier=Modifier.weight(1f))
-                PillChip("Importa beat",false,onImportBeat)
+                PillChip("Metti beat",false,onImportBeat)
             }
         }
         // Barra rimario.
