@@ -1,6 +1,9 @@
 package app.zeno.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,7 +29,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,6 +40,7 @@ import app.zeno.data.NotesRepository
 import app.zeno.data.RhymingDictionary
 import app.zeno.BeatPlayer
 import app.zeno.data.UpdateInfo
+import kotlin.math.roundToInt
 
 /**
  * Blocco note libero (testo esatto, niente raggruppamenti) + rimario.
@@ -112,6 +119,51 @@ fun NotesScreen(
             }else{
                 Text("Beat mentre scrivi",color=ZenoColors.TextSecondary,fontSize=13.sp,modifier=Modifier.weight(1f))
                 PillChip("Metti beat",false,onImportBeat)
+            }
+        }
+        if(beat.name.isNotBlank()&&beat.durationMs>0){
+            Column(Modifier.fillMaxWidth().background(ZenoColors.Surface).padding(horizontal=16.dp,vertical=4.dp)){
+                var scrubSecond by remember(beat.name){mutableStateOf<Int?>(null)}
+                val shownMs=(scrubSecond?.times(1000))?:beat.positionMs
+                Canvas(Modifier.fillMaxWidth().height(36.dp)
+                    .pointerInput(beat.durationMs){
+                        detectTapGestures{off->
+                            val sec=((off.x/size.width)*beat.durationMs/1000f).roundToInt()
+                            scrubSecond=sec; beat.playFromSecond(sec); scrubSecond=null
+                        }
+                    }
+                    .pointerInput(beat.durationMs){
+                        detectDragGestures(
+                            onDragStart={off->scrubSecond=((off.x/size.width)*beat.durationMs/1000f).roundToInt()},
+                            onDrag={change,_->
+                                change.consume()
+                                scrubSecond=((change.position.x/size.width)*beat.durationMs/1000f).roundToInt()
+                                    .coerceIn(0,beat.durationMs/1000)
+                            },
+                            onDragEnd={scrubSecond?.let{beat.playFromSecond(it)};scrubSecond=null},
+                            onDragCancel={scrubSecond=null},
+                        )
+                    }){
+                    val bars=if(beat.peaks.isNotEmpty())beat.peaks else List(70){0.25f}
+                    val step=size.width/bars.size
+                    val progress=if(beat.durationMs>0)shownMs.toFloat()/beat.durationMs else 0f
+                    bars.forEachIndexed{i,peak->
+                        val x=step*i+step/2; val half=peak.coerceIn(0.06f,1f)*(size.height/2-2f)
+                        drawLine(if(i.toFloat()/bars.size<=progress)ZenoColors.Accent else ZenoColors.Outline,
+                            Offset(x,size.height/2-half),Offset(x,size.height/2+half),strokeWidth=2.5f,cap=StrokeCap.Round)
+                    }
+                    val startX=size.width*(beat.startMs.toFloat()/beat.durationMs)
+                    drawLine(Color.White,Offset(startX,0f),Offset(startX,size.height),strokeWidth=2f)
+                }
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Text("${fmtSec(shownMs)} / ${fmtSec(beat.durationMs)}",color=ZenoColors.TextSecondary,fontSize=12.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Partenza ${fmtSec(beat.startMs)}",color=ZenoColors.TextPrimary,fontSize=12.sp,modifier=Modifier.weight(1f))
+                    PillChip("-1s",false,{beat.setStartSecond(beat.startMs/1000-1)})
+                    Spacer(Modifier.width(6.dp)); PillChip("+1s",false,{beat.setStartSecond(beat.startMs/1000+1)})
+                    Spacer(Modifier.width(6.dp)); PillChip("Parti qui",false,{beat.setStartHere()})
+                    Spacer(Modifier.width(6.dp)); PillChip("Loop",beat.loop,{beat.toggleLoop()})
+                }
             }
         }
         // Barra rimario.
@@ -216,3 +268,5 @@ fun darkTextFieldColors() = TextFieldDefaults.colors(
     focusedTextColor = ZenoColors.TextPrimary,
     unfocusedTextColor = ZenoColors.TextPrimary,
 )
+
+private fun fmtSec(ms:Int):String{val t=(ms/1000).coerceAtLeast(0);return "%d:%02d".format(t/60,t%60)}
