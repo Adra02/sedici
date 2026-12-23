@@ -144,9 +144,13 @@ class OnlineSeparationClient(
         onProgress(0.09, "In coda sul server gratuito: puoi uscire da ZENO")
         var lastUpdate = System.currentTimeMillis()
         var lastPhase = ""
+        var firstPoll = true
         while (true) {
             token.check()
-            sleepCancellable(3_000, token)
+            // Primo controllo subito, poi ogni 1,5 s: la fine si vede con
+            // al massimo ~1,5 s di ritardo (prima: 3 s + 3 s iniziali).
+            if (!firstPoll) sleepCancellable(1_500, token)
+            firstPoll = false
             val state = try {
                 parseState(apiJson("GET", "/api/jobs/${enc(jobId)}", token), jobId)
             } catch (e: OnlineException) {
@@ -365,7 +369,7 @@ class OnlineSeparationClient(
                     !Regex("Upload incompleto", RegexOption.IGNORE_CASE).containsMatchIn(e.message ?: "")
                 ) throw e
                 onProgress(0.085, "Server: confermo i blocchi caricati")
-                sleepCancellable(5_000, token)
+                sleepCancellable(1_000, token)
                 attempt++
             }
         }

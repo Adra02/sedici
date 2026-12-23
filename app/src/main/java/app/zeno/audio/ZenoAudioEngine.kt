@@ -35,9 +35,11 @@ class ZenoAudioEngine(val sampleRate: Int = 44100) {
     @Volatile private var beat: PcmAudio? = null   // stereo, sampleRate motore
     @Volatile private var voice: PcmAudio? = null  // mono, sampleRate motore
 
-    /** Gain lineari 0..~1.5. Beat intoccato a 1.0. */
+    /** Gain lineari 0..1.5 (NaN/Inf scartati). Beat intoccato a 1.0. */
     @Volatile var beatGain: Float = 1f
+        set(value) { field = value.finiteOr(1f).coerceIn(0f, 1.5f) }
     @Volatile var voiceGain: Float = 1f
+        set(value) { field = value.finiteOr(1f).coerceIn(0f, 1.5f) }
 
     /** Se true il beat gira in loop e la riproduzione non finisce da sola. */
     @Volatile var loopBeat: Boolean = false
@@ -49,12 +51,17 @@ class ZenoAudioEngine(val sampleRate: Int = 44100) {
     @Volatile var onEnded: (() -> Unit)? = null
 
     private val processor = VoiceProcessor(sampleRate)
+    private val transportLock = Any()
     private var track: AudioTrack? = null
     private var writer: Thread? = null
     @Volatile private var running = false
     @Volatile private var playing = false
     @Volatile private var seekDirty = true
     private val framesRendered = AtomicLong(0)
+    // Generazione seek: senza, il writer che stava renderizzando un blocco
+    // sovrascriveva framesRendered dopo un seek e la posizione tornava
+    // indietro (seek durante il play perso a intermittenza).
+    private val seekGen = AtomicLong(0)
     private var voiceReadPos = 0L // solo thread writer
 
     val isPlaying: Boolean get() = playing
@@ -95,16 +102,20 @@ class ZenoAudioEngine(val sampleRate: Int = 44100) {
     // ---- Trasporto ----
 
     fun play() {
-        ensureTrackAndWriter()
-        if (!loopBeat && durationMs > 0 && positionMs >= durationMs) seekToMs(0)
-        playing = true
-        track?.play()
+        synchronized(transportLock) {
+            ensureTrackAndWriter()
+            if (!loopBeat && durationMs > 0 && positionMs >= durationMs) seekToMsLocked(0)
+            playing = true
+            track?.play()
+        }
     }
 
     /** Pausa immediata, posizione conservata. */
     fun pause() {
-        playing = false
-        track?.pause()
+        synchronized(transportLock) {
+            playing = false
+            runCatching { track?.pause() }
+        }
     }
 
     fun togglePlayPause() = if (playing) pause() else play()
@@ -115,23 +126,39 @@ class ZenoAudioEngine(val sampleRate: Int = 44100) {
     }
 
     fun seekToMs(ms: Long) {
-        val target = (ms.coerceAtLeast(0) * sampleRate / 1000)
+        synchronized(transportLock) { seekToMsLocked(ms) }
+    }
+
+    private fun seekToMsLocked(ms: Long) {
+        // Clamp alla durata (o a 0 senza sorgenti): niente posizioni oltre
+        // fine che fanno scattare onEnded a vuoto. In loop il beat puo'
+        // andare oltre la sua durata, ma non oltre la voce piu' lunga.
+        val maxMs = durationMs
+        val targetMs = if (maxMs > 0) ms.coerceIn(0, maxMs) else 0L
+        val target = targetMs * sampleRate / 1000
         val wasPlaying = playing
-        if (wasPlaying) track?.pause()
-        track?.flush()
+        if (wasPlaying) runCatching { track?.pause() }
+        runCatching { track?.flush() }
+        seekGen.incrementAndGet()
         framesRendered.set(target)
         seekDirty = true
-        if (wasPlaying) track?.play()
+        if (wasPlaying) runCatching { track?.play() }
     }
 
     fun release() {
-        playing = false
-        running = false
-        runCatching { track?.pause(); track?.flush(); track?.stop() }
-        writer?.join(500)
-        track?.release()
-        track = null
-        writer = null
+        synchronized(transportLock) {
+            playing = false
+            running = false
+            runCatching { track?.pause(); track?.flush(); track?.stop() }
+            val w = writer
+            if (w != null && w !== Thread.currentThread()) w.join(2000)
+            runCatching { track?.release() }
+            track = null
+            // Se il writer e' ancora vivo (write bloccata) non perderne il
+            // riferimento: ensureTrackAndWriter lo riusa invece di crearne
+            // un secondo che scrive in parallelo sullo stesso motore.
+            if (w?.isAlive != true) writer = null
+        }
     }
 
     // ---- Registrazione sopra il beat ----
@@ -143,15 +170,23 @@ class ZenoAudioEngine(val sampleRate: Int = 44100) {
     fun startTake(recorder: VoiceRecorder, onLevel: ((Float) -> Unit)? = null) {
         voiceMuted = true
         seekToMs(0)
-        recorder.start(onLevel)
+        try {
+            recorder.start(onLevel)
+        } catch (e: Exception) {
+            voiceMuted = false // niente voce mutata per sempre se il mic fallisce
+            throw e
+        }
         play()
     }
 
     /** Ferma beat+registrazione, imposta la voce registrata e la ritorna. */
     fun stopTake(recorder: VoiceRecorder, trimMs: Long = 0): PcmAudio {
         pause()
-        val recorded = recorder.stop()
-        voiceMuted = false
+        val recorded = try {
+            recorder.stop()
+        } finally {
+            voiceMuted = false
+        }
         val trimmed = if (trimMs > 0) recorded.sliceMs(trimMs) else recorded
         setVoice(trimmed)
         seekToMs(0)
@@ -183,7 +218,7 @@ class ZenoAudioEngine(val sampleRate: Int = 44100) {
             val g = voiceGain
             for (i in processedVoice.samples.indices) out[i] += processedVoice.samples[i] * g
         }
-        for (i in out.indices) out[i] = out[i].coerceIn(-1f, 1f)
+        for (i in out.indices) out[i] = if (out[i].isFinite()) out[i].coerceIn(-1f, 1f) else 0f
         return PcmAudio(sampleRate, 2, out)
     }
 
@@ -219,15 +254,22 @@ class ZenoAudioEngine(val sampleRate: Int = 44100) {
             if (Build.VERSION.SDK_INT >= 26) {
                 builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             }
-            track = builder.build()
+            val built = builder.build()
+            check(built.state == AudioTrack.STATE_INITIALIZED) {
+                runCatching { built.release() }
+                "AudioTrack non inizializzata"
+            }
+            track = built
         }
-        if (writer == null) {
+        if (writer?.isAlive != true) {
             running = true
             writer = Thread({ writerLoop() }, "zeno-audio").apply {
                 isDaemon = true
                 priority = Thread.MAX_PRIORITY - 1
                 start()
             }
+        } else {
+            running = true // writer sopravvissuto a release(): riusalo
         }
     }
 
@@ -240,22 +282,36 @@ class ZenoAudioEngine(val sampleRate: Int = 44100) {
                 try { Thread.sleep(5) } catch (_: InterruptedException) { }
                 continue
             }
+            val gen = seekGen.get()
             val pos = framesRendered.get()
             val totalFrames = maxOf(beat?.frames ?: 0, voice?.frames ?: 0).toLong()
             if (!loopBeat && totalFrames > 0 && pos >= totalFrames) {
                 playing = false
-                track?.pause()
-                onEnded?.invoke()
+                runCatching { track?.pause() }
+                runCatching { onEnded?.invoke() }
                 continue
             }
             if (seekDirty) {
                 preroll(pos)
+                if (seekGen.get() != gen) continue // seek nel preroll: rifallo
                 seekDirty = false
             }
             renderBlock(pos, mix, voiceBlock, voiceOut)
+            // Seek durante il render: scarta il blocco vecchio invece di
+            // scriverlo e sovrascrivere la nuova posizione.
+            if (seekGen.get() != gen) continue
             framesRendered.set(pos + BLOCK_FRAMES)
             // WRITE_BLOCKING: detta il ritmo, niente busy-wait.
-            track?.write(mix, 0, mix.size, AudioTrack.WRITE_BLOCKING)
+            val written = try {
+                track?.write(mix, 0, mix.size, AudioTrack.WRITE_BLOCKING) ?: -1
+            } catch (e: Exception) {
+                -1
+            }
+            if (written < 0) {
+                // Track in errore/rilasciata: niente spin a piena CPU con
+                // posizione che corre a fine brano in un istante.
+                try { Thread.sleep(10) } catch (_: InterruptedException) { }
+            }
         }
     }
 
@@ -317,6 +373,6 @@ class ZenoAudioEngine(val sampleRate: Int = 44100) {
             val g = voiceGain
             for (i in mix.indices) mix[i] += voiceOut[i] * g
         }
-        for (i in mix.indices) mix[i] = mix[i].coerceIn(-1f, 1f)
+        for (i in mix.indices) mix[i] = if (mix[i].isFinite()) mix[i].coerceIn(-1f, 1f) else 0f
     }
 }

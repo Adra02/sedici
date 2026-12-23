@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.zeno.data.NotesRepository
 import app.zeno.data.RhymingDictionary
+import app.zeno.audio.AudioEngine
+import app.zeno.audio.ProjectState
 
 /**
  * Blocco note libero (testo esatto, niente raggruppamenti) + rimario.
@@ -41,6 +44,9 @@ import app.zeno.data.RhymingDictionary
 fun NotesScreen(
     notes: NotesRepository,
     rhymes: RhymingDictionary,
+    engine: AudioEngine,
+    project: ProjectState,
+    onImportBeat: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -58,16 +64,20 @@ fun NotesScreen(
     }
     val effectiveWord = if (searchWord.isNotBlank()) searchWord.trim() else lastWord
 
+    // Parola corrente sempre aggiornata per il callback asincrono:
+    // confrontare con valori catturati al lancio lascerebbe passare
+    // risposte stantie (effectiveWord == lastWord catturati sono uguali).
+    val currentWord by rememberUpdatedState(effectiveWord)
     LaunchedEffect(effectiveWord) {
         if (effectiveWord.length < 2) {
             rhymeResults = emptyList()
             rhymeWord = effectiveWord
         } else {
-            rhymes.rhymesFor(effectiveWord) { results ->
-                // Scarta risposte vecchie se nel frattempo la parola è cambiata.
-                if (effectiveWord == lastWord || searchWord.isNotBlank()) {
+            val requestedWord = effectiveWord
+            rhymes.rhymesFor(requestedWord) { results ->
+                if (requestedWord == currentWord) {
                     rhymeResults = results
-                    rhymeWord = effectiveWord
+                    rhymeWord = requestedWord
                 }
             }
         }
@@ -91,6 +101,16 @@ fun NotesScreen(
             onBack = onBack,
         )
 
+        Row(Modifier.fillMaxWidth().background(ZenoColors.Surface).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+            if(project.hasBeat){
+                PillChip(if(project.isPlaying)"❚❚ Pausa beat" else "▶ Play beat",project.isPlaying,{if(project.isPlaying)engine.pause() else engine.play()})
+                Spacer(Modifier.width(8.dp)); PillChip("↺ Da capo",false,{engine.seekTo(0f)})
+                Spacer(Modifier.width(8.dp)); Text(project.title,color=ZenoColors.TextSecondary,fontSize=13.sp,maxLines=1,modifier=Modifier.weight(1f))
+            }else{
+                Text("Beat mentre scrivi",color=ZenoColors.TextSecondary,fontSize=13.sp,modifier=Modifier.weight(1f))
+                PillChip("Importa beat",false,onImportBeat)
+            }
+        }
         // Barra rimario.
         Column(
             modifier = Modifier

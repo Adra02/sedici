@@ -41,6 +41,9 @@ interface UpdateChecker {
      * FileProvider/permesso "installa app sconosciute" e notifica.
      */
     fun downloadAndInstall(info: UpdateInfo)
+
+    /** "Dopo": nasconde l'avviso per questa versione per 24 ore. */
+    fun snooze(versionName: String)
 }
 
 /** Stato connessione: la UI lo mostra in home, il motore lo usa per l'online. */

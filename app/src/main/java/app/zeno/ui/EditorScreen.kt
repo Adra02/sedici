@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.zeno.audio.AudioEngine
@@ -239,6 +240,18 @@ fun EditorScreen(
                 modifier = Modifier.weight(1f).padding(top = 6.dp),
             )
 
+            project.clips.firstOrNull { it.id == project.selectedClipId && it.track != TrackId.BEAT }?.let { clip ->
+                Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp).clip(RoundedCornerShape(14.dp)).background(ZenoColors.Surface).padding(10.dp)) {
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        PillChip("✂ Taglia",false,{engine.splitClip(clip.id,project.positionSec)})
+                        PillChip("Duplica",false,{engine.duplicateClip(clip.id)})
+                        PillChip("Elimina",false,{engine.deleteClip(clip.id)})
+                    }
+                    Row(verticalAlignment=Alignment.CenterVertically){Text("Volume clip",color=ZenoColors.TextSecondary,fontSize=12.sp,modifier=Modifier.width(82.dp),maxLines=1);Slider(clip.volume,{engine.setClipVolume(clip.id,it)},valueRange=0f..1.5f,modifier=Modifier.weight(1f))}
+                    Row(verticalAlignment=Alignment.CenterVertically){Text("Fade",color=ZenoColors.TextSecondary,fontSize=12.sp,modifier=Modifier.width(82.dp),maxLines=1);Slider(clip.fadeSec,{engine.setClipFade(clip.id,it)},valueRange=0f..3f,modifier=Modifier.weight(1f));Text("${clip.fadeSec}s",color=ZenoColors.TextSecondary,fontSize=12.sp)}
+                    Text("Trascina la clip per spostarla",color=ZenoColors.TextSecondary,fontSize=12.sp,maxLines=1)
+                }
+            }
             // Volume della traccia selezionata.
             Row(
                 modifier = Modifier
@@ -397,7 +410,7 @@ private fun Timeline(
 
     Row(modifier = modifier.fillMaxWidth()) {
         // Etichette tracce con Mute/Solo.
-        Column(modifier = Modifier.width(88.dp).fillMaxHeight()) {
+        Column(modifier = Modifier.width(96.dp).fillMaxHeight()) {
             Spacer(modifier = Modifier.height(rulerHeight))
             TrackId.entries.forEach { track ->
                 TrackLabel(
@@ -422,7 +435,7 @@ private fun Timeline(
                 .weight(1f)
                 .fillMaxHeight()
                 .clipToBounds()
-                .pointerInput(Unit) {
+                .pointerInput(displayDuration) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
                         val deltaSec = dragAmount.x / density / zoom
@@ -514,7 +527,7 @@ private fun Timeline(
                             val clipX = centerX +
                                 ((clip.startSec - project.positionSec) * dpPerSec).dp
                             val clipWidth = (clip.durationSec * dpPerSec).dp
-                                .coerceAtLeast(10.dp)
+                                .coerceAtLeast(56.dp)
                             if (clipX + clipWidth >= 0.dp && clipX <= timelineWidth) {
                                 Box(
                                     modifier = Modifier
@@ -524,9 +537,16 @@ private fun Timeline(
                                         .padding(vertical = 5.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(ZenoColors.SurfaceHigh)
+                                        .pointerInput(clip.id, dpPerSec) {
+                                            detectDragGestures { change, drag ->
+                                                change.consume()
+                                                if (track != TrackId.BEAT) engine.moveClip(clip.id, drag.x / density / dpPerSec)
+                                            }
+                                        }
+                                        .clickable { engine.selectTrack(track); if (track != TrackId.BEAT) engine.selectClip(clip.id) }
                                         .border(
-                                            width = 1.dp,
-                                            color = if (selected) {
+                                            width = if (clip.id == project.selectedClipId) 3.dp else 1.dp,
+                                            color = if (clip.id == project.selectedClipId || selected) {
                                                 ZenoColors.Accent
                                             } else {
                                                 ZenoColors.Outline
@@ -545,12 +565,12 @@ private fun Timeline(
                                             .fillMaxSize()
                                             .padding(vertical = 5.dp, horizontal = 3.dp),
                                     )
-                                    if (clip.label.isNotBlank()) {
+                                    if (clip.label.isNotBlank() && clipWidth > 72.dp) {
                                         Text(
                                             text = clip.label,
                                             color = ZenoColors.TextPrimary,
                                             fontSize = 10.sp,
-                                            maxLines = 1,
+                                            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier
                                                 .align(Alignment.TopStart)
                                                 .padding(start = 6.dp, top = 2.dp),
@@ -751,10 +771,10 @@ private fun Transport(engine: AudioEngine, project: ProjectState) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 8.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.width(76.dp)) {
+        Column(modifier = Modifier.width(58.dp)) {
             Text(
                 text = formatTime(project.positionSec),
                 color = ZenoColors.TextPrimary,
@@ -776,7 +796,7 @@ private fun Transport(engine: AudioEngine, project: ProjectState) {
             sizeDp = 46,
             fontSizeSp = 13,
         )
-        Spacer(modifier = Modifier.width(14.dp))
+        Spacer(modifier = Modifier.width(8.dp))
 
         // Play/Pausa: grande, bianco, immediato.
         Box(
@@ -796,7 +816,7 @@ private fun Transport(engine: AudioEngine, project: ProjectState) {
                 fontWeight = FontWeight.Bold,
             )
         }
-        Spacer(modifier = Modifier.width(14.dp))
+        Spacer(modifier = Modifier.width(8.dp))
 
         // Record rosso.
         Box(
@@ -833,7 +853,7 @@ private fun Transport(engine: AudioEngine, project: ProjectState) {
                     .background(ZenoColors.Record),
             )
         }
-        Spacer(modifier = Modifier.width(14.dp))
+        Spacer(modifier = Modifier.width(8.dp))
         RoundIconButton(
             symbol = "+10",
             contentDescription = "Avanti 10 secondi",
@@ -847,7 +867,7 @@ private fun Transport(engine: AudioEngine, project: ProjectState) {
             fontSizeSp = 13,
         )
         Spacer(modifier = Modifier.weight(1f))
-        Spacer(modifier = Modifier.width(76.dp))
+        Spacer(modifier = Modifier.width(58.dp))
     }
 }
 

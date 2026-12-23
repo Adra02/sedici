@@ -54,16 +54,41 @@ class AutoTune(private val sampleRate: Int = 44100) {
         out: FloatArray, outOffset: Int,
         params: AutoTuneParams,
     ) {
+        require(length >= 0 && inputOffset >= 0 && inputOffset + length <= input.size &&
+            outOffset >= 0 && outOffset + length <= out.size) { "blocco Auto-Tune fuori dai buffer" }
+        // Blocchi interni da 256 (= HOP di analisi): una chiamata unica
+        // lunga (es. 1 s) prima sovrascriveva gli anelli da 32768 e
+        // corrompeva l'uscita; a blocchi il risultato e' identico allo
+        // streaming qualunque sia la dimensione dei blocchi del chiamante
+        // (multipli di 256: motore e processAll usano 512).
+        var done = 0
+        while (done < length) {
+            val n = minOf(HOP, length - done)
+            processChunk(input, inputOffset + done, n, out, outOffset + done, params)
+            done += n
+        }
+    }
+
+    private fun processChunk(
+        input: FloatArray, inputOffset: Int, length: Int,
+        out: FloatArray, outOffset: Int,
+        params: AutoTuneParams,
+    ) {
         val p = params.clamped()
         for (i in 0 until length) {
-            inRing[((inputEnd + i) and MASK.toLong()).toInt()] = input[inputOffset + i]
+            val s = input[inputOffset + i]
+            // NaN/Inf in ingresso non devono avvelenare anelli e analisi.
+            inRing[((inputEnd + i) and MASK.toLong()).toInt()] = if (s.isFinite()) s else 0f
         }
         inputEnd += length
 
-        // Analisi pitch a hop fissi sull'ultima finestra disponibile.
+        // Analisi pitch a hop fissi, ognuna sulla finestra che finisce al
+        // suo hop: prima ogni hop rianalizzava la stessa ultima finestra,
+        // quindi con blocchi da 512 il retune correva al doppio della
+        // velocita' impostata e il periodo era "dal futuro".
         while (nextAnalysis + HOP <= inputEnd) {
             nextAnalysis += HOP
-            analyze(p)
+            analyze(p, nextAnalysis)
             val retuneEff = if (p.hard) minOf(p.retuneMs, 8f) else maxOf(p.retuneMs, 5f)
             val hopMs = HOP * 1000.0 / sampleRate
             val coeff = if (retuneEff <= 1f) 1.0 else 1.0 - exp(-hopMs / retuneEff)
@@ -96,18 +121,33 @@ class AutoTune(private val sampleRate: Int = 44100) {
         return out
     }
 
-    private fun analyze(p: AutoTuneParams) {
-        if (!p.enabled || inputEnd < ANALYSIS) {
+    private fun analyze(p: AutoTuneParams, end: Long) {
+        if (!p.enabled) {
             targetLogRatio = 0.0
             currentPeriod = 0.0
-            if (!p.enabled) lastFreqHz = 0f
+            lastFreqHz = 0f
             return
         }
-        val start = inputEnd - ANALYSIS
+        if (end < ANALYSIS) {
+            targetLogRatio = 0.0
+            currentPeriod = 0.0
+            lastFreqHz = 0f
+            return
+        }
+        val start = end - ANALYSIS
         for (i in 0 until ANALYSIS) {
             analysisBuf[i] = inRing[((start + i) and MASK.toLong()).toInt()]
         }
         val est = Pitch.detectYin(analysisBuf, 0, ANALYSIS, sampleRate)
+        if (p.amount <= 0f) {
+            // Nessuna correzione richiesta: copia esatta ritardata (grani
+            // non intonati), niente risintesi PSOLA inutile. La nota
+            // rilevata resta disponibile per la UI.
+            lastFreqHz = if (est.voiced) est.freqHz else 0f
+            currentPeriod = 0.0
+            targetLogRatio = 0.0
+            return
+        }
         if (est.voiced) {
             lastFreqHz = est.freqHz
             val period = sampleRate.toDouble() / est.freqHz

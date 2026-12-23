@@ -89,15 +89,14 @@ class OfflineRhymingDictionary(context: Context) : RhymingDictionary {
         Thread(r, "zeno-rimario").apply { isDaemon = true }
     }
 
+    private val cache=java.util.concurrent.ConcurrentHashMap<String,List<String>>()
+    private val generation=java.util.concurrent.atomic.AtomicInteger(0)
     override fun rhymesFor(word: String, limit: Int, onResult: (List<String>) -> Unit) {
-        executor.execute {
-            val words = try {
-                val result = Rimario.load(appContext).search(word, limit = limit)
-                (result.exact + result.assonant).map { it.word }.take(limit)
-            } catch (_: Exception) {
-                emptyList()
-            }
-            onResult(words)
+        val gen=generation.incrementAndGet(); val key=word.lowercase()+"|"+limit
+        cache[key]?.let{onResult(it);return}
+        executor.execute { if(gen!=generation.get())return@execute
+            val words=try{val r=Rimario.load(appContext).search(word,limit=limit);(r.exact+r.assonant).map{it.word}.take(limit)}catch(_:Exception){emptyList()}
+            cache[key]=words; if(gen==generation.get())onResult(words)
         }
     }
 

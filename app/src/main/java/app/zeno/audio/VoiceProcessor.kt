@@ -31,6 +31,10 @@ class VoiceProcessor(val sampleRate: Int = 44100) {
         outStereo: FloatArray, outOffset: Int,
         autoTuneParams: AutoTuneParams, fxParams: FxParams,
     ) {
+        require(frames >= 0 && voiceOffset >= 0 && voiceOffset + frames <= voiceMono.size &&
+            outOffset >= 0 && outOffset + frames * 2 <= outStereo.size) {
+            "blocco VoiceProcessor fuori dai buffer"
+        }
         if (monoScratch.size < frames) monoScratch = FloatArray(frames)
         autoTune.process(voiceMono, voiceOffset, frames, monoScratch, 0, autoTuneParams)
         for (i in 0 until frames) {
@@ -52,7 +56,10 @@ class VoiceProcessor(val sampleRate: Int = 44100) {
         tailSeconds: Float = 1.5f,
     ): PcmAudio {
         val mono = voice.converted(sampleRate, 1)
-        val tailFrames = (tailSeconds * sampleRate).toInt().coerceAtLeast(0)
+        // Voce vuota = uscita vuota: prima uscivano 1,5 s di coda silenzio
+        // che allungavano anche l'export del solo beat.
+        if (mono.frames == 0) return PcmAudio(sampleRate, 2, FloatArray(0))
+        val tailFrames = (tailSeconds.finiteOr(0f) * sampleRate).toInt().coerceAtLeast(0)
         val totalIn = mono.frames + latencySamples + tailFrames
         val out = FloatArray(totalIn * 2)
         reset()

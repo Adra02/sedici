@@ -80,6 +80,10 @@ class FxChain(private val sampleRate: Int = 44100) {
 
     private var compEnv = 0.0
     private var compGainSmooth = 1.0
+    private var wasEnabled = true
+    // Gain precedente per rampa anti-zipper tra blocchi (NaN = aggancia).
+    private var prevInGain = Double.NaN
+    private var prevOutGain = Double.NaN
 
     // Echo: linea di ritardo stereo max 2 s.
     private val echoBuf = Array(2) { FloatArray(sampleRate * 2) }
@@ -128,6 +132,7 @@ class FxChain(private val sampleRate: Int = 44100) {
     fun reset() {
         for (arr in arrayOf(hp, low, mid, high)) arr.forEach { it.reset() }
         compEnv = 0.0; compGainSmooth = 1.0
+        prevInGain = Double.NaN; prevOutGain = Double.NaN
         echoBuf.forEach { it.fill(0f) }; echoPos = 0; echoLp.fill(0.0)
         combs.forEach { c -> c.forEach { it.reset() } }
         allpasses.forEach { a -> a.forEach { it.reset() } }
@@ -138,12 +143,21 @@ class FxChain(private val sampleRate: Int = 44100) {
     fun processStereoInPlace(buf: FloatArray, offset: Int, frames: Int, params: FxParams) {
         val p = params.clamped()
         if (!p.enabled) {
-            for (i in 0 until frames * 2) buf[offset + i] = softLimit(buf[offset + i].toDouble()).toFloat()
+            // Bypass: azzera lo stato una volta, altrimenti echo/riverbero
+            // restano "congelati" e riappaiono vecchi alla riattivazione.
+            if (wasEnabled) { reset(); wasEnabled = false }
+            for (i in 0 until frames * 2) {
+                val s = buf[offset + i]
+                buf[offset + i] = if (s.isFinite()) softLimit(s.toDouble()).toFloat() else 0f
+            }
             return
         }
+        wasEnabled = true
         updateEqIfNeeded(p)
         val inGain = dbToLin(p.inputGainDb)
         val outGain = dbToLin(p.outputGainDb)
+        if (prevInGain.isNaN()) { prevInGain = inGain; prevOutGain = outGain }
+        if (p.echoMix <= 0f) echoLp.fill(0.0)
         val makeup = dbToLin(p.compMakeupDb)
         val threshold = dbToLin(p.compThresholdDb)
         val attackCoeff = coeff(p.compAttackMs)
@@ -155,8 +169,13 @@ class FxChain(private val sampleRate: Int = 44100) {
 
         for (n in 0 until frames) {
             val i = offset + n * 2
-            var l = buf[i].toDouble() * inGain
-            var r = buf[i + 1].toDouble() * inGain
+            // Rampa lineare dei gain sul blocco: slider senza zipper/click.
+            val t = (n + 1).toDouble() / frames
+            val gIn = prevInGain + (inGain - prevInGain) * t
+            val gOut = prevOutGain + (outGain - prevOutGain) * t
+            val rawL = buf[i]; val rawR = buf[i + 1]
+            var l = (if (rawL.isFinite()) rawL.toDouble() else 0.0) * gIn
+            var r = (if (rawR.isFinite()) rawR.toDouble() else 0.0) * gIn
             l = high[0].process(mid[0].process(low[0].process(hp[0].process(l))))
             r = high[1].process(mid[1].process(low[1].process(hp[1].process(r))))
 
@@ -173,6 +192,13 @@ class FxChain(private val sampleRate: Int = 44100) {
                 compGainSmooth = gc * compGainSmooth + (1 - gc) * targetGain
                 l *= compGainSmooth * makeup
                 r *= compGainSmooth * makeup
+            } else {
+                // Inviluppo sempre aggiornato: alla riattivazione il
+                // compressore non parte da un livello vecchio.
+                val level = maxOf(abs(l), abs(r))
+                val c = if (level > compEnv) attackCoeff else releaseCoeff
+                compEnv = c * compEnv + (1 - c) * level
+                compGainSmooth = releaseCoeff * compGainSmooth + (1 - releaseCoeff)
             }
 
             // Echo (ping-pong leggero: il feedback incrocia i canali).
@@ -192,20 +218,25 @@ class FxChain(private val sampleRate: Int = 44100) {
             }
             echoPos = (echoPos + 1) % echoBuf[0].size
 
+            // Riverbero SEMPRE processato, anche a mix 0: prima lo stato
+            // restava congelato e rialzando il mix usciva la coda vecchia
+            // a pieno volume (misurato: silenzio -> RMS 0,62, picco 1,0).
+            var wetL = 0.0; var wetR = 0.0
+            for (c in combs[0]) wetL += c.process(l)
+            for (c in combs[1]) wetR += c.process(r)
+            wetL *= 0.25; wetR *= 0.25
+            for (a in allpasses[0]) wetL = a.process(wetL)
+            for (a in allpasses[1]) wetR = a.process(wetR)
             if (p.reverbMix > 0f) {
-                var wetL = 0.0; var wetR = 0.0
-                for (c in combs[0]) wetL += c.process(l)
-                for (c in combs[1]) wetR += c.process(r)
-                wetL *= 0.25; wetR *= 0.25
-                for (a in allpasses[0]) wetL = a.process(wetL)
-                for (a in allpasses[1]) wetR = a.process(wetR)
                 l += wetL * p.reverbMix
                 r += wetR * p.reverbMix
             }
 
-            buf[i] = softLimit(l * outGain).toFloat()
-            buf[i + 1] = softLimit(r * outGain).toFloat()
+            buf[i] = softLimit(l * gOut).toFloat()
+            buf[i + 1] = softLimit(r * gOut).toFloat()
         }
+        prevInGain = inGain
+        prevOutGain = outGain
     }
 
     private fun updateEqIfNeeded(p: FxParams) {

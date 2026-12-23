@@ -39,6 +39,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -49,7 +50,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 fun formatTime(totalSec: Float): String {
-    val safe = totalSec.coerceAtLeast(0f)
+    val safe = if (totalSec.isFinite()) totalSec.coerceAtLeast(0f) else 0f
     val minutes = (safe / 60f).toInt()
     val seconds = (safe % 60f).toInt()
     val tenths = ((safe - safe.toInt()) * 10f).toInt()
@@ -112,7 +113,7 @@ fun RoundIconButton(
             .size(sizeDp.dp)
             .clip(CircleShape)
             .background(background)
-            .clickable { onClick() },
+            .clickable(role = Role.Button) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -141,7 +142,7 @@ fun PillChip(
                 color = if (selected) ZenoColors.TextPrimary else ZenoColors.Outline,
                 shape = RoundedCornerShape(999.dp),
             )
-            .clickable { onClick() }
+            .clickable(role = Role.Button) { onClick() }
             .padding(horizontal = 16.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -192,9 +193,10 @@ fun LabeledSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    valueText: String = "${(value * 100).roundToInt()}%",
+    valueText: String = "${((if (value.isFinite()) value else 0f) * 100).roundToInt()}%",
     enabled: Boolean = true,
 ) {
+    val safeValue = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
     Column(modifier = modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -207,7 +209,7 @@ fun LabeledSlider(
             Text(text = valueText, color = ZenoColors.TextSecondary, fontSize = 14.sp)
         }
         Slider(
-            value = value.coerceIn(0f, 1f),
+            value = safeValue,
             onValueChange = onValueChange,
             enabled = enabled,
             colors = SliderDefaults.colors(
@@ -256,7 +258,7 @@ private fun SegmentButton(
         modifier = modifier
             .clip(RoundedCornerShape(11.dp))
             .background(if (selected) ZenoColors.TextPrimary else Color.Transparent)
-            .clickable { onClick() }
+            .clickable(role = Role.Button) { onClick() }
             .padding(vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -324,7 +326,7 @@ fun WheelPicker(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(itemHeight)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             scope.launch { listState.animateScrollToItem(index) }
                         },
                     contentAlignment = Alignment.Center,

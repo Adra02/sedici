@@ -1,5 +1,8 @@
 package app.zeno.audio
 
+/** NaN/Inf -> [fallback]: `coerceIn` da solo lascia passare NaN. */
+internal fun Float.finiteOr(fallback: Float): Float = if (isFinite()) this else fallback
+
 /** Tonalita': [pitchClass] 0 = Do (C), 1 = Do#, ... 11 = Si (B). */
 enum class MusicalKey(val pitchClass: Int) {
     C(0), C_SHARP(1), D(2), D_SHARP(3), E(4), F(5),
@@ -36,8 +39,10 @@ data class AutoTuneParams(
     val retuneMs: Float = 25f,
 ) {
     fun clamped() = copy(
-        amount = amount.coerceIn(0f, 1f),
-        retuneMs = retuneMs.coerceIn(0f, 400f),
+        // NaN/Inf (slider o calcoli UI rotti) non devono mai entrare nel DSP:
+        // un solo NaN avvelena echo/riverbero/compressore per sempre.
+        amount = amount.finiteOr(0.9f).coerceIn(0f, 1f),
+        retuneMs = retuneMs.finiteOr(25f).coerceIn(0f, 400f),
     )
 }
 
@@ -70,24 +75,24 @@ data class FxParams(
     val outputGainDb: Float = 0f,
 ) {
     fun clamped() = copy(
-        inputGainDb = inputGainDb.coerceIn(-24f, 24f),
-        highPassHz = highPassHz.coerceIn(20f, 500f),
-        lowGainDb = lowGainDb.coerceIn(-15f, 15f),
-        midGainDb = midGainDb.coerceIn(-15f, 15f),
-        midFreqHz = midFreqHz.coerceIn(200f, 6000f),
-        highGainDb = highGainDb.coerceIn(-15f, 15f),
-        compThresholdDb = compThresholdDb.coerceIn(-48f, 0f),
-        compRatio = compRatio.coerceIn(1f, 20f),
-        compAttackMs = compAttackMs.coerceIn(0.1f, 200f),
-        compReleaseMs = compReleaseMs.coerceIn(10f, 1000f),
-        compMakeupDb = compMakeupDb.coerceIn(0f, 24f),
-        echoMix = echoMix.coerceIn(0f, 0.9f),
-        echoTimeMs = echoTimeMs.coerceIn(30f, 2000f),
-        echoFeedback = echoFeedback.coerceIn(0f, 0.85f),
-        reverbMix = reverbMix.coerceIn(0f, 0.9f),
-        reverbSize = reverbSize.coerceIn(0f, 1f),
-        reverbDamping = reverbDamping.coerceIn(0f, 1f),
-        outputGainDb = outputGainDb.coerceIn(-24f, 24f),
+        inputGainDb = inputGainDb.finiteOr(0f).coerceIn(-24f, 24f),
+        highPassHz = highPassHz.finiteOr(70f).coerceIn(20f, 500f),
+        lowGainDb = lowGainDb.finiteOr(0f).coerceIn(-15f, 15f),
+        midGainDb = midGainDb.finiteOr(0f).coerceIn(-15f, 15f),
+        midFreqHz = midFreqHz.finiteOr(1000f).coerceIn(200f, 6000f),
+        highGainDb = highGainDb.finiteOr(0f).coerceIn(-15f, 15f),
+        compThresholdDb = compThresholdDb.finiteOr(-18f).coerceIn(-48f, 0f),
+        compRatio = compRatio.finiteOr(3f).coerceIn(1f, 20f),
+        compAttackMs = compAttackMs.finiteOr(5f).coerceIn(0.1f, 200f),
+        compReleaseMs = compReleaseMs.finiteOr(120f).coerceIn(10f, 1000f),
+        compMakeupDb = compMakeupDb.finiteOr(3f).coerceIn(0f, 24f),
+        echoMix = echoMix.finiteOr(0f).coerceIn(0f, 0.9f),
+        echoTimeMs = echoTimeMs.finiteOr(375f).coerceIn(30f, 2000f),
+        echoFeedback = echoFeedback.finiteOr(0.35f).coerceIn(0f, 0.85f),
+        reverbMix = reverbMix.finiteOr(0.15f).coerceIn(0f, 0.9f),
+        reverbSize = reverbSize.finiteOr(0.5f).coerceIn(0f, 1f),
+        reverbDamping = reverbDamping.finiteOr(0.5f).coerceIn(0f, 1f),
+        outputGainDb = outputGainDb.finiteOr(0f).coerceIn(-24f, 24f),
     )
 
     companion object {

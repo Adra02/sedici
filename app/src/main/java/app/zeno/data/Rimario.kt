@@ -69,7 +69,7 @@ class Rimario private constructor(
     }
 
     companion object {
-        const val ASSET_NAME = "rimario.txt.gz"
+        const val ASSET_NAME = "rimario-index.txt.gz"
 
         @Volatile private var instance: Rimario? = null
 
@@ -82,27 +82,18 @@ class Rimario private constructor(
         }
 
         private fun build(context: Context): Rimario {
-            val byKey = HashMap<String, MutableList<RhymeEntry>>()
-            val byAss = HashMap<String, MutableList<RhymeEntry>>()
+            val byKey = HashMap<String, MutableList<RhymeEntry>>(8192)
+            val byAss = HashMap<String, MutableList<RhymeEntry>>(1024)
             val english = HashSet<String>()
             var count = 0
             context.applicationContext.assets.open(ASSET_NAME).use { raw ->
-                BufferedReader(InputStreamReader(GZIPInputStream(raw), Charsets.UTF_8)).useLines { lines ->
+                BufferedReader(InputStreamReader(GZIPInputStream(raw), Charsets.UTF_8), 65536).useLines { lines ->
                     for (line in lines) {
-                        if (line.isEmpty() || line.startsWith("#")) continue
-                        val tab = line.indexOf('\t')
-                        val word = if (tab >= 0) line.substring(0, tab) else line
-                        val eng = tab >= 0 && line.substring(tab + 1) == "1"
-                        if (word.length < 3) continue
-                        val entry = RhymeEntry(
-                            word = word, english = eng,
-                            syllables = maxOf(1, syllables(word)),
-                            key = rhymeKey(word, eng),
-                            assonance = assonanceKey(word, eng),
-                        )
-                        byKey.getOrPut(entry.key) { mutableListOf() } += entry
-                        byAss.getOrPut(entry.assonance) { mutableListOf() } += entry
-                        if (eng) english += word
+                        val a=line.split('\t'); if(a.size<5) continue
+                        val entry=RhymeEntry(a[0],a[4]=="1",a[3].toIntOrNull()?:1,a[1],a[2])
+                        byKey.getOrPut(entry.key){mutableListOf()}+=entry
+                        byAss.getOrPut(entry.assonance){mutableListOf()}+=entry
+                        if(entry.english)english+=entry.word
                         count++
                     }
                 }

@@ -8,7 +8,9 @@ import kotlin.math.sqrt
 object Pitch {
 
     data class Estimate(val freqHz: Float, val confidence: Float, val rms: Float) {
-        val voiced: Boolean get() = freqHz > 0f && confidence >= 0.75f && rms >= 0.008f
+        // Soglia RMS allineata al gate in detectYin: voce quieta ma pulita
+        // (confidenza alta) deve essere intonata, non scartata due volte.
+        val voiced: Boolean get() = freqHz > 0f && confidence >= 0.75f && rms >= 0.004f
     }
 
     val UNVOICED = Estimate(0f, 0f, 0f)
@@ -44,7 +46,7 @@ object Pitch {
      * 1.0 = nessuna correzione. Limitato a +/-4 semitoni per sicurezza.
      */
     fun correctionRatio(freqHz: Float, p: AutoTuneParams): Float {
-        if (!p.enabled || freqHz <= 0f) return 1f
+        if (!p.enabled || !freqHz.isFinite() || freqHz <= 0f) return 1f
         val midi = freqToMidi(freqHz)
         val target = nearestScaleMidi(midi, p.key, p.scale)
         var cents = (target - midi) * 100f
@@ -71,17 +73,22 @@ object Pitch {
         minHz: Float = 60f,
         maxHz: Float = 1000f,
     ): Estimate {
+        require(offset >= 0 && length >= 0 && offset + length <= buffer.size) {
+            "finestra YIN fuori dal buffer"
+        }
+        require(sampleRate > 0 && minHz > 0f && maxHz > minHz) { "range YIN non valido" }
         val maxTau = minOf(length / 2, (sampleRate / minHz).toInt())
         val minTau = maxOf(2, (sampleRate / maxHz).toInt())
         if (maxTau <= minTau + 2) return UNVOICED
 
+        // RMS su tutta la finestra: con la sola prima meta' un attacco nella
+        // seconda meta' risultava silenzio e perdeva l'aggancio.
         var sumSq = 0.0
-        val rmsLen = minOf(length, 1024)
-        for (i in 0 until rmsLen) {
+        for (i in 0 until length) {
             val s = buffer[offset + i].toDouble()
-            sumSq += s * s
+            if (s.isFinite()) sumSq += s * s
         }
-        val rms = sqrt(sumSq / rmsLen).toFloat()
+        val rms = sqrt(sumSq / length).toFloat()
         if (rms < 0.004f) return Estimate(0f, 0f, rms)
 
         // Funzione differenza + media cumulativa normalizzata (CMNDF).
@@ -117,7 +124,14 @@ object Pitch {
             // Nessun aggancio sicuro: prendi il minimo globale, confidenza bassa.
             var best = Float.MAX_VALUE
             for (i in minTau..maxTau) if (cmndf[i] < best) { best = cmndf[i]; tau = i }
-            if (best > 0.35f) return Estimate(0f, 0f, rms)
+            if (best > 0.35f) {
+                // Attacco vocale nella seconda meta' della finestra: la
+                // prima meta' (silenzio/consonante) inquina la differenza.
+                // Riprova sulla sola seconda meta' (range basso ridotto,
+                // ma l'aggancio arriva ~23 ms prima).
+                return secondHalf(buffer, offset, length, sampleRate, minHz, maxHz)
+                    ?: Estimate(0f, 0f, rms)
+            }
         }
 
         // Interpolazione parabolica per precisione sub-campione.
@@ -125,12 +139,30 @@ object Pitch {
         if (tau > 0 && tau < maxTau) {
             val a = cmndf[tau - 1]; val b = cmndf[tau]; val c = cmndf[tau + 1]
             val denom = a - 2f * b + c
-            if (denom != 0f) shift = 0.5f * (a - c) / denom
+            // Denominatore quasi zero -> shift assurdo: un minimo locale vero
+            // sta entro mezzo campione.
+            if (denom != 0f) shift = (0.5f * (a - c) / denom).coerceIn(-0.5f, 0.5f)
         }
         val period = tau + shift
         if (period <= 0f) return Estimate(0f, 0f, rms)
         val freq = sampleRate / period
         val confidence = (1f - cmndf[tau]).coerceIn(0f, 1f)
-        return Estimate(freq, confidence, rms)
+        val estimate = Estimate(freq, confidence, rms)
+        if (!estimate.voiced) {
+            secondHalf(buffer, offset, length, sampleRate, minHz, maxHz)
+                ?.let { return it }
+        }
+        return estimate
+    }
+
+    private fun secondHalf(
+        buffer: FloatArray, offset: Int, length: Int,
+        sampleRate: Int, minHz: Float, maxHz: Float,
+    ): Estimate? {
+        if (length < 1024) return null
+        val est = detectYin(
+            buffer, offset + length / 2, length / 2, sampleRate, minHz, maxHz,
+        )
+        return if (est.voiced) est else null
     }
 }

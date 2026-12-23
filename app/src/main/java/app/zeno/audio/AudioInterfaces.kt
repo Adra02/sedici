@@ -69,6 +69,8 @@ data class ClipUi(
     val durationSec: Float,
     val peaks: List<Float>,
     val label: String = "",
+    val volume: Float = 1f,
+    val fadeSec: Float = 0f,
 )
 
 data class EffectState(
@@ -128,6 +130,7 @@ data class ProjectState(
     val scale: Scale = Scale.MINOR_NATURAL,
     val clips: List<ClipUi> = emptyList(),
     val selectedTrack: TrackId = TrackId.VOCALS_1,
+    val selectedClipId: String? = null,
     val mutedTracks: Set<TrackId> = emptySet(),
     val soloTracks: Set<TrackId> = emptySet(),
     /** Volume per traccia, 0f..1f. Traccia assente = 1f. */
@@ -182,6 +185,13 @@ interface AudioEngine {
     fun setTrackMuted(track: TrackId, muted: Boolean)
     fun setTrackSolo(track: TrackId, solo: Boolean)
     fun setTrackVolume(track: TrackId, volume: Float)
+    fun selectClip(id: String?)
+    fun splitClip(id: String, atSec: Float)
+    fun deleteClip(id: String)
+    fun duplicateClip(id: String)
+    fun moveClip(id: String, deltaSec: Float)
+    fun setClipVolume(id: String, volume: Float)
+    fun setClipFade(id: String, fadeSec: Float)
 
     fun applyPreset(preset: PresetUi)
     fun savePreset(name: String)

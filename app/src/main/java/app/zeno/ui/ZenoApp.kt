@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import app.zeno.audio.AudioEngine
 import app.zeno.data.UpdateInfo
 import app.zeno.data.ZenoData
+import kotlinx.coroutines.delay
 
 private enum class Screen { HOME, NOTES, EDITOR }
 
@@ -62,9 +63,14 @@ fun ZenoApp(
         }
 
         var update by remember { mutableStateOf<UpdateInfo?>(null) }
-        var updateDismissed by rememberSaveable { mutableStateOf(false) }
+        // Controllo all'avvio e poi periodico finché l'app è aperta
+        // (throttle/snooze li applica il checker). Un null da throttle
+        // non deve far sparire un avviso già mostrato.
         LaunchedEffect(Unit) {
-            data.updates.checkForUpdate { info -> update = info }
+            while (true) {
+                data.updates.checkForUpdate { info -> if (info != null) update = info }
+                delay(11 * 60 * 1000L)
+            }
         }
 
         val demoLauncher = rememberLauncherForActivityResult(
@@ -81,10 +87,20 @@ fun ZenoApp(
             if (uri != null) engine.importBeat(uri)
         }
 
+        // Uscire dall'editor ferma play/registrazione (pause durante una
+        // take la chiude e la salva): niente audio che continua in Home
+        // senza comandi. Il progetto resta aperto: da Home si rientra con
+        // "Torna al progetto" senza distruggerlo.
+        fun leaveEditor() {
+            if (project.isPlaying || project.isRecording) engine.pause()
+            screenName = Screen.HOME.name
+        }
+
         // Indietro da Note/Editor torna in Home. Gli sheet dell'editor hanno
         // il loro handler più interno e vengono chiusi per primi.
         BackHandler(enabled = screen != Screen.HOME) {
-            screenName = Screen.HOME.name
+            if (screen == Screen.EDITOR) leaveEditor()
+            else screenName = Screen.HOME.name
         }
 
         Box(
@@ -95,8 +111,12 @@ fun ZenoApp(
             when (screen) {
                 Screen.HOME -> HomeScreen(
                     isOnline = isOnline,
-                    update = if (updateDismissed) null else update,
+                    update = update,
                     versionName = versionName,
+                    openProjectTitle = project.title.takeIf {
+                        project.clips.isNotEmpty() || project.durationSec > 0f
+                    },
+                    onResumeProject = { screenName = Screen.EDITOR.name },
                     onOpenNotes = { screenName = Screen.NOTES.name },
                     onRecordNow = {
                         engine.openBlankProject()
@@ -104,17 +124,23 @@ fun ZenoApp(
                     },
                     onImportDemo = { demoLauncher.launch(arrayOf("audio/*")) },
                     onInstallUpdate = { info -> data.updates.downloadAndInstall(info) },
-                    onDismissUpdate = { updateDismissed = true },
+                    onDismissUpdate = {
+                        update?.let { data.updates.snooze(it.versionName) }
+                        update = null
+                    },
                 )
                 Screen.NOTES -> NotesScreen(
                     notes = data.notes,
                     rhymes = data.rhymes,
+                    engine = engine,
+                    project = project,
+                    onImportBeat = { beatLauncher.launch(arrayOf("audio/*")) },
                     onBack = { screenName = Screen.HOME.name },
                 )
                 Screen.EDITOR -> EditorScreen(
                     engine = engine,
                     project = project,
-                    onBack = { screenName = Screen.HOME.name },
+                    onBack = { leaveEditor() },
                     onImportBeat = { beatLauncher.launch(arrayOf("audio/*")) },
                 )
             }

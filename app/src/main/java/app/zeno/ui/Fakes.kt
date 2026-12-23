@@ -188,6 +188,13 @@ class FakeAudioEngine : AudioEngine {
         update(state.copy(trackVolumes = state.trackVolumes + (track to volume.coerceIn(0f, 1f))))
     }
 
+    override fun selectClip(id: String?) = update(state.copy(selectedClipId=id))
+    override fun splitClip(id: String, atSec: Float) = Unit
+    override fun deleteClip(id: String) = update(state.copy(clips=state.clips.filterNot{it.id==id},selectedClipId=null))
+    override fun duplicateClip(id: String) = Unit
+    override fun moveClip(id: String, deltaSec: Float) = Unit
+    override fun setClipVolume(id: String, volume: Float) = Unit
+    override fun setClipFade(id: String, fadeSec: Float) = Unit
     override fun applyPreset(preset: PresetUi) {
         val (chain, live) = when (preset.id) {
             "trap" -> FxChainState(
@@ -347,6 +354,7 @@ fun fakeZenoData(): ZenoData {
         updates = object : UpdateChecker {
             override fun checkForUpdate(onResult: (UpdateInfo?) -> Unit) = onResult(null)
             override fun downloadAndInstall(info: UpdateInfo) = Unit
+            override fun snooze(versionName: String) = Unit
         },
         connectivity = object : ConnectivityMonitor {
             override val isOnline: Boolean = true

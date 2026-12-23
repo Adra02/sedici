@@ -70,10 +70,17 @@ class EngineAdapter(context: Context) : AudioEngine {
     // Audio del progetto (guardato da lock per gli scambi di riferimento;
     // PcmAudio è trattato come immutabile: ogni modifica crea una copia).
     private var beatAudio: PcmAudio? = null
+    // Cache peaks beat: clipsOf() gira a ogni edit e peaksOf scansiona
+    // milioni di campioni; sul thread UI era jank a ogni slider/clip.
+    private var beatPeaksFor: PcmAudio? = null
+    private var beatPeaks: List<Float> = emptyList()
     private val voiceTracks = mutableMapOf<TrackId, PcmAudio?>(
         TrackId.VOCALS_1 to null, TrackId.VOCALS_2 to null,
         TrackId.VOCALS_3 to null, TrackId.VOCALS_4 to null,
     )
+    private data class Segment(val id:String,val track:TrackId,val startFrame:Int,val audio:PcmAudio,val volume:Float=1f,val fadeSec:Float=0f,val peaks: List<Float> = emptyList())
+    private val segments=mutableListOf<Segment>()
+    private var segmentSeq=0
 
     /** Tonalità rilevata dal server per la demo: usata quando key = null (Auto). */
     @Volatile private var detectedKey: MusicalKey? = null
@@ -90,6 +97,7 @@ class EngineAdapter(context: Context) : AudioEngine {
     private data class UndoSnapshot(
         val beat: PcmAudio?,
         val voices: Map<TrackId, PcmAudio?>,
+        val segments: List<Segment>,
         val title: String,
         val bpm: Int,
         val key: MusicalKey?,
@@ -198,7 +206,7 @@ class EngineAdapter(context: Context) : AudioEngine {
         // Playhead: aggiorna la posizione mentre suona/registra.
         Thread({
             while (!released) {
-                try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+                try { Thread.sleep(33) } catch (_: InterruptedException) { break }
                 val s = state
                 if (s.isPlaying || s.isRecording) {
                     val pos = engine.positionMs / 1000f
@@ -249,7 +257,7 @@ class EngineAdapter(context: Context) : AudioEngine {
         if (hasContent()) pushUndo()
         synchronized(lock) {
             beatAudio = null
-            voiceTracks.keys.forEach { voiceTracks[it] = null }
+            segments.clear(); voiceTracks.keys.forEach { voiceTracks[it] = null }
         }
         detectedKey = null
         engine.pause()
@@ -398,8 +406,8 @@ class EngineAdapter(context: Context) : AudioEngine {
                 if (hasContent()) pushUndo()
                 synchronized(lock) {
                     beatAudio = beatPcm
-                    voiceTracks.keys.forEach { voiceTracks[it] = null }
-                    voiceTracks[TrackId.VOCALS_1] = vocalsPcm
+                    segments.clear(); voiceTracks.keys.forEach { voiceTracks[it] = null }
+                    addSegmentLocked(TrackId.VOCALS_1,0,vocalsPcm)
                 }
                 detectedKey = metaKey
                 engine.pause()
@@ -429,10 +437,12 @@ class EngineAdapter(context: Context) : AudioEngine {
                 // Solo ora: tutto scaricato, decodificato e salvato.
                 onlineClient.ack(job.id)
             } catch (e: CancellationException) {
+                SeparationService.stop(appContext)
                 if (gen == processingGen) update {
                     it.copy(isProcessing = false, processingLabel = "", processingProgress = null)
                 }
             } catch (e: Exception) {
+                SeparationService.update(appContext,title,"Separazione non riuscita, riprova",0.0,error=true)
                 if (gen == processingGen) update {
                     it.copy(
                         isProcessing = false, processingLabel = "",
@@ -448,6 +458,7 @@ class EngineAdapter(context: Context) : AudioEngine {
 
     override fun importBeat(uri: Uri) {
         if (state.isProcessing) return
+        engine.pause(); update{it.copy(isPlaying=false)}
         takePersistable(uri)
         val gen = ++processingGen
         update {
@@ -512,7 +523,7 @@ class EngineAdapter(context: Context) : AudioEngine {
 
     override fun play() {
         val s = state
-        if (s.isRecording || s.isPlaying) return
+        if (s.isRecording || s.isPlaying || s.isProcessing) return
         if (s.durationSec <= 0f) return // niente da suonare
         update {
             it.copy(
@@ -560,14 +571,10 @@ class EngineAdapter(context: Context) : AudioEngine {
         val target = if (track == TrackId.BEAT) TrackId.VOCALS_1 else track
         var posSec = state.positionSec
         if (state.durationSec > 0f && posSec >= state.durationSec - 0.05f) posSec = 0f
-        try {
-            recorder.start()
-        } catch (e: Exception) {
-            setError("Microfono non disponibile: controlla il permesso e riprova.")
-            return
-        }
+        // Prima prepara tutto (undo, mix cuffia, seek, UI), poi microfono e
+        // SUBITO play: prima il recorder partiva prima di seek/UI e la take
+        // includeva quel ritardo, finendo fuori tempo rispetto al beat.
         pushUndo()
-        recordingActive = true
         recordingTrack = target
         recordStartFrame = (posSec * SAMPLE_RATE).toLong()
         // In cuffia: beat + altre voci, non la vecchia take sulla traccia.
@@ -576,9 +583,25 @@ class EngineAdapter(context: Context) : AudioEngine {
         update {
             it.copy(
                 isRecording = true, isPlaying = true, selectedTrack = target,
-                positionSec = posSec, errorMessage = null,
+                positionSec = posSec, errorMessage = null, selectedClipId="recording",
+                clips=it.clips.filterNot{c->c.id=="recording"}+ClipUi("recording",target,posSec,0.2f,listOf(0.1f),"REC"),
+                durationSec=maxOf(it.durationSec,posSec+0.2f),
             )
         }
+        var lastUiMs=0L
+        try {
+            recorder.start { peak ->
+                val now=System.currentTimeMillis(); if(now-lastUiMs>=100){lastUiMs=now; val dur=maxOf(0.2f,recorder.recordedMs/1000f); update{st->st.copy(clips=st.clips.map{if(it.id=="recording")it.copy(durationSec=dur,peaks=(it.peaks+peak.coerceIn(0.02f,1f)).takeLast(160))else it},durationSec=maxOf(st.durationSec,posSec+dur))}}
+            }
+        } catch (e: Exception) {
+            recordingTrack = null
+            update { it.copy(isRecording = false, isPlaying = false,
+                clips = it.clips.filterNot { c -> c.id == "recording" }, selectedClipId = null) }
+            rebuildVoiceMixAsync(exclude = null)
+            setError("Microfono non disponibile: controlla il permesso e riprova.")
+            return
+        }
+        recordingActive = true
         engine.play() // anche senza beat: è l'orologio della registrazione
     }
 
@@ -587,45 +610,36 @@ class EngineAdapter(context: Context) : AudioEngine {
         recordingActive = false
         val target = recordingTrack ?: TrackId.VOCALS_1
         recordingTrack = null
-        val recorded = runCatching { recorder.stop() }
-            .getOrElse { PcmAudio.silence(SAMPLE_RATE, 1, 0) }
+        // Fine sulla timeline del beat: pausa prima, poi ferma il mic e
+        // taglia la coda registrata oltre il punto di stop (join del
+        // recorder, ritardo executor a fine beat): la clip non deve
+        // allungarsi oltre dove il beat si e' fermato.
+        val endFrame = engine.positionMs * SAMPLE_RATE / 1000
         engine.pause()
+        val rawRecorded = runCatching { recorder.stop() }
+            .getOrElse { PcmAudio.silence(SAMPLE_RATE, 1, 0) }
+        val expectedFrames = (endFrame - recordStartFrame).toInt()
+        val recorded = if (expectedFrames >= SAMPLE_RATE / 10 &&
+            rawRecorded.frames > expectedFrames) {
+            PcmAudio(SAMPLE_RATE, 1, rawRecorded.samples.copyOf(expectedFrames))
+        } else rawRecorded
         update {
             it.copy(
                 isRecording = false, isPlaying = false,
                 positionSec = engine.positionMs / 1000f,
             )
         }
-        if (recorded.frames < SAMPLE_RATE / 10) { // take troppo corta: scarta
+        if (recorded.frames < SAMPLE_RATE / 10) { update{it.copy(clips=it.clips.filterNot{c->c.id=="recording"},selectedClipId=null)}
             rebuildVoiceMixAsync(exclude = null)
             return
         }
         val startFrame = recordStartFrame
-        executor.execute {
-            val merged: PcmAudio
-            synchronized(lock) {
-                merged = mergeAt(voiceTracks[target], recorded, startFrame)
-                voiceTracks[target] = merged
-            }
-            runCatching {
-                WavIo.write(
-                    File(
-                        projectDir().apply { mkdirs() },
-                        "vocals${target.ordinal + 1}.wav",
-                    ),
-                    merged,
-                )
-            }
-            rebuildVoiceMixNow(exclude = null)
-            val voices = voiceSnapshot()
-            val beat = synchronized(lock) { beatAudio }
-            update {
-                it.copy(
-                    clips = clipsOf(beat, voices),
-                    durationSec = durationSecOf(beat, voices),
-                )
-            }
-        }
+        val merged: PcmAudio; val newId:String
+        synchronized(lock) { replaceRegionLocked(target,startFrame.toInt(),recorded.frames); newId=addSegmentLocked(target,startFrame.toInt(),recorded).id; merged=voiceTracks[target]?:recorded }
+        val voices=voiceSnapshot(); val beat=synchronized(lock){beatAudio}
+        rebuildVoiceMixNow(exclude=null); engine.voiceMuted=false; engine.seekToMs(startFrame*1000L/SAMPLE_RATE)
+        update{it.copy(clips=clipsOf(beat,voices),durationSec=durationSecOf(beat,voices),selectedClipId=newId,positionSec=startFrame.toFloat()/SAMPLE_RATE)}
+        executor.execute { runCatching{WavIo.write(File(projectDir().apply{mkdirs()},"vocals${target.ordinal+1}.wav"),merged)} }
     }
 
     /** Inserisce [take] in [old] a [startFrame] (sovrascrive, allunga se serve). */
@@ -650,7 +664,7 @@ class EngineAdapter(context: Context) : AudioEngine {
             undoStack.add(
                 UndoSnapshot(
                     beat = beatAudio,
-                    voices = voiceTracks.toMap(),
+                    voices = voiceTracks.toMap(), segments = segments.toList(),
                     title = s.title, bpm = s.bpm, key = s.key, scale = s.scale,
                     selectedTrack = s.selectedTrack,
                     muted = s.mutedTracks, solo = s.soloTracks,
@@ -671,7 +685,8 @@ class EngineAdapter(context: Context) : AudioEngine {
         engine.pause()
         synchronized(lock) {
             beatAudio = snap.beat
-            voiceTracks.keys.forEach { voiceTracks[it] = snap.voices[it] }
+            segments.clear(); segments.addAll(snap.segments)
+            voiceTracks.keys.forEach { refreshTrackLocked(it) }
         }
         detectedKey = snap.detectedKey
         engine.setBeat(snap.beat)
@@ -740,7 +755,7 @@ class EngineAdapter(context: Context) : AudioEngine {
         val gen = ++mixGen
         executor.execute {
             if (gen != mixGen) return@execute // superato da un cambio più recente
-            try { Thread.sleep(80) } catch (_: InterruptedException) { return@execute }
+            try { Thread.sleep(16) } catch (_: InterruptedException) { return@execute }
             if (gen == mixGen && !released) rebuildVoiceMixNow(exclude)
         }
     }
@@ -920,7 +935,7 @@ class EngineAdapter(context: Context) : AudioEngine {
     private fun applyDspParams(s: ProjectState) {
         engine.updateAutoTune(autoTuneParams(s))
         engine.updateFx(fxParams(s))
-        engine.voiceGain = s.liveVocals.monitorVolume.coerceIn(0f, 1f)
+        engine.voiceGain = if(s.liveVocals.enabled) s.liveVocals.monitorVolume.coerceIn(0f,1f) else 1f
         engine.beatGain = effectiveGain(TrackId.BEAT, s)
     }
 
@@ -1082,6 +1097,26 @@ class EngineAdapter(context: Context) : AudioEngine {
         listeners.clear()
     }
 
+
+    private fun refreshTrackLocked(track:TrackId){
+        val segs=segments.filter{it.track==track}; if(segs.isEmpty()){voiceTracks[track]=null;return}
+        val frames=segs.maxOf{it.startFrame+it.audio.frames}; val out=FloatArray(frames)
+        for(seg in segs){ val fade=(seg.fadeSec*SAMPLE_RATE).toInt().coerceAtMost(seg.audio.frames/2)
+            for(i in 0 until seg.audio.frames){ var g=seg.volume; if(fade>0){ if(i<fade)g*=i.toFloat()/fade; if(i>=seg.audio.frames-fade)g*=(seg.audio.frames-1-i).toFloat()/fade }; out[seg.startFrame+i]+=seg.audio.samples[i]*g } }
+        voiceTracks[track]=PcmAudio(SAMPLE_RATE,1,out)
+    }
+    private fun addSegmentLocked(track:TrackId,start:Int,audio:PcmAudio,volume:Float=1f,fade:Float=0f):Segment{val seg=Segment("clip-${++segmentSeq}",track,start.coerceAtLeast(0),audio,volume,fade,peaksOf(audio));segments.add(seg);refreshTrackLocked(track);return seg}
+    private fun slice(audio:PcmAudio,from:Int,to:Int)=PcmAudio(SAMPLE_RATE,1,audio.samples.copyOfRange(from.coerceIn(0,audio.frames),to.coerceIn(0,audio.frames)))
+    private fun replaceRegionLocked(track:TrackId,start:Int,frames:Int){val end=start+frames;val old=segments.filter{it.track==track};segments.removeAll(old);for(seg in old){val segEnd=seg.startFrame+seg.audio.frames;if(segEnd<=start||seg.startFrame>=end){segments.add(seg)}else{if(seg.startFrame<start)segments.add(seg.copy(id="clip-${++segmentSeq}",audio=slice(seg.audio,0,start-seg.startFrame)));if(segEnd>end)segments.add(seg.copy(id="clip-${++segmentSeq}",startFrame=end,audio=slice(seg.audio,end-seg.startFrame,seg.audio.frames)))}};refreshTrackLocked(track)}
+    private fun afterClipEdit(track:TrackId,selected:String?=state.selectedClipId){rebuildVoiceMixNow(null);val beat=synchronized(lock){beatAudio};val voices=voiceSnapshot();update{it.copy(clips=clipsOf(beat,voices),durationSec=durationSecOf(beat,voices),selectedClipId=selected,selectedTrack=track)}}
+    override fun selectClip(id:String?){val seg=synchronized(lock){segments.firstOrNull{it.id==id}};update{it.copy(selectedClipId=id,selectedTrack=seg?.track?:it.selectedTrack)}}
+    override fun splitClip(id:String,atSec:Float){if(recordingActive||state.isProcessing)return;val seg=synchronized(lock){segments.firstOrNull{it.id==id}}?:return;val cut=(atSec*SAMPLE_RATE).toInt()-seg.startFrame;if(cut<=SAMPLE_RATE/20||cut>=seg.audio.frames-SAMPLE_RATE/20){setError("Metti la linea dentro la clip per tagliarla.");return};pushUndo();var rightId="";synchronized(lock){segments.remove(seg);addSegmentLocked(seg.track,seg.startFrame,slice(seg.audio,0,cut),seg.volume,seg.fadeSec);rightId=addSegmentLocked(seg.track,seg.startFrame+cut,slice(seg.audio,cut,seg.audio.frames),seg.volume,seg.fadeSec).id};afterClipEdit(seg.track,rightId)}
+    override fun deleteClip(id:String){val seg=synchronized(lock){segments.firstOrNull{it.id==id}}?:return;pushUndo();synchronized(lock){segments.remove(seg);refreshTrackLocked(seg.track)};afterClipEdit(seg.track,null)}
+    override fun duplicateClip(id:String){val seg=synchronized(lock){segments.firstOrNull{it.id==id}}?:return;pushUndo();val nid=synchronized(lock){addSegmentLocked(seg.track,seg.startFrame+seg.audio.frames,seg.audio,seg.volume,seg.fadeSec).id};afterClipEdit(seg.track,nid)}
+    override fun moveClip(id:String,deltaSec:Float){val seg=synchronized(lock){segments.firstOrNull{it.id==id}}?:return;synchronized(lock){segments.remove(seg);segments.add(seg.copy(startFrame=(seg.startFrame+deltaSec*SAMPLE_RATE).toInt().coerceAtLeast(0)));refreshTrackLocked(seg.track)};afterClipEdit(seg.track,id)}
+    override fun setClipVolume(id:String,volume:Float){val seg=synchronized(lock){segments.firstOrNull{it.id==id}}?:return;synchronized(lock){segments.remove(seg);segments.add(seg.copy(volume=volume.coerceIn(0f,1.5f)));refreshTrackLocked(seg.track)};afterClipEdit(seg.track,id)}
+    override fun setClipFade(id:String,fadeSec:Float){val seg=synchronized(lock){segments.firstOrNull{it.id==id}}?:return;synchronized(lock){segments.remove(seg);segments.add(seg.copy(fadeSec=fadeSec.coerceIn(0f,3f)));refreshTrackLocked(seg.track)};afterClipEdit(seg.track,id)}
+
     // --------------------------------------------------------------- utility
 
     private fun projectDir(): File = File(appContext.filesDir, "zeno/projects/current")
@@ -1094,45 +1129,24 @@ class EngineAdapter(context: Context) : AudioEngine {
         return ms / 1000f
     }
 
-    private fun clipsOf(
-        beat: PcmAudio?,
-        voices: Map<TrackId, PcmAudio?>,
-    ): List<ClipUi> {
-        val clips = mutableListOf<ClipUi>()
-        for (track in listOf(
-            TrackId.VOCALS_1, TrackId.VOCALS_2, TrackId.VOCALS_3, TrackId.VOCALS_4,
-        )) {
-            val audio = voices[track] ?: continue
-            if (audio.frames == 0) continue
-            clips.add(
-                ClipUi(
-                    id = track.name.lowercase(),
-                    track = track,
-                    startSec = 0f,
-                    durationSec = audio.durationMs / 1000f,
-                    peaks = peaksOf(audio),
-                    label = track.label,
-                ),
-            )
-        }
-        if (beat != null && beat.frames > 0) {
-            clips.add(
-                ClipUi(
-                    id = "beat",
-                    track = TrackId.BEAT,
-                    startSec = 0f,
-                    durationSec = beat.durationMs / 1000f,
-                    peaks = peaksOf(beat),
-                    label = TrackId.BEAT.label,
-                ),
-            )
+    private fun clipsOf(beat: PcmAudio?, voices: Map<TrackId, PcmAudio?>): List<ClipUi> {
+        val clips=mutableListOf<ClipUi>()
+        synchronized(lock){ segments.sortedWith(compareBy({it.track.ordinal},{it.startFrame})).forEach{seg->
+            clips.add(ClipUi(seg.id,seg.track,seg.startFrame.toFloat()/SAMPLE_RATE,seg.audio.durationMs/1000f,seg.peaks.ifEmpty{peaksOf(seg.audio)},seg.track.label,seg.volume,seg.fadeSec))
+        }}
+        if(beat!=null&&beat.frames>0){
+            val peaks = synchronized(lock) {
+                if (beatPeaksFor !== beat) { beatPeaks = peaksOf(beat); beatPeaksFor = beat }
+                beatPeaks
+            }
+            clips.add(ClipUi("beat",TrackId.BEAT,0f,beat.durationMs/1000f,peaks,TrackId.BEAT.label))
         }
         return clips
     }
 
     /** Peaks 0..1 per la waveform, normalizzati sul picco della clip. */
     private fun peaksOf(audio: PcmAudio): List<Float> {
-        val count = (audio.durationMs / 1000f * 5f).roundToInt().coerceIn(40, 600)
+        val count = (audio.durationMs / 1000f * 5f).roundToInt().coerceIn(40, 160)
         val bucket = maxOf(1, audio.frames / count)
         val peaks = FloatArray(count)
         var globalPeak = 0f

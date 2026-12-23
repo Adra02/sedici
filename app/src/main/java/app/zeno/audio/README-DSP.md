@@ -78,6 +78,20 @@ engine.release()
   da sola. `voiceMuted` silenzia la voce in playback (usato in take).
 - Decode, `renderMixOffline`, `exportWav` sono **bloccanti**: mai sul
   thread UI.
+- **NaN/Inf mai nel DSP**: parametri clampati con fallback, campioni non
+  finiti azzerati ai confini (decode, recorder, Auto-Tune, FX, WAV out).
+  Un solo NaN prima avvelenava echo/riverbero/compressore per sempre e
+  faceva fallire l'export.
+- **WAV** riconosciuti dai magic byte (anche da Uri): lettura streaming,
+  PCM 8/16/24/32, float32/64, WAVE_FORMAT_EXTENSIBLE, `data` prima di
+  `fmt `. File malformati = errore pulito, mai loop infiniti. Decode
+  MediaCodec con timeout anti-stallo e downmix corretto oltre 2 canali.
+- **Recorder**: ripiego reale VOICE_PERFORMANCE → MIC, start/stop
+  sincronizzati, nessun AudioRecord lasciato aperto in caso di errore.
+- `PcmAudio` è immutabile: conversioni già nel formato giusto non copiano
+  (niente copie da 60 MB a ogni passaggio). Resample con cache dei
+  coefficienti per fase: import 48 kHz → 44,1 kHz di un brano intero
+  non blocca più per decine di secondi.
 
 ## Limiti onesti
 

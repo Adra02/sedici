@@ -31,7 +31,7 @@ import java.security.MessageDigest
  * Throttle/snooze come prima: controllo all'avvio al massimo ogni 10 min,
  * al ritorno in primo piano ogni 30 min, "Più tardi" rimanda quella
  * versione di 24 ore (il download può comunque avvenire: si nasconde
- * solo l'avviso). Vedi [shouldCheck]/[snooze]/[isSnoozed].
+ * solo l'avviso). Vedi [shouldCheck]/[snoozeVersion]/[isSnoozed].
  *
  * Chiamate di rete/disco BLOCCANTI: fuori dal main thread ([install] invece
  * va bene ovunque, lancia solo intent). Richiede nel manifest:
@@ -44,13 +44,27 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
         Thread(r, "zeno-update").apply { isDaemon = true }
     }
     @Volatile private var lastRelease: ReleaseInfo? = null
+    private val installInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /** Interfaccia UI: asincrono, null se nessun aggiornamento o offline. */
+    /**
+     * Interfaccia UI: asincrono, null se nessun aggiornamento, offline,
+     * controllo troppo recente (throttle) o versione rimandata con "Dopo".
+     */
     override fun checkForUpdate(onResult: (UpdateInfo?) -> Unit) {
         executor.execute {
             val info = try {
-                check().also { lastRelease = it }?.let {
-                    UpdateInfo(versionName = it.version, downloadUrl = it.apkUrl)
+                if (!shouldCheck(CheckReason.STARTUP)) {
+                    null
+                } else {
+                    check().also { lastRelease = it }
+                        ?.takeUnless { isSnoozed(it.version) }
+                        ?.let {
+                            UpdateInfo(
+                                versionName = it.version,
+                                downloadUrl = it.apkUrl,
+                                notes = it.notes,
+                            )
+                        }
                 }
             } catch (_: Exception) { null }
             onResult(info)
@@ -59,6 +73,8 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
 
     /** Interfaccia UI: scarica, verifica e apre l'installer (o le impostazioni permesso). */
     override fun downloadAndInstall(info: UpdateInfo) {
+        // Doppio tocco su "Installa": un solo download/installer, mai due in coda.
+        if (!installInFlight.compareAndSet(false, true)) return
         executor.execute {
             try {
                 val release = lastRelease?.takeIf { it.version == info.versionName }
@@ -67,9 +83,13 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
                 install(download(release))
             } catch (_: Exception) {
                 // Silenzio: si riprova al prossimo controllo, come update.ts.
+            } finally {
+                installInFlight.set(false)
             }
         }
     }
+
+    override fun snooze(versionName: String) = snoozeVersion(versionName)
 
 
     private val appContext = context.applicationContext
@@ -87,6 +107,7 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
         /** URL asset zeno.apk.sha256, se presente nella release. */
         val checksumUrl: String? = null,
         val publishedAt: String? = null,
+        val notes: String = "",
     )
 
     enum class InstallResult { INSTALLER_OPENED, NEEDS_PERMISSION }
@@ -115,8 +136,10 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
         val json = try {
             val conn = open(API_URL, accept = "application/vnd.github+json")
             val status = conn.responseCode
-            val text = (if (status in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val text = readCapped(
+                if (status in 200..299) conn.inputStream else conn.errorStream,
+                1_000_000,
+            )
             conn.disconnect()
             if (status !in 200..299) throw UpdateException("check_failed", "GitHub non disponibile ($status)")
             JSONObject(text)
@@ -141,7 +164,7 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
     }
 
     /** "Più tardi": nasconde l'avviso per questa versione (o più vecchie) 24 ore. */
-    fun snooze(version: String) {
+    fun snoozeVersion(version: String) {
         prefs.edit().putString(KEY_SNOOZE_VERSION, version)
             .putLong(KEY_SNOOZE_UNTIL, System.currentTimeMillis() + SNOOZE_MS).apply()
     }
@@ -170,8 +193,12 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
         val dir = File(appContext.filesDir, "updates").apply { mkdirs() }
         val dest = File(dir, "zeno-${release.version}.apk")
         if (dest.isFile && dest.length() == release.apkSize) {
-            runCatching { verifyApk(dest) }.onSuccess {
-                onProgress(100); return dest
+            val hashOk = release.apkSha256 == null ||
+                sha256Of(dest) == release.apkSha256
+            if (hashOk) {
+                runCatching { verifyApk(dest) }.onSuccess {
+                    onProgress(100); return dest
+                }
             }
             dest.delete()
         }
@@ -307,11 +334,41 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
 
     // ------------------------------------------------------------ interno
 
+    private fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Legge al massimo [maxChars] caratteri: risposte enormi non devono riempire la RAM. */
+    private fun readCapped(stream: java.io.InputStream?, maxChars: Int): String {
+        if (stream == null) return ""
+        return stream.bufferedReader(Charsets.UTF_8).use { reader ->
+            val out = StringBuilder()
+            val buf = CharArray(4096)
+            while (out.length < maxChars) {
+                val n = reader.read(buf, 0, minOf(buf.size, maxChars - out.length))
+                if (n < 0) break
+                out.append(buf, 0, n)
+            }
+            out.toString()
+        }
+    }
+
     private fun fetchText(url: String): String {
         val conn = open(url)
         val status = conn.responseCode
-        val text = (if (status in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        // Il file .sha256 è una riga: oltre 4 KB è spazzatura.
+        val text = readCapped(
+            if (status in 200..299) conn.inputStream else conn.errorStream, 4096,
+        )
         conn.disconnect()
         if (status !in 200..299)
             throw UpdateException("download_failed", "Download aggiornamento non riuscito ($status)")
@@ -383,6 +440,10 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
                 apkSha256 = apk.third,
                 checksumUrl = checksum?.first,
                 publishedAt = json.optString("published_at").ifEmpty { null },
+                notes = json.optString("body").lineSequence()
+                    .map { it.trim().trimStart('#', '-', '*', ' ') }
+                    .firstOrNull { it.isNotEmpty() }
+                    ?.take(160) ?: "",
             )
         }
 
@@ -408,8 +469,11 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
             if (value == null) return null
             val m = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?(?:\\+[0-9A-Za-z.-]+)?$")
                 .find(value.trim()) ?: return null
+            val major = m.groupValues[1].toIntOrNull() ?: return null
+            val minor = m.groupValues[2].toIntOrNull() ?: return null
+            val patch = m.groupValues[3].toIntOrNull() ?: return null
             return SemVer(
-                m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt(),
+                major, minor, patch,
                 m.groupValues[4].split(".").filter { it.isNotEmpty() },
             )
         }
