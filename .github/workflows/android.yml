@@ -2,12 +2,12 @@ name: APK Android ZENO nativa
 on:
   push:
     branches: [main]
-    tags: ['v3.0.0']
+    tags: ['v3.0.1']
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: zeno-native-android
+  group: zeno-native-android-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
   apk:
@@ -23,40 +23,36 @@ jobs:
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
           mkdir -p ~/.android
-          if [ -n "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
-            printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
-          elif [ -s ci/debug.keystore ]; then
+          if [ -s ci/debug.keystore ]; then
             cp ci/debug.keystore ~/.android/debug.keystore
+          elif [ -n "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
+            printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
           else
             echo "ERRORE: manca firma stabile"; exit 1
           fi
           EXPECTED="a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f"
-          ACTUAL=$(keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -E 'SHA256:' | head -1 | sed 's/.*SHA256://' | tr -d ': ' | tr 'A-F' 'a-f')
+          ACTUAL=$(keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':' | tr 'A-F' 'a-f')
           echo "Certificato: $ACTUAL"
           [ "$ACTUAL" = "$EXPECTED" ] || { echo "ERRORE firma diversa"; exit 1; }
-      - name: Gradle wrapper
+      - name: Build APK
         run: |
-          if [ ! -f gradlew ]; then gradle wrapper --gradle-version 8.9 || true; fi
-          ls -la
-      - name: Build APK debug (firmato con debug.keystore stabile)
+          if [ ! -x ./gradlew ]; then gradle wrapper --gradle-version 8.7; fi
+          ./gradlew --no-daemon assembleDebug
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
+          test -n "$APK"
+          cp "$APK" zeno.apk
+          ls -lh zeno.apk
+      - name: Pubblica release v3.0.1
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -f gradlew ]; then chmod +x gradlew; ./gradlew --no-daemon assembleDebug; else gradle --no-daemon assembleDebug; fi
-      - name: Prepara asset release
-        run: |
-          cp app/build/outputs/apk/debug/app-debug.apk zeno.apk
-          sha256sum zeno.apk > zeno.apk.sha256
-          ls -l zeno.apk*
+          if gh release view v3.0.1 >/dev/null 2>&1; then
+            gh release upload v3.0.1 zeno.apk --clobber
+          else
+            gh release create v3.0.1 zeno.apk --title "ZENO 3.0.1 nativa" --notes "APK ZENO 3.0.1 nativa. Firma stabile a91f75e6."
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: zeno-native-apk
-          path: |
-            zeno.apk
-            zeno.apk.sha256
-      - name: Release su tag
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: ZENO 3.0.0 nativa
-          files: |
-            zeno.apk
-            zeno.apk.sha256
+          name: zeno-3.0.1-apk
+          path: zeno.apk
