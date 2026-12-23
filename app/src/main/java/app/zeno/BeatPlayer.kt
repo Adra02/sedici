@@ -4,13 +4,16 @@ import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 class BeatPlayer(private val context:Context){
  private val prefs=context.getSharedPreferences("zeno-beat",Context.MODE_PRIVATE)
  private var player:MediaPlayer?=null
- var name:String=prefs.getString("name","")?:""; private set
- var playing=false; private set
- var ready=false; private set
- var error=""; private set
+ var name:String by mutableStateOf(prefs.getString("name","")?:""); private set
+ var playing by mutableStateOf(false); private set
+ var ready by mutableStateOf(false); private set
+ var error by mutableStateOf(""); private set
  private val listeners=mutableSetOf<()->Unit>()
  fun addListener(l:()->Unit){listeners+=l}; fun removeListener(l:()->Unit){listeners-=l}
  private fun notifyListeners(){listeners.toList().forEach{runCatching{it()}}}

@@ -11,7 +11,7 @@ import java.util.zip.GZIPInputStream
  * di `sedici/src/core.ts` (cleanWord/phonetic/rhymeKey/searchRhymes), così le
  * rime trovate sono le stesse della versione precedente.
  *
- * Dizionario in `assets/rimario.txt.gz` (~123k parole, ~0,5 MB):
+ * Dizionario in `assets/rimario.txt.dat` (~123k parole, ~0,5 MB):
  * una parola per riga, suffisso "\t1" = inglesismo.
  * Fonte italiano: pacchetto npm an-array-of-italian-words 1.2.0 (MIT).
  *
@@ -28,7 +28,7 @@ class Rimario private constructor(private val context: Context) {
     private fun loadShard(prefix: String): Map<String, List<RhymeEntry>> = shardCache.getOrPut(prefix) {
         val map = HashMap<String, MutableList<RhymeEntry>>()
         runCatching {
-            context.assets.open("rimario/k/${safe(prefix)}.txt.gz").use { raw ->
+            context.assets.open("rimario/k/${safe(prefix)}.txt.dat").use { raw ->
                 BufferedReader(InputStreamReader(GZIPInputStream(raw), Charsets.UTF_8), 32768).useLines { lines ->
                     for (line in lines) { val a=line.split('\t'); if(a.size>=3) map.getOrPut(a[0]){mutableListOf()} += RhymeEntry(a[1], a[2]=="1", 0, a[0], "") }
                 }
@@ -38,7 +38,7 @@ class Rimario private constructor(private val context: Context) {
     }
     private fun loadAssonance(ass: String): List<RhymeEntry> {
         val out=mutableListOf<RhymeEntry>()
-        runCatching { context.assets.open("rimario/a/${safe(ass)}.txt.gz").use { raw ->
+        runCatching { context.assets.open("rimario/a/${safe(ass)}.txt.dat").use { raw ->
             BufferedReader(InputStreamReader(GZIPInputStream(raw), Charsets.UTF_8), 32768).useLines { lines ->
                 for(line in lines){val a=line.split('\t'); if(a.size>=2) out+=RhymeEntry(a[0],a[1]=="1",0,"",ass)}
             } } }
