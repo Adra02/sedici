@@ -432,7 +432,8 @@ private fun Timeline(
                     }
                 },
         ) {
-            val centerX = maxWidth / 2
+            val timelineWidth = maxWidth
+            val centerX = timelineWidth / 2
             Column(modifier = Modifier.fillMaxSize()) {
                 // Righello dei secondi: tocca per spostare il playhead.
                 Box(
@@ -456,7 +457,7 @@ private fun Timeline(
                     var sec = 0
                     while (sec <= ceil(displayDuration).toInt()) {
                         val x = centerX + ((sec - project.positionSec) * dpPerSec).dp
-                        if (x >= (-40).dp && x <= maxWidth) {
+                        if (x >= (-40).dp && x <= timelineWidth) {
                             Column(
                                 modifier = Modifier
                                     .offset(x = x)
@@ -514,7 +515,7 @@ private fun Timeline(
                                 ((clip.startSec - project.positionSec) * dpPerSec).dp
                             val clipWidth = (clip.durationSec * dpPerSec).dp
                                 .coerceAtLeast(10.dp)
-                            if (clipX + clipWidth >= 0.dp && clipX <= maxWidth) {
+                            if (clipX + clipWidth >= 0.dp && clipX <= timelineWidth) {
                                 Box(
                                     modifier = Modifier
                                         .offset(x = clipX)
