@@ -36,8 +36,9 @@ jobs:
           [ "$ACTUAL" = "$EXPECTED" ] || { echo "ERRORE firma diversa"; exit 1; }
       - name: Build APK
         run: |
-          if [ ! -x ./gradlew ]; then gradle wrapper --gradle-version 8.7; fi
-          ./gradlew --no-daemon assembleDebug
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.10.2-bin.zip -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp
+          /tmp/gradle-8.10.2/bin/gradle --no-daemon assembleDebug
           APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
           test -n "$APK"
           cp "$APK" zeno.apk
