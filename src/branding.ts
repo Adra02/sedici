@@ -21,6 +21,6 @@ export const APP_BRAND_ACCENT = '#42ff9e';
  * Il coordinatore la aggiorna a ogni release, insieme a package.json e
  * al workflow Android: deve restare uguale alla versionName dell'APK.
  */
-export const APP_VERSION_FALLBACK = '2.9.0';
+export const APP_VERSION_FALLBACK = '2.10.0';
 /** Package Android invariato: aggiornare sopra conserva progetti e dati. */
 export const APP_PACKAGE_ID = 'app.sedici.rap';

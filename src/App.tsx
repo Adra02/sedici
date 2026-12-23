@@ -13,6 +13,7 @@ import * as db from './db';
 import { installSessionFlush, loadSession, patchAppSession, patchStudioSession } from './session';
 import { consumeNotificationTarget, onNotificationTarget } from './background';
 import { startUpdateChecker, type UpdateController, type UpdateUiState } from './update';
+import { handleBack } from './backNav';
 import './style.css';
 
 type Version = { id: string; projectId: string; at: number; data: Project; kind?: 'manuale' | 'automatico'; bytes?: number };
@@ -119,6 +120,9 @@ function App() {
     history.pushState({ zeno: true }, '');
     const onPop = () => {
       history.pushState({ zeno: true }, '');
+      // Prima chiudi sheet/pannello/schermata più interna (stack Studio/
+      // Remix); solo se niente lo gestisce si risale di livello in App.
+      if (handleBack()) return;
       if (sessionRef.current.openId) setOpen(undefined);
       else if (sessionRef.current.pickerMode) setPickerMode(undefined);
       else if (sessionRef.current.tab !== 'beat') setTab('beat');

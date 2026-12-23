@@ -4,6 +4,7 @@ import {
   defaultProductionSettings, estimateBpm, makeTrack, parseLyrics, peaks, uid,
 } from './core';
 import { assertExportFile, bufferToPcm, encodeAac, encodeWav, pcmDuration, type Pcm } from './audio';
+import { registerBack } from './backNav';
 import { proposeAutomaticAttacks } from './attacks';
 import {
   applyAlignmentToAttacks, emptyVoiceTraining, forcedAlignTake,
@@ -82,6 +83,13 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
   const [checkpoint, setCheckpoint] = useState<string>();
   const [useOnline, setUseOnline] = useState(true);
   const [restoredResultUrl, setRestoredResultUrl] = useState<string>();
+  const backResultRef = useRef(result); backResultRef.current = result;
+  const backLoadedRef = useRef(loaded); backLoadedRef.current = loaded;
+  useEffect(() => registerBack(() => {
+    if (backResultRef.current) { setResult(undefined); return true; }
+    if (backLoadedRef.current) { setLoaded(undefined); return true; }
+    return false;
+  }), []);
   const audioTimesRef = useRef<Record<string, number>>(restoredRemix.audioTimes ?? {});
   const jobRef = useRef<ProductionJob | undefined>(restoredRemix.job);
   const resumeAttemptedRef = useRef(false);

@@ -11,6 +11,7 @@ import {
   type AttackTarget,
 } from './attacks';
 import { renderStudioMix, studioCacheKey, type StudioAnalysis } from './studioFx';
+import { registerBack } from './backNav';
 import { isRecordedTrack } from './punch';
 import { VOCAL_PRESETS as DSP_PRESETS, VOCAL_PRESET_IDS, applyVocalPreset as applyDspPreset, isChainFxKey, type VocalPresetId } from './vocalPresets';
 import { applyUserPreset, captureUserPreset, loadPhonePresets, mergeUserPresets, savePhonePresets } from './userPresets';
@@ -146,6 +147,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   // catena a 5 cerchi, lane Vocals visibili una alla volta (Add Layer).
   const [sheet, setSheet] = useState<'live' | 'key' | null>(null);
   const [chainSlot, setChainSlot] = useState<'FX' | 'Compressor' | 'EQ' | 'Echo' | 'Reverb'>('FX');
+  // Indietro Android/UI: prima chiude la sheet aperta, poi torna alla
+  // schermata precedente (editor/registra -> blocco note), infine App
+  // chiude il progetto. Mai bloccato dentro una sheet.
+  const sheetRef = useRef(sheet); sheetRef.current = sheet;
+  const tabRef = useRef(tab); tabRef.current = tab;
+  useEffect(() => registerBack(() => {
+    if (sheetRef.current) { setSheet(null); return true; }
+    if (tabRef.current !== 'scrivi') { setTab('scrivi'); return true; }
+    return false;
+  }), []);
   const [visibleLanes, setVisibleLanes] = useState(() => {
     const rec = p.tracks.filter(t => isRecordedTrack(t)).slice(0, 4);
     const withClips = rec.reduce((m, t, i) => t.clips.some(c => c.active !== false) ? i + 1 : m, 1);
@@ -1301,8 +1312,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       const voices = proj.tracks.some(t => t.clips.some(c => c.active !== false))
         ? await ensureStudioRender('voices') : undefined;
       const { beatPcm } = await decodeAll(proj);
-      const panAngle = ((Math.max(-1, Math.min(1, proj.beatPan)) + 1) * Math.PI) / 4;
-      const panGain = [Math.cos(panAngle), Math.sin(panAngle)];
+      const bp = Math.max(-1, Math.min(1, proj.beatPan));
+      const panGain = [1 - Math.max(0, bp), 1 + Math.min(0, bp)]; // centro=1 come il mix vero
       const beatOnly: Pcm = { sampleRate: beatPcm.sampleRate, channels: beatPcm.channels.map((c, ch) => {
         const out = new Float32Array(Math.round(duration * beatPcm.sampleRate));
         out.set(c.subarray(0, Math.min(c.length, out.length)).map(v => v * proj.beatVolume * (panGain[ch] ?? panGain[0])));
@@ -2082,7 +2093,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
             className={monitor ? 'sheet-icon on' : 'sheet-icon'}
             onClick={() => { setMonitor(!monitor); if (!monitor) ensureMic().catch(fail); }}>🎧</button>
           <button type="button" aria-label="Indietro" className="sheet-icon"
-            onClick={() => seek(0)}>⏮</button>
+            onClick={() => setSheet(null)}>←</button>
           <button type="button" aria-label={recording ? 'Stop registrazione' : 'Registra'}
             className={recording ? 'record-btn on' : 'record-btn'}
             onClick={() => recording ? stopRecording() : startRecording().catch(fail)}>

@@ -2706,59 +2706,99 @@ export async function renderStudioMix(args: {
     voiceBus[0].subarray(0, outFrames), voiceBus[1].subarray(0, outFrames),
   ];
 
-  let beatGainDb = 0; let voiceActiveDb = -Infinity; let beatActiveDb = -Infinity;
-  if (mode === 'mix') {
-    const [gl, gr] = panGains(project.beatPan);
-    const beatFrames = Math.min(
-      Math.round(duration * sampleRate), beat?.channels[0]?.length ?? 0, outFrames);
-    const beatL = beat?.channels[0]; const beatR = beat?.channels[1] ?? beatL;
-    // Bilanciamento voce/beat sul livello attivo: senza, il beat (RMS
-    // continuo, bassi) seppellisce la lead anche se i volumi traccia
-    // sembrano pari. Solo abbassa un beat dominante (max -4,5 dB) o
-    // alza poco un beat debole; il volume utente resta la base.
-    voiceActiveDb = activeRmsDb({ sampleRate, channels: mix });
-    if (beat && settings.enabled && settings.production.mix
-      && Number.isFinite(voiceActiveDb) && voiceActiveDb > -50) {
-      const rawBeatDb = activeRmsDb({
-        sampleRate,
-        channels: [beat.channels[0].subarray(0, beatFrames),
-          (beat.channels[1] ?? beat.channels[0]).subarray(0, beatFrames)],
-      });
-      if (Number.isFinite(rawBeatDb)) {
-        beatActiveDb = rawBeatDb + linToDb(Math.max(project.beatVolume * gl, 1e-9));
-        beatGainDb = clamp((voiceActiveDb - 0.5) - beatActiveDb, -4.5, 2);
-        if (Math.abs(beatGainDb) < 0.4) beatGainDb = 0;
+  // 2.10 REGOLA FERREA: effetti/Auto-Tune/plugin/master toccano SOLO la
+  // voce. Il beat viene aggiunto grezzo alla fine: niente gain automatico,
+  // niente ducking, niente EQ/comp/limiter/master sul beat o sul mix.
+  // Auto Mix bilancia alzando/abbassando la VOCE, mai il beat.
+  const beatGainDb = 0; let voiceActiveDb = -Infinity; let beatActiveDb = -Infinity;
+  let masterGainDb = 0; let limiterGrDb = 0;
+  let before: { lufs: number; truePeakDb: number };
+  let after: { lufs: number; truePeakDb: number };
+  const beatFrames = mode === 'mix' ? Math.min(
+    Math.round(duration * sampleRate), beat?.channels[0]?.length ?? 0, outFrames) : 0;
+  voiceActiveDb = activeRmsDb({ sampleRate, channels: mix });
+  if (mode === 'mix' && beat && beatFrames > 0) {
+    const rawBeatDb = activeRmsDb({
+      sampleRate,
+      channels: [beat.channels[0].subarray(0, beatFrames),
+        (beat.channels[1] ?? beat.channels[0]).subarray(0, beatFrames)],
+    });
+    if (Number.isFinite(rawBeatDb))
+      beatActiveDb = rawBeatDb + linToDb(Math.max(project.beatVolume, 1e-9));
+  }
+  // Master/limiter SOLO sul bus voce, prima di aggiungere il beat.
+  progress('master', 0.9);
+  if (mode !== 'stem' && settings.enabled && settings.production.master) {
+    const mastered = masterPcm({ sampleRate, channels: mix }, settings, true);
+    before = mastered.before; after = mastered.after;
+    masterGainDb = mastered.gainDb; limiterGrDb = mastered.limiterGrDb;
+  } else {
+    const beforeM = measureLoudness({ sampleRate, channels: mix });
+    before = { lufs: beforeM.lufs, truePeakDb: beforeM.truePeakDb };
+    after = { ...before };
+    const originalStem = mode === 'stem' && audibleTracks.length === 1
+      && audibleTracks[0].manual?.generatedKind === 'originale';
+    if (!originalStem && beforeM.truePeakDb > -1
+      && (mode === 'stem' || studioProcessingActive(settings) || manualProcessing)) {
+      applyLimiter(mix, sampleRate, -1.35); // solo voce: mix qui è ancora voiceBus
+      const m = measureLoudness({ sampleRate, channels: mix });
+      after = { lufs: m.lufs, truePeakDb: m.truePeakDb };
+    }
+  }
+  // Bilanciamento DOPO il master voce: regola solo la voce sul beat.
+  if (mode === 'mix' && settings.enabled && settings.production.mix
+    && Number.isFinite(beatActiveDb)) {
+    const nowVoiceDb = activeRmsDb({ sampleRate, channels: mix });
+    if (Number.isFinite(nowVoiceDb) && nowVoiceDb > -50) {
+      const voiceGainDb = clamp((beatActiveDb + 0.5) - nowVoiceDb, -6, 6);
+      if (Math.abs(voiceGainDb) >= 0.4) {
+        const g = dbToLin(voiceGainDb);
+        for (const c of mix) for (let i = 0; i < c.length; i++) c[i] *= g;
       }
     }
-    const beatScale = dbToLin(beatGainDb);
-    const volL = project.beatVolume * gl * beatScale;
-    const volR = project.beatVolume * gr * beatScale;
-    if (settings.enabled && settings.production.balanceDucking) {
-      // Ducking contenuto (~1 dB max) con detector HP e soglia relativa
-      // al livello attivo della voce: niente respiro del beat.
-      const depth = 0.12 * settings.mixMaster;
-      const att = envCoef(8, sampleRate); const rel = envCoef(170, sampleRate);
-      const duckFloorDb = Number.isFinite(voiceActiveDb) ? voiceActiveDb - 20 : -42;
-      let env = 0; let duck = 1; let hpState = 0; let hpPrev = 0; const hpCoef = Math.exp(-2 * Math.PI * 150 / sampleRate);
+  }
+  // Headroom anti-clipping SOLO sulla voce: picco esatto su tutti i
+  // frame; se il beat da solo supera il ceiling non azzeriamo la voce
+  // in silenzio (floor 0,25 + warning), il beat resta intatto.
+  if (mode === 'mix' && beat && beatFrames > 0) {
+    const panH = clamp(project.beatPan, -1, 1);
+    const vL = project.beatVolume * (1 - Math.max(0, panH));
+    const vR = project.beatVolume * (1 + Math.min(0, panH));
+    const bL = beat.channels[0]; const bR = beat.channels[1] ?? bL;
+    const ceiling = dbToLin(-1);
+    const peakAt = (scale: number) => {
+      let pk = 0;
       for (let i = 0; i < beatFrames; i++) {
-        const monoVoice = (voiceBus[0][i] + voiceBus[1][i]) / 2; hpState = hpCoef * (hpState + monoVoice - hpPrev); hpPrev = monoVoice; const peak = Math.abs(hpState);
-        env = peak + (peak > env ? att : rel) * (env - peak);
-        const amount = clamp((linToDb(Math.max(env, 1e-9)) - duckFloorDb) / 18, 0, 1);
-        const target = 1 - depth * amount;
-        duck = target + (target < duck ? att : rel) * (duck - target);
-        mix[0][i] += (beatL?.[i] ?? 0) * volL * duck;
-        mix[1][i] += (beatR?.[i] ?? 0) * volR * duck;
+        pk = Math.max(pk, Math.abs(mix[0][i] * scale + (bL?.[i] ?? 0) * vL),
+          Math.abs(mix[1][i] * scale + (bR?.[i] ?? 0) * vR));
       }
-    } else {
-      for (let i = 0; i < beatFrames; i++) {
-        mix[0][i] += (beatL?.[i] ?? 0) * volL;
-        mix[1][i] += (beatR?.[i] ?? 0) * volR;
-      }
+      return pk;
+    };
+    if (peakAt(1) > ceiling) {
+      let best = 0.25;
+      for (let scale = 1; scale >= 0.25; scale -= 0.01)
+        if (peakAt(scale) <= ceiling) { best = scale; break; }
+      if (best === 0.25 && peakAt(0.25) > ceiling)
+        warnings.push('Beat già al limite: voce abbassata al minimo sicuro, beat lasciato intatto. Abbassa il volume beat per evitare distorsione.');
+      for (const c of mix) for (let i = 0; i < c.length; i++) c[i] *= best;
+    }
+  }
+  if (mode === 'mix' && beat) {
+    // Pan lineare con centro = 1: a pan 0 il beat entra bit-identico
+    // (solo il volume beat scelto da Alessandro, nessun altro gain).
+    const pan = clamp(project.beatPan, -1, 1);
+    const volL = project.beatVolume * (1 - Math.max(0, pan));
+    const volR = project.beatVolume * (1 + Math.min(0, pan));
+    const beatL = beat.channels[0]; const beatR = beat.channels[1] ?? beatL;
+    for (let i = 0; i < beatFrames; i++) {
+      mix[0][i] += (beatL?.[i] ?? 0) * volL;
+      mix[1][i] += (beatR?.[i] ?? 0) * volR;
     }
   }
   await tick(); checkAbort();
 
   let pcm: Pcm = { sampleRate, channels: mix };
+  { const fm = measureLoudness(pcm); after = { lufs: fm.lufs, truePeakDb: fm.truePeakDb }; }
   progress('master', 0.9);
   // Livelli pre-master per il gate anti-drop a pari volume: si giudica
   // solo il calo CAUSATO dal processing, non le differenze naturali
@@ -2776,33 +2816,6 @@ export async function renderStudioMix(args: {
       const db = pcmRmsDb(pcm, t, t + 0.5);
       if (db > -42) preWindowDb.push({ start: t, db });
     }
-  let before: { lufs: number; truePeakDb: number };
-  let after: { lufs: number; truePeakDb: number };
-  let masterGainDb = 0; let limiterGrDb = 0;
-  if (mode !== 'stem' && settings.enabled && settings.production.master) {
-    const mastered = masterPcm(pcm, settings, true);
-    pcm = mastered.pcm;
-    before = mastered.before;
-    after = mastered.after;
-    masterGainDb = mastered.gainDb; limiterGrDb = mastered.limiterGrDb;
-  } else {
-    const beforeM = measureLoudness(pcm);
-    before = { lufs: beforeM.lufs, truePeakDb: beforeM.truePeakDb };
-    after = { ...before };
-    const originalStem = mode === 'stem' && audibleTracks.length === 1
-      && audibleTracks[0].manual?.generatedKind === 'originale';
-    if (!originalStem && beforeM.truePeakDb > -1
-      && (mode === 'stem' || studioProcessingActive(settings) || manualProcessing)) {
-      // Limiter di sicurezza anche con master spento: niente clipping
-      // nascosto, ma nessuna loudness master imposta.
-      applyLimiter(mix, sampleRate, -1.35);
-      const m = measureLoudness(pcm);
-      after = { lufs: m.lufs, truePeakDb: m.truePeakDb };
-    }
-  }
-  // Gate anti-drop/mono a pari volume vs pre-master. Ride lento solo
-  // sulle sezioni che il processing ha abbassato davvero (max +1,5 dB);
-  // restringe il side se fase/mono boccia, poi ri-limita.
   let quality: {
     antiDropVeto: boolean; pumpingDb: number; worstSection?: string;
     worstSectionDeltaDb: number; monoCorrelation: number; monoLossDb: number;
@@ -2810,14 +2823,7 @@ export async function renderStudioMix(args: {
     voiceActiveDb: number; beatActiveDb: number;
   } | undefined;
   if (mode === 'mix' && settings.enabled) {
-    if (pcm.channels[1] && monoPhaseGate(pcm).veto) {
-      for (let i = 0; i < pcm.channels[0].length; i++) {
-        const mid = (pcm.channels[0][i] + pcm.channels[1][i]) / 2;
-        const side = (pcm.channels[0][i] - pcm.channels[1][i]) / 2 * 0.65;
-        pcm.channels[0][i] = mid + side; pcm.channels[1][i] = mid - side;
-      }
-      applyLimiter([pcm.channels[0], pcm.channels[1]], sampleRate, -1.35);
-    }
+    // Gate solo misura: nessuna correzione sul mix, il beat resta intatto.
     const relativeDeltas = () => {
       const win = preWindowDb.map(w => pcmRmsDb(pcm, w.start, w.start + 0.5) - w.db)
         .filter(Number.isFinite);
@@ -2834,28 +2840,7 @@ export async function renderStudioMix(args: {
         worstWindowDb: winRel[0] ?? 0,
       };
     };
-    let rel = relativeDeltas();
-    const gains = rel.sec.map(r => r.deltaDb < -1.25
-      ? clamp(-r.deltaDb - 0.75, 0, 1.5) : 0);
-    if (gains.some(g => g > 0.25)) {
-      for (let i = 0; i < pcm.channels[0].length; i++) {
-        const t = i / sampleRate;
-        let gainDb = 0;
-        rel.sec.forEach((r, idx) => {
-          const fade = 0.5;
-          const w = smoothstep((t - (r.start - fade)) / (2 * fade))
-            * smoothstep(((r.end + fade) - t) / (2 * fade));
-          gainDb = Math.max(gainDb, gains[idx] * w);
-        });
-        if (gainDb > 0) {
-          const g = dbToLin(gainDb);
-          pcm.channels[0][i] *= g; if (pcm.channels[1]) pcm.channels[1][i] *= g;
-        }
-      }
-      applyLimiter([pcm.channels[0], pcm.channels[1] ?? pcm.channels[0]], sampleRate, -1.35);
-      const m = measureLoudness(pcm); after = { lufs: m.lufs, truePeakDb: m.truePeakDb };
-      rel = relativeDeltas();
-    }
+    const rel = relativeDeltas();
     const worst = rel.sec.reduce((a, r) => r.deltaDb < a.deltaDb ? r : a,
       rel.sec[0] ?? { label: '', start: 0, end: 0, deltaDb: 0 });
     const mono = monoPhaseGate(pcm);
@@ -2898,7 +2883,7 @@ export function studioCacheKey(args: {
 }): string {
   const p = args.project;
   const payload = JSON.stringify({
-    v: 'zeno-studio-2.9.0-live-controls',
+    v: 'zeno-studio-2.10.0-voice-only-fx',
     mode: args.mode, onlyTrackId: args.onlyTrackId ?? null,
     sourceIds: [...args.sourceIds].sort(),
     beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text, beatEdit: p.beatEdit ?? null,

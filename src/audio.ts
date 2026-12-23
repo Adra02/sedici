@@ -45,8 +45,25 @@ export function mixPcm(opts: MixOptions): Pcm {
       out.channels[1][i] += r * gain * gr;
     }
   };
-  if (opts.includeBeat !== false && !opts.voicesOnly && !opts.onlyTrackId && opts.beat)
-    add(opts.beat, 0, 0, Math.min(duration, pcmDuration(opts.beat)), opts.beatVolume ?? 0.9, opts.beatPan ?? 0);
+  if (opts.includeBeat !== false && !opts.voicesOnly && !opts.onlyTrackId && opts.beat) {
+    // Beat grezzo: pan lineare centro=1, nessun effetto/gain automatico.
+    // A volume 1 e pan 0 i campioni sono bit-identici all'originale.
+    const pan = Math.max(-1, Math.min(1, opts.beatPan ?? 0));
+    const volL = (opts.beatVolume ?? 0.9) * (1 - Math.max(0, pan));
+    const volR = (opts.beatVolume ?? 0.9) * (1 + Math.min(0, pan));
+    const n = Math.min(frames, Math.ceil(Math.min(duration, pcmDuration(opts.beat)) * sampleRate));
+    if (opts.beat.sampleRate === sampleRate) {
+      const bl = opts.beat.channels[0], br = opts.beat.channels[1] ?? bl;
+      for (let i = 0; i < n; i++) {
+        out.channels[0][i] += (bl[i] ?? 0) * volL;
+        out.channels[1][i] += (br[i] ?? 0) * volR;
+      }
+    } else for (let i = 0; i < n; i++) {
+      const t = i / sampleRate;
+      out.channels[0][i] += sampleAt(opts.beat, 0, t) * volL;
+      out.channels[1][i] += sampleAt(opts.beat, 1, t) * volR;
+    }
+  }
   const anySolo = opts.tracks.some(t => t.solo);
   for (const track of opts.tracks) {
     if (opts.onlyTrackId && track.id !== opts.onlyTrackId) continue;

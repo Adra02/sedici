@@ -199,7 +199,7 @@ describe('produzione demo: doppie, sporche, armonie', () => {
       ['effects off', mkProject({...baseSettings, voiceEffects:false})],
       ['delay off', mkProject({...baseSettings, delay:false})],
       ['reverb off', mkProject({...baseSettings, reverb:false})],
-      ['ducking off', mkProject({...baseSettings, balanceDucking:false})],
+      // 2.10: ducking rimosso, il beat non si tocca mai
       ['mix off', mkProject({...baseSettings, mix:false})],
       ['master off', mkProject({...baseSettings, master:false})],
       ['autotune off', mkProject(baseSettings, false)],

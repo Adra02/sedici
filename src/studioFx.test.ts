@@ -414,7 +414,7 @@ describe('renderStudioMix', () => {
     expect(result.analysis.correctedNotes).toBeGreaterThanOrEqual(1);
     expect(result.loudness.after.truePeakDb).toBeLessThanOrEqual(-0.85);
     expect(result.loudness.after.lufs).toBeGreaterThan(-17);
-    expect(result.loudness.after.lufs).toBeLessThan(-11);
+    expect(result.loudness.after.lufs).toBeLessThan(-5); // beat intatto: loudness finale segue il beat
   });
 
   it('Auto-Tune acceso ma mix spento: corregge senza masterizzare', async () => {
@@ -613,14 +613,14 @@ describe('regressioni DSP 2.4: cause dei rifiuti', () => {
     expect(limiterGrDb).toBeLessThanOrEqual(3.6);
     expect(after.truePeakDb).toBeLessThanOrEqual(-0.85);
   });
-  it('render: beat dominante abbassato, metriche qualità presenti', async () => {
+  it('render: beat dominante NON toccato (2.10), metriche qualità presenti', async () => {
     const project = makeProject({ beatVolume: 1 });
     const result = await renderStudioMix({
       project, beat: tone(110, 2, 0.85), sources: new Map([['src1', voice(440, 2, 0.3)]]),
       duration: 2, mode: 'mix',
     });
     expect(result.quality).toBeDefined();
-    expect(result.quality!.beatGainDb).toBeLessThan(0);
+    expect(result.quality!.beatGainDb).toBe(0);
     expect(result.quality!.limiterGrDb).toBeLessThanOrEqual(3.6);
     expect(Number.isFinite(result.quality!.pumpingDb)).toBe(true);
   });

@@ -27,7 +27,7 @@ export type RemixSettings = {
 export const defaultRemixSettings = (): RemixSettings => ({
   quality: 'professionale', preset: 'professionale', autotuneEnabled: true,
   autotuneScope: 'tutto', tuneAmount: 0.92, tuneSpeed: 0.68,
-  mixMaster: 0.85, space: 0.45, voiceBalance: 1, beatBalance: 0.92,
+  mixMaster: 0.85, space: 0.45, voiceBalance: 1, beatBalance: 1,
   doubler: true, production: defaultProductionSettings(true),
 });
 
