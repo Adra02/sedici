@@ -13,7 +13,7 @@ import kotlinx.coroutines.delay
 @Composable fun ZenoApp(beat:BeatPlayer,data:ZenoData,modifier:Modifier=Modifier){
  ZenoTheme{
   var tick by remember{mutableIntStateOf(0)}
-  DisposableEffect(beat){val l={tick++};beat.addListener(l);onDispose{beat.removeListener(l)}}
+  DisposableEffect(beat){val l={tick++;Unit};beat.addListener(l);onDispose{beat.removeListener(l);Unit}}
   var update by remember{mutableStateOf<UpdateInfo?>(null)}
   LaunchedEffect(Unit){while(true){data.updates.checkForUpdate{if(it!=null)update=it};delay(11*60*1000L)}}
   val launcher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)beat.import(uri)}
