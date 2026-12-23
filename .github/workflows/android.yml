@@ -22,13 +22,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Decodifica chiave di firma stabile
-        env:
-          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+      - name: Chiave di firma stabile
         run: |
-          test -n "$ANDROID_DEBUG_KEYSTORE_B64"
           mkdir -p "$HOME/.android"
-          echo "$ANDROID_DEBUG_KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
+          cp ci/debug.keystore "$HOME/.android/debug.keystore"
           keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey > "$RUNNER_TEMP/cert.txt"
           grep -i "SHA256:" "$RUNNER_TEMP/cert.txt"
           grep -qi "A9:1F:75:E6" "$RUNNER_TEMP/cert.txt"
