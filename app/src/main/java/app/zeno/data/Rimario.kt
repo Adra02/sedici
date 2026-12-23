@@ -22,7 +22,7 @@ import java.util.zip.GZIPInputStream
 class Rimario private constructor(private val context: Context) {
     data class RhymeEntry(val word: String, val english: Boolean, val syllables: Int, val key: String, val assonance: String)
     data class RhymeResult(val exact: List<RhymeEntry>, val assonant: List<RhymeEntry>)
-    val size: Int = 123435
+    val size: Int = 55313
     private val shardCache = java.util.concurrent.ConcurrentHashMap<String, Map<String, List<RhymeEntry>>>()
     private fun safe(s: String) = s.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").ifEmpty { "_" }
     private fun loadShard(prefix: String): Map<String, List<RhymeEntry>> = shardCache.getOrPut(prefix) {
@@ -106,14 +106,16 @@ class Rimario private constructor(private val context: Context) {
             } else {
                 // Guardie contains: niente allocazioni per regole assenti
                 // (la maggior parte delle 123k parole ne usa poche).
-                if ("gli" in w) w = w.replace("gli", "li")
-                if ("gn" in w) w = w.replace("gn", "ni")
+                if ("gli" in w) w = w.replace("gli", "Li")
+                if ("gn" in w) w = w.replace("gn", "Ni")
                 if ("che" in w) w = w.replace("che", "ke")
                 if ("chi" in w) w = w.replace("chi", "ki")
                 if ("ghe" in w) w = w.replace("ghe", "ge")
                 if ("ghi" in w) w = w.replace("ghi", "gi")
-                if ("qu" in w) w = w.replace("qu", "kw")
-                w = w.replace(GLIDE, "$2")
+                if ("qu" in w) w = w.replace("qu", "k")
+                if ("sce" in w) w = w.replace("sce", "Se")
+                if ("sci" in w) w = w.replace("sci", "Si")
+                w = w.replace("uo", "o")
                 if ("h" in w) w = w.replace("h", "")
                 if ("z" in w) w = w.replace("z", "ts")
                 if ("x" in w) w = w.replace("x", "ks")
