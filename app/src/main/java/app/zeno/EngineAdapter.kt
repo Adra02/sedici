@@ -182,6 +182,10 @@ class EngineAdapter(context: Context) : AudioEngine {
 
     init {
         loadUserPresets()
+        prefs.getString("pending-demo", null)?.let { path ->
+            val f = File(path)
+            if (f.isFile) executor.execute { importDemo(Uri.fromFile(f)) }
+        }
         applyDspParams(state)
         engine.onEnded = {
             if (recordingActive) {
@@ -296,6 +300,8 @@ class EngineAdapter(context: Context) : AudioEngine {
         executor.execute {
             try {
                 val demoFile = copyUriToImports(uri, displayName)
+                prefs.edit().putString("pending-demo", demoFile.absolutePath).apply()
+                SeparationService.update(appContext, title, "Separo voce e beat", 0.02)
                 token.check()
                 val s = state
                 val keyText = s.key?.let { "${it.label} ${s.scale.label}" } ?: "Auto"
@@ -306,6 +312,7 @@ class EngineAdapter(context: Context) : AudioEngine {
                     keyText = keyText,
                     token = token,
                     onProgress = { ratio, phase ->
+                        SeparationService.update(appContext, title, phase, ratio)
                         if (gen == processingGen) update {
                             it.copy(
                                 processingLabel = phase,
@@ -417,6 +424,8 @@ class EngineAdapter(context: Context) : AudioEngine {
                     )
                 }
                 applyDspParams(state)
+                prefs.edit().remove("pending-demo").apply()
+                SeparationService.update(appContext, title, "Voce e beat pronti", 1.0, done = true)
                 // Solo ora: tutto scaricato, decodificato e salvato.
                 onlineClient.ack(job.id)
             } catch (e: CancellationException) {
@@ -1175,6 +1184,7 @@ class EngineAdapter(context: Context) : AudioEngine {
             .replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "demo" }
         val dir = File(appContext.filesDir, "zeno/imports").apply { mkdirs() }
         val dest = File(dir, "$base.$ext")
+        if (uri.scheme == "file" && uri.path == dest.absolutePath) return dest
         val input = appContext.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("File demo non leggibile")
         var total = 0L
@@ -1221,6 +1231,7 @@ class EngineAdapter(context: Context) : AudioEngine {
         val production = JSONObject()
             .put("preset", "tutto")
             .put("separate", true)
+            .put("separationOnly", true)
             .put("clean", true)
             .put("doubles", false)
             .put("doublesAmount", 0.65)

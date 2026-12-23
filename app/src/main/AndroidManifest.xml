@@ -11,6 +11,8 @@
 
     <!-- Avvisi (traccia pronta, aggiornamento disponibile). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!-- Aggiornamento automatico: installazione dell'APK scaricato. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -46,6 +48,7 @@
             android:exported="false"
             android:grantUriPermissions="true" />
 
+    <service android:name=".SeparationService" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

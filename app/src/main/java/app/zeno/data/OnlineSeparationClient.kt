@@ -102,7 +102,7 @@ class OnlineSeparationClient(
         onProgress: (ratio: Double, phase: String) -> Unit = { _, _ -> },
     ): JobState {
         require(file.isFile && file.length() > 0) { "File demo vuoto o non leggibile" }
-        val fp = listOf(file.name, file.length(), file.lastModified(),
+        val fp = listOf(file.name, file.length(),
             settings.toString(), lyrics, keyText).joinToString("|")
 
         var jobId = ""
