@@ -127,9 +127,9 @@ describe('render background latest-wins cancellabile', () => {
   });
 });
 
-describe('ZENO 2.8 editor Voloco Pro, home intatta', () => {
+describe('ZENO 2.9 design Voloco, home intatta', () => {
   it('timeline Voce 1-4 + Beat, menu layer Voloco, niente generati/punch/generi/tecnica', () => {
-    for (const label of ['Timeline multitraccia Voce 1-4 e Beat', 'Voce ${i + 1}', '>Beat<',
+    for (const label of ['Timeline Vocals 1-4 e Beat', 'Vocals ${i + 1}', '>Beat<',
       'FX &amp; Volume', 'Time Shift', 'Fade', 'Copy', 'Denoise Voice', 'Remove',
       'Modern Rap I', 'Modern Rap II', 'Jazz', 'Custom', 'Save As · Salva preset'])
       expect(studio, label).toContain(label);
@@ -141,7 +141,7 @@ describe('ZENO 2.8 editor Voloco Pro, home intatta', () => {
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
     // Auto-Tune visibile: Key/Scale auto+manuale, Amount 100, Hard/Natural, Retune.
     for (const label of ['Key &amp; Scale', 'Key · Tonalità', 'Scale · Scala', 'Automatica ·',
-      'Pitch Correction', 'Hard', 'Natural', 'Pitch Correction Strength · Amount', 'Retune · Velocità',
+      'Pitch correction strength', 'Hard Tune', 'Natural Tune', 'Retune · Velocità',
       'Auto Mix', 'Auto Master', 'Livelli', 'Mute', 'Solo'])
       expect(studio, label).toContain(label);
     // Export Voloco WAV/AAC/Stem, un solo pannello.
@@ -166,12 +166,12 @@ describe('ZENO 2.8 editor Voloco Pro, home intatta', () => {
     expect(studio).toContain('isChainFxKey(key)');
     expect(studio).toContain('Modifica proporzionale della chain');
     expect(studio).toContain('vocoder, chorus, talkbox');
-    expect(css).toContain('.voloco-timeline .track-row{grid-template-columns:104px 1fr');
+    expect(css).toContain('.voloco29 .voloco-timeline .track-row{grid-template-columns:104px 1fr');
     expect(css).toContain('.preset-list{display:grid');
     expect(studio).toContain('vocal-controls');
     expect(studio).toContain('preset-bar');
     expect(css).toContain('.vocal-chain{display:grid;grid-template-columns:repeat(5');
-    expect(css).toContain('.record-controls{display:grid;grid-template-columns:1fr auto 1fr');
+    expect(css).toContain('.voloco29 .record-controls{display:grid;grid-template-columns:1fr auto 1fr');
   });
 
   it('Demo già fatta senza layer generati, blocco note extra resta', () => {
@@ -181,8 +181,41 @@ describe('ZENO 2.8 editor Voloco Pro, home intatta', () => {
     expect(remix).toContain('Scarica traccia AAC');
     expect(remix).toContain('Produci tutto automaticamente');
     expect(online).toContain('Upload blocchi in parallelo (3 alla volta)');
-    for (const kept of ['Blocco note + rimario', 'Rimario offline', '● Registra',
-      'preset-strip', 'preset-list', 'Testo dal Blocco note'])
+    for (const kept of ['Blocco note + rimario', 'Rimario offline', 'preset-list', 'Testo dal Blocco note'])
       expect(studio, kept).toContain(kept);
+  });
+});
+
+describe('ZENO 2.9 design Voloco da screenshot ufficiali', () => {
+  it('nero piatto, timeline enorme playhead centrale, Vocals 1 + Add Layer, record rosso cuffie/Add Beat', () => {
+    for (const label of ['Add Layer', 'Add Beat', 'headphones', 'center-playhead', 'timeline-spacer',
+      'head-segment', 'Lyrics blocco note', 'key-gear', 'edit-icon-row', 'Record More', 'Continue →'])
+      expect(studio, label).toContain(label);
+    expect(studio).toContain('tl.scrollLeft = Math.max(0, 104 + pos * zoomRef.current - tl.clientWidth / 2)');
+    expect(css).toContain('body{background:#000}');
+    expect(css).toContain('--voloco-blue:#3b82f6');
+    expect(css).toContain('--voloco-red:#e10600');
+    expect(css).toContain('.voloco29 .voloco-timeline{position:relative;height:min(54dvh,560px)');
+    expect(css).toContain('.center-playhead{position:absolute;left:50%');
+    expect(css).toContain('background:var(--voloco-red)');
+    // Niente neon lime nel design 2.9 Studio.
+    const css29 = css.slice(css.indexOf('ZENO 2.9'));
+    expect(css29).not.toContain('--lime');
+    expect(css29).not.toContain('#b7ff2e');
+  });
+
+  it('catena 5 cerchi, Live Vocals sheet, Key & Scale ruote', () => {
+    for (const label of ['chain-circle', 'Live Vocals', 'bottom-sheet live-vocals',
+      'Pitch correction strength', 'Hard Tune', 'Natural Tune', 'preset-chip',
+      'Key &amp; Scale', 'Automatic', 'key-wheels', 'wheel-item', 'Major Pentatonic',
+      'Minor Pentatonic', "'C#/Db'", 'voloco-switch', 'sheet-grabber'])
+      expect(studio, label).toContain(label);
+    expect(css).toContain('.chain-circle{display:grid;place-items:center;width:58px;height:58px;border-radius:50%');
+    expect(css).toContain('.voloco29 .chain-slot.selected .chain-circle{background:var(--voloco-blue)');
+    expect(css).toContain('.bottom-sheet{width:min(860px,100%)');
+    expect(css).toContain('scroll-snap-type:y mandatory');
+    // Fix Auto-Tune 2.8 intatto: Amount globale nel DSP.
+    const fx = readFileSync('src/studioFx.ts', 'utf8');
+    expect(fx).toContain('Pitch Correction Strength globale');
   });
 });

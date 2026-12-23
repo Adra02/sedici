@@ -27,10 +27,12 @@ describe('app finale: solo blocco note+rimario, Registra, Demo automatica, Edito
     // Registra = performance Voloco: timeline, preset, Pitch Correction,
     // record tondo. Editor = stessa timeline + FX/Auto-Tune/export.
     const recordBlock = studio.slice(registra, editor);
-    expect(recordBlock).toContain('● Registra');
+    expect(recordBlock).toContain('Add Beat');
+    expect(recordBlock).toContain('headphones');
     expect(recordBlock).toContain('{multitrackTimeline}');
-    expect(recordBlock).toContain("{presetButtons('preset-strip')}");
-    expect(recordBlock).toContain('{pitchCorrection}');
+    expect(recordBlock).toContain('{vocalControls}');
+    expect(studio).toContain('Live Vocals');
+    expect(studio).toContain('Pitch correction strength');
     const editorBlock = studio.slice(editor);
     expect(editorBlock).toContain('{multitrackTimeline}');
     expect(editorBlock).toContain('{clipMenu}');

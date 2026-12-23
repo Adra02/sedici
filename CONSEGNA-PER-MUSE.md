@@ -1,3 +1,12 @@
+## ZENO 2.9.0 — design Voloco vero (2026-12-23)
+- Design da screenshot ufficiali Voloco: fondo nero piatto, testo bianco, waveform/selezioni blu, record rosso tondo al centro, cuffie sinistra, Add Beat destra. Nome ZENO, blocco note + rimario unico extra.
+- Timeline enorme con playhead centrale (la timeline scorre sotto), Vocals 1 + Add Layer fino a Vocals 4, Beat sotto, righello battute.
+- Catena 5 cerchi FX/Compressor/EQ/Echo/Reverb collegati da waveform blu puntinata, selezionato blu pieno, bypass diagonale, preset sotto.
+- Live Vocals bottom sheet: preset, catena, card FX con toggle, Pitch correction strength 100, chip Hard Tune/Natural Tune e preset, cuffie/indietro/record/play/arrow in basso.
+- Key & Scale bottom sheet: Automatic toggle, ruote Key (C, C#/Db, ...) e Scale (Major/Minor/Major Pentatonic/Minor Pentatonic + altre), selezione tra due linee.
+- Fix Auto-Tune 2.8 mantenuto: Amount globale vince, anteprima live 18s, ogni controllo cambia audio.
+- Versione 2.9.0/versionCode 22/release v2.9.0.
+
 ## ZENO 2.8.0 — controlli live veri, layout Voloco (2026-12-23)
 - Fix difetto Alessandro: Amount globale vince sul preset, Key Auto non bloccata, Scale sempre modificabile.
 - Anteprima live 18s intorno al playhead: cambio Auto-Tune/plugin udibile subito, render completo background per export.

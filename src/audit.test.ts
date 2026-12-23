@@ -211,8 +211,8 @@ describe('editor UI: niente avvisi tecnici, pannelli reali', () => {
       expect(studio).toContain(field);
     for (const manual of ['delay', 'reverb'])
       expect(studio).toContain(`chainSlider('${manual}'`);
-    expect(studio).toContain('↩ Annulla');
-    expect(studio).toContain('↪ Ripristina');
+    expect(studio).toContain('aria-label="Annulla"');
+    expect(studio).toContain('aria-label="Ripeti"');
     expect(studio).toContain("exportAudio('wav')");
     expect(studio).toContain("exportAudio('aac')");
     expect(studio).toContain("exportAudio('stems')");

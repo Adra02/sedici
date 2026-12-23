@@ -139,7 +139,7 @@ describe('plugin effetti 2.5', () => {
     const studio = readFileSync('src/Studio.tsx', 'utf8');
     for (const label of ['Modern Rap I', 'Modern Rap II', 'Jazz', 'Custom',
       'FX &amp; Volume', 'Compressor · Compressore', 'Echo', 'Reverb · Riverbero',
-      'Pitch Correction', 'Hard', 'Natural', 'Key · Tonalità', 'Scale · Scala',
+      'Pitch correction strength', 'Hard Tune', 'Natural Tune', 'Key · Tonalità', 'Scale · Scala',
       'Auto Mix', 'Auto Master', 'Time Shift', 'Denoise Voice', 'Remove',
       'I miei preset', 'Save As · Salva preset', 'pentatonica-minore', 'blues'])
       expect(studio, label).toContain(label);

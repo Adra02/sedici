@@ -835,3 +835,188 @@ body.keyboard-open .studio{padding-bottom:24px}
   height:2px;background:#e57373;transform:rotate(-24deg)}
 @media(max-width:560px){.vocal-controls{bottom:calc(142px + env(safe-area-inset-bottom))}
  .chain-slot strong{font-size:.68rem}.chain-slot{min-height:66px}}
+
+/* ZENO 2.9 — design Voloco da screenshot ufficiali: fondo nero piatto,
+   testo bianco, waveform/selezioni blu, record rosso. Nome ZENO,
+   blocco note + rimario unico extra. Niente neon, niente card colorate. */
+:root{--voloco-blue:#3b82f6;--voloco-blue-dark:#16283f;--voloco-red:#e10600;--voloco-sheet:#1c1c1e}
+body{background:#000}
+.studio.voloco29{padding-bottom:calc(96px + env(safe-area-inset-bottom));color:#fff}
+.studio.voloco29.tab-scrivi{padding-bottom:calc(224px + env(safe-area-inset-bottom))}
+.voloco29 .studio-head{background:#000;backdrop-filter:none;border-bottom:1px solid #1a1a1a;
+  display:grid;grid-template-columns:48px 1fr auto 56px;align-items:center;padding:8px 10px;margin-bottom:0}
+.voloco29 .icon-btn{background:transparent;border:0;color:#fff;font-size:1.35rem;border-radius:12px}
+.voloco29 .exit-btn{font-size:1.6rem}
+.head-segment{justify-self:center;display:grid;grid-template-columns:1fr 1fr;width:min(220px,52vw);
+  background:#171717;border-radius:999px;padding:4px}
+.head-segment button{border:0;background:transparent;color:#fff;border-radius:999px;min-height:44px;font-size:1.05rem}
+.head-segment button.on{background:#1d2b3d;color:var(--voloco-blue)}
+.head-brand{font-weight:900;letter-spacing:.14em;font-size:.8rem;color:#fff}
+.key-gear{font-size:1.05rem!important;letter-spacing:-.08em}
+.project-meta-row{display:flex;align-items:center;gap:8px;padding:2px 12px 6px;background:#000}
+.project-meta-row .project-title{flex:0 1 auto;width:auto;max-width:38vw;font-size:.95rem;color:#fff;min-height:36px}
+.project-meta-row small{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#8e8e93}
+.meta-icon{border:0;background:transparent;color:#fff;min-height:40px;padding:4px 8px}
+/* Timeline enorme, playhead centrale, lane in basso */
+.voloco29 .voloco-timeline{position:relative;height:min(54dvh,560px);min-height:340px;margin:0;
+  border:0;border-radius:0;background:#000;box-shadow:none;overflow-x:auto;overflow-y:hidden}
+.voloco29 .timeline-inner{--head:104px;min-height:100%;height:100%;display:flex;flex-direction:column}
+.voloco29 .timeline-ruler{height:26px;border-bottom:0;flex:0 0 auto}
+.voloco29 .timeline-ruler span{color:#8e8e93;font-size:.8rem}
+.timeline-time{position:absolute;left:14px;top:34px;z-index:6;color:#fff;font-variant-numeric:tabular-nums;pointer-events:none}
+.center-playhead{position:absolute;left:50%;top:26px;bottom:0;width:2px;background:#fff;z-index:5;pointer-events:none}
+.voloco29 .playhead-line{background:rgba(255,255,255,.35);box-shadow:none;width:1px}
+.timeline-spacer{flex:1 1 auto;min-height:60px}
+.add-layer{position:sticky;left:0;z-index:6;align-self:flex-start;display:flex;gap:18px;align-items:center;
+  border:0;background:transparent;color:#fff;font-size:1.05rem;font-weight:500;padding:14px 18px;min-height:52px}
+.add-layer span{font-size:1.7rem;font-weight:300}
+.voloco29 .voloco-timeline .track-row{grid-template-columns:104px 1fr;min-height:72px;border-bottom:0;background:var(--voloco-blue-dark)}
+.voloco29 .voloco-timeline .track-row.on{background:#1b3350}
+.voloco29 .track-head{background:transparent;border-left:0}
+.voloco29 .track-name strong{color:var(--voloco-blue);font-weight:500;font-size:1.02rem}
+.voloco29 .track-name small{color:#7ea6d8}
+.voloco29 .lane{background:repeating-linear-gradient(90deg,transparent 0 71px,rgba(255,255,255,.06) 72px)}
+.voloco29 .clip{background:#1d3a5f;border:0;border-radius:6px;color:#cfe4ff;box-shadow:none}
+.voloco29 .clip svg{fill:var(--voloco-blue)}
+.voloco29 .clip.on{outline:2px solid #fff}
+.voloco29 .beat-wave{fill:var(--voloco-blue)}
+.voloco29 .beat-row{background:#101216}
+.voloco29 .beat-head .track-name strong{color:#fff}
+.voloco29 .ms{background:rgba(0,0,0,.45);border-color:transparent;color:#fff}
+.voloco29 .ms.on{background:var(--voloco-blue);color:#fff;border-color:var(--voloco-blue)}
+.edit-icon-row{display:flex;align-items:center;justify-content:space-around;gap:6px;padding:8px 10px;
+  border-bottom:1px solid #1a1a1a;background:#000}
+.edit-icon-row button{border:0;background:transparent;color:#fff;font-size:1.3rem;min-width:48px}
+.edit-icon-row button:disabled{color:#555}
+.count-toggle{color:#8e8e93;font-size:.85rem;display:flex;gap:6px;align-items:center}
+.count-toggle input{accent-color:var(--voloco-blue);width:20px;height:20px;min-height:0}
+.voloco29 .meter{height:6px;border:0;border-radius:0;background:#1a1a1a;margin:0}
+.voloco29 .meter span{background:var(--voloco-blue)}
+.voloco29 .meter span.over{background:var(--voloco-red)}
+/* Preset row + catena 5 cerchi collegati da waveform blu puntinata */
+.voloco29 .vocal-controls{position:static;background:#000;border:0;border-radius:0;box-shadow:none;padding:10px 14px 4px;margin:0}
+.preset-bar{display:grid;grid-template-columns:56px 1fr auto;align-items:center;gap:14px;width:100%;
+  border:0;background:transparent;color:#fff;text-align:left;padding:8px 2px;min-height:72px}
+.preset-square{display:grid;place-items:center;width:56px;height:56px;border-radius:14px;background:#26262a;font-size:1.4rem}
+.preset-meta{display:grid;gap:2px;min-width:0}
+.preset-meta strong{font-size:1.25rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.preset-meta small{color:#8e8e93;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.preset-bar b{font-size:1.8rem;font-weight:300;color:#fff}
+.voloco29 .vocal-chain{position:relative;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;padding:14px 0 6px}
+.voloco29 .vocal-chain:before{content:"";position:absolute;left:10%;right:10%;top:44px;height:8px;
+  background:repeating-linear-gradient(90deg,var(--voloco-blue) 0 3px,transparent 3px 8px);opacity:.85}
+.voloco29 .chain-slot{position:relative;display:grid;justify-items:center;gap:5px;border:0;background:transparent;
+  color:#fff;padding:0 1px;min-height:0;overflow:visible;opacity:1}
+.chain-circle{display:grid;place-items:center;width:58px;height:58px;border-radius:50%;
+  border:2px solid #fff;background:#000;color:#fff;font-size:1rem;font-weight:800;position:relative;z-index:1}
+.voloco29 .chain-slot.selected .chain-circle{background:var(--voloco-blue);border-color:var(--voloco-blue)}
+.voloco29 .chain-slot.off .chain-circle:after{content:"";position:absolute;left:-4px;right:-4px;top:50%;height:2px;
+  background:#fff;transform:rotate(-38deg)}
+.voloco29 .chain-slot strong{font-size:.92rem;font-weight:600}
+.voloco29 .chain-slot small{color:#8e8e93;font-size:.82rem;white-space:normal;text-align:center}
+.voloco29 .chain-slot.selected strong{color:#fff}
+.voloco29 .chain-slot:not(.selected) strong{color:#c7c7cc}
+/* Record rosso centro, cuffie sinistra, Add Beat destra */
+.voloco29 .record-controls{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;
+  margin:0;padding:18px 22px 10px;background:#000}
+.headphones{justify-self:center;border:0;background:transparent;font-size:2.2rem;min-width:64px;min-height:64px;filter:grayscale(1) brightness(2)}
+.headphones.on{filter:none}
+.voloco29 .record-btn{width:96px!important;height:96px!important;min-width:96px!important;border-radius:50%!important;
+  border:3px solid #fff;background:var(--voloco-red);color:#fff;font-size:1.6rem;box-shadow:none;padding:0!important}
+.voloco29 .record-btn.on{animation:none;background:#b00500}
+.add-beat{justify-self:center;display:grid;justify-items:center;gap:8px;border:0;background:transparent;color:#fff;font-size:1rem}
+.add-beat b{display:grid;place-items:center;width:64px;height:64px;border-radius:50%;background:#fff;color:#000;font-size:2rem;font-weight:400}
+.record-tools{padding:6px 14px}
+.voloco29 .lyrics-live{border:0;border-radius:0;background:#000;margin:0;padding:10px 16px}
+.voloco29 .lyrics-live-scroll p.active{background:#1d2b3d}
+/* Edit */
+.edit-title-row{display:grid;grid-template-columns:56px 1fr 56px;align-items:center;padding:4px 10px;background:#000}
+.edit-title-row h2{text-align:center;font-size:1.5rem;margin:6px 0}
+.edit-bottom{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:18px 14px}
+.record-more{border:0;background:transparent;color:#ff2e88;font-size:1.15rem;font-weight:700}
+.continue-btn{border:0;border-radius:999px;background:#ff2e88;color:#fff;font-size:1.15rem;font-weight:700;
+  padding:16px 34px;min-height:60px}
+.voloco29 .fx-panel,.voloco29 .export-box,.voloco29 .layer-menu{background:#111;border:1px solid #26262a;
+  border-radius:18px;box-shadow:none;margin:12px 14px}
+.voloco29 .eyebrow{color:#8e8e93}
+.voloco29 .preset-row{background:#1c1c1e;border-color:transparent;border-radius:14px}
+.voloco29 .preset-row.on{border-color:var(--voloco-blue);background:#16283f}
+.voloco29 .preset-row b{color:var(--voloco-blue)}
+.voloco29 .primary{background:var(--voloco-blue);color:#fff;box-shadow:none}
+.voloco29 input[type=range]{accent-color:var(--voloco-blue)}
+.voloco29 .plugin-control{background:#1c1c1e;border-color:transparent;border-radius:16px}
+.voloco29 .plugin-control-row input{accent-color:var(--voloco-blue)}
+.voloco29 .pitch-correction{border:0;background:transparent;padding:0;margin:0}
+.voloco29 .live-render-state{color:var(--voloco-blue)}
+.voloco29 .segmented{background:#26262a;border:0}
+.voloco29 .segmented button.on{background:var(--voloco-blue);color:#fff;box-shadow:none}
+.voloco29 .auto-toggle{background:#1c1c1e}
+.voloco29 .auto-toggle.on{border-color:var(--voloco-blue);background:#16283f}
+.voloco29 .auto-toggle.on b{color:var(--voloco-blue)}
+/* Bottom sheet Live Vocals / Key & Scale */
+.sheet-backdrop{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.55);display:flex;align-items:flex-end}
+.bottom-sheet{width:min(860px,100%);max-height:92dvh;overflow-y:auto;margin:0 auto;background:var(--voloco-sheet);
+  border-radius:24px 24px 0 0;padding:10px 18px calc(16px + env(safe-area-inset-bottom));color:#fff;
+  animation:sheet-up .22s ease-out}
+@keyframes sheet-up{from{transform:translateY(36px);opacity:.4}to{transform:none;opacity:1}}
+.sheet-grabber{width:48px;height:5px;border-radius:99px;background:#48484a;margin:2px auto 12px}
+.sheet-card{background:#26262a;border-radius:20px;padding:18px;margin-top:14px;display:grid;gap:14px}
+.sheet-card .plugin-control{background:transparent;border:0;padding:0}
+.sheet-card .plugin-control-row{grid-template-columns:minmax(0,1fr)}
+.sheet-card .plugin-control-row button{display:none}
+.sheet-card .plugin-control-row input{height:44px}
+.preset-chips{display:flex;flex-wrap:wrap;gap:10px}
+.preset-chip{border:2px solid #fff;background:transparent;color:#fff;border-radius:999px;
+  padding:12px 20px;font-size:1.05rem;font-weight:700;min-height:52px}
+.preset-chip.on{background:var(--voloco-blue);border-color:var(--voloco-blue)}
+.voloco-switch{width:64px;height:38px;min-height:38px;border-radius:999px;border:0;background:#48484a;
+  padding:3px;display:flex;justify-content:flex-start}
+.voloco-switch span{width:32px;height:32px;border-radius:50%;background:#fff;display:block}
+.voloco-switch.on{background:var(--voloco-blue);justify-content:flex-end}
+.sheet-bottom{display:grid;grid-template-columns:1fr 1fr auto 1fr 1fr;align-items:center;gap:8px;padding:18px 4px 4px}
+.sheet-icon{border:0;background:transparent;color:#fff;font-size:1.7rem;min-height:56px}
+.sheet-icon.on{color:var(--voloco-blue)}
+.sheet-bottom .record-btn{width:84px!important;height:84px!important;min-width:84px!important}
+.sheet-next{justify-self:center;width:64px;height:64px;border-radius:50%;border:0;background:#ff2e88;color:#fff;font-size:1.7rem}
+.sheet-head{display:grid;grid-template-columns:56px 1fr 56px;align-items:center}
+.sheet-head strong{text-align:center;font-size:1.25rem}
+.automatic-row{padding:16px 2px;border-bottom:1px solid #38383a}
+.automatic-row strong{font-size:1.2rem}
+.key-wheels{display:grid;grid-template-columns:1fr 1.4fr;gap:0;background:#000;border-radius:16px;
+  margin:22px 0 12px;padding:10px 6px;position:relative}
+.key-wheels:before,.key-wheels:after{content:"";position:absolute;left:10px;right:10px;height:1px;background:#38383a}
+.key-wheels:before{top:calc(50% - 27px)}.key-wheels:after{top:calc(50% + 27px)}
+.key-wheel{display:grid;max-height:270px;overflow-y:auto;scroll-snap-type:y mandatory;scrollbar-width:none}
+.key-wheel::-webkit-scrollbar{display:none}
+.wheel-item{border:0;background:transparent;color:#636366;font-size:1.2rem;font-weight:600;
+  min-height:54px;scroll-snap-align:center;padding:8px 4px}
+.wheel-item.on{color:#fff}
+/* Transport piatto nero, play bianco; blocco note resta extra */
+.voloco29 .transport{background:#000;border:0;border-top:1px solid #1a1a1a;border-radius:0;box-shadow:none;
+  bottom:0;width:100%;max-width:none;left:0;transform:none;padding:4px 14px calc(8px + env(safe-area-inset-bottom))}
+.voloco29.tab-scrivi .transport{bottom:calc(76px + env(safe-area-inset-bottom))}
+.voloco29 .transport .play{background:#fff;color:#000}
+.voloco29 .transport .seek{accent-color:var(--voloco-blue)}
+.voloco29 .bottom-nav{background:#000;border-color:#26262a;backdrop-filter:none}
+.voloco29 .bottom-nav button.on{background:#1d2b3d!important;color:#fff!important}
+.voloco29 .bottom-nav button.on span{color:var(--voloco-blue)}
+.voloco29 .lyrics{background:#000;border-color:#26262a;caret-color:var(--voloco-blue)}
+.voloco29 .lyrics:focus{border-color:var(--voloco-blue);box-shadow:none}
+.voloco29 .group-chip{background:#1c1c1e;border-color:transparent}
+.voloco29 .group-chip.on{background:var(--voloco-blue)!important;color:#fff}
+.voloco29 .group-chip.on small{color:#cfe4ff}
+.voloco29 .word{background:#16283f;border-color:transparent;color:#fff}
+.voloco29 .word.alt{background:#1c1c1e}
+@media(max-width:560px){
+  .head-brand{display:none}
+  .voloco29 .studio-head{grid-template-columns:48px 1fr 56px}
+  .voloco29 .voloco-timeline{height:min(50dvh,520px);min-height:320px}
+  .voloco29 .voloco-timeline .timeline-inner{--head:92px}
+  .voloco29 .voloco-timeline .track-row{grid-template-columns:92px 1fr}
+  .chain-circle{width:52px;height:52px}
+  .voloco29 .vocal-chain:before{top:40px}
+  .voloco29 .chain-slot strong{font-size:.8rem}
+  .voloco29 .chain-slot small{font-size:.72rem}
+  .voloco29 .record-btn{width:88px!important;height:88px!important;min-width:88px!important}
+  .project-meta-row .project-title{max-width:30vw}
+}

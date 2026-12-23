@@ -142,6 +142,17 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const lyricsLiveRef = useRef<HTMLDivElement>(null);
   const lyricsManualScrollRef = useRef(0);
   const [vocalPresetId, setVocalPresetId] = useState(() => p.tracks.find(t=>t.manual?.vocalPreset)?.manual?.vocalPreset ?? 'custom');
+  // ZENO 2.9 design Voloco: Live Vocals / Key & Scale bottom sheet,
+  // catena a 5 cerchi, lane Vocals visibili una alla volta (Add Layer).
+  const [sheet, setSheet] = useState<'live' | 'key' | null>(null);
+  const [chainSlot, setChainSlot] = useState<'FX' | 'Compressor' | 'EQ' | 'Echo' | 'Reverb'>('FX');
+  const [visibleLanes, setVisibleLanes] = useState(() => {
+    const rec = p.tracks.filter(t => isRecordedTrack(t)).slice(0, 4);
+    const withClips = rec.reduce((m, t, i) => t.clips.some(c => c.active !== false) ? i + 1 : m, 1);
+    const sel = Math.max(0, rec.findIndex(t => t.id === (restoredStudio.selectedTrack ?? p.tracks[0]?.id)));
+    return Math.min(4, Math.max(1, withClips, sel + 1));
+  });
+  const timelineRef = useRef<HTMLDivElement>(null);
   const [beatMutedFrom, setBeatMutedFrom] = useState<number>();
   const [presetName, setPresetName] = useState('');
   const [phonePresets, setPhonePresets] = useState(() => loadPhonePresets());
@@ -796,6 +807,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       root.style.setProperty('--playhead-ratio', String(Math.max(0, Math.min(1, pos / Math.max(1, durationRef.current)))));
       root.style.setProperty('--playhead-x', `${pos * zoomRef.current}px`);
     }
+    // Playhead centrale come Voloco: la timeline scorre sotto la linea.
+    const tl = timelineRef.current;
+    if (tl) tl.scrollLeft = Math.max(0, 104 + pos * zoomRef.current - tl.clientWidth / 2);
     if (seekRef.current && document.activeElement !== seekRef.current)
       seekRef.current.value = String(Math.min(pos, durationRef.current));
     if (transportTimeRef.current) transportTimeRef.current.textContent = fmtMs(pos);
@@ -1524,13 +1538,14 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       : 0;
 
 
-  const NOTE_NAMES = ['Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa', 'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'];
+  const NOTE_NAMES = ['C', 'C#/Db', 'D', 'D#/Eb', 'E', 'F', 'F#/Gb', 'G', 'G#/Ab', 'A', 'A#/Bb', 'B'];
   const SCALE_OPTIONS: [StudioScale, string][] = [
-    ['minore', 'Minore'], ['maggiore', 'Maggiore'], ['minore-armonica', 'Minore armonica'],
-    ['minore-melodica', 'Minore melodica'], ['dorica', 'Dorica'], ['frigia', 'Frigia'],
-    ['lidia', 'Lidia'], ['misolidia', 'Misolidia'], ['locria', 'Locria'],
-    ['pentatonica-minore', 'Pentatonica minore'], ['pentatonica-maggiore', 'Pentatonica maggiore'],
-    ['blues', 'Blues'], ['cromatica', 'Cromatica'],
+    ['maggiore', 'Major'], ['minore', 'Minor'],
+    ['pentatonica-maggiore', 'Major Pentatonic'], ['pentatonica-minore', 'Minor Pentatonic'],
+    ['minore-armonica', 'Harmonic Minor'], ['minore-melodica', 'Melodic Minor'],
+    ['dorica', 'Dorian'], ['frigia', 'Phrygian'], ['lidia', 'Lydian'],
+    ['misolidia', 'Mixolydian'], ['locria', 'Locrian'],
+    ['blues', 'Blues'], ['cromatica', 'Chromatic'],
   ];
   // Voloco 2.7: solo Voce 1-4 + Beat in timeline. Vecchie tracce
   // registrate oltre la quarta con clip restano visibili sotto, mai
@@ -1539,7 +1554,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const voiceTracks = recordedTracks.slice(0, 4);
   const laneTracks = [...voiceTracks,
     ...recordedTracks.slice(4).filter(t => t.clips.some(c => c.active !== false))];
-  const laneLabel = (t: Track, i: number) => i < 4 ? `Voce ${i + 1}` : t.name;
+  const laneLabel = (t: Track, i: number) => i < 4 ? `Vocals ${i + 1}` : t.name;
   const fxTrack = laneTracks.find(t => t.id === track?.id) ?? voiceTracks[0] ?? track;
   const fxLaneIndex = Math.max(0, laneTracks.findIndex(t => t.id === fxTrack?.id));
   const keyLabel = p.studio.keyMode === 'manuale'
@@ -1643,17 +1658,17 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const pitchCorrection = (
     <div className="pitch-correction"><small className="live-render-state" role="status">{liveRenderState === 'aggiorno' ? '● Aggiorno suono…' : liveRenderState === 'errore' ? 'Aggiornamento non riuscito: riprova' : '● Suono aggiornato'}</small>
       <div className="row spread">
-        <strong>Pitch Correction</strong>
-        <span className="segmented hard-natural" role="group" aria-label="Hard o Natural">
+        <strong>FX</strong>
+        <span className="segmented hard-natural" role="group" aria-label="Hard Tune o Natural Tune">
           <button type="button" aria-pressed={p.studio.tuneSpeed >= .8}
             className={p.studio.tuneSpeed >= .8 ? 'on' : ''}
-            onClick={() => {setVocalPresetId('custom');change(d => { d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneSpeed = .96; });}}>Hard</button>
+            onClick={() => {setVocalPresetId('custom');change(d => { d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneSpeed = .96; });}}>Hard Tune</button>
           <button type="button" aria-pressed={p.studio.tuneSpeed < .8}
             className={p.studio.tuneSpeed < .8 ? 'on' : ''}
-            onClick={() => {setVocalPresetId('custom');change(d => { d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneSpeed = .38; });}}>Natural</button>
+            onClick={() => {setVocalPresetId('custom');change(d => { d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneSpeed = .38; });}}>Natural Tune</button>
         </span>
       </div>
-      <PluginControl label="Pitch Correction Strength · Amount" hint="100 = correzione piena, senti subito il cambio"
+      <PluginControl label="Pitch correction strength" hint="100 = correzione piena, senti subito il cambio"
         value={p.studio.tuneAmount} reset={1} format={v => `${Math.round(v * 100)}`}
         onStart={snap} onChange={v => {setVocalPresetId('custom');edit(d => {
           d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneAmount = v;
@@ -1678,17 +1693,24 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     </div>
   );
   const multitrackTimeline = (
-    <div className="timeline voloco-timeline" role="region" aria-label="Timeline multitraccia Voce 1-4 e Beat">
+    <div className="timeline voloco-timeline" ref={timelineRef} role="region" aria-label="Timeline Vocals 1-4 e Beat">
+      <div className="timeline-time" aria-hidden="true">{fmtMs(playhead)}</div>
+      <div className="center-playhead" aria-hidden="true" />
       <div className="timeline-inner" style={{ width: Math.max(360, duration * zoom + 104) }}>
         <div className="timeline-ruler" aria-hidden="true">
-          {Array.from({ length: Math.floor(duration / 10) + 1 }, (_, i) =>
-            <span key={i} style={{ left: `calc(var(--head) + ${i * 10 * zoom}px)` }}>{fmt(i * 10)}</span>)}
+          {Array.from({ length: Math.floor(duration / (240 / p.bpm)) + 1 }, (_, i) =>
+            <span key={i} style={{ left: `calc(var(--head) + ${i * (240 / p.bpm) * zoom}px)` }}>{i + 1}</span>)}
         </div>
+        <div className="timeline-spacer" aria-hidden="true" />
+        {visibleLanes < 4 && <button type="button" className="add-layer"
+          onClick={() => { const next = Math.min(4, visibleLanes + 1); setVisibleLanes(next);
+            const t = laneTracks[next - 1]; if (t) { setSelectedTrack(t.id); setSelectedClip(undefined); } }}>
+          <span aria-hidden="true">+</span> Add Layer</button>}
         <div className="playhead-line" />
         {loop && <div className="loop-region" style={{ left: `calc(var(--head) + ${loop.start * zoom}px)`, width: (loop.end - loop.start) * zoom }} />}
-        {laneTracks.map((tr, laneIndex) => <div key={tr.id}
+        {laneTracks.slice(0, Math.max(visibleLanes, laneTracks.slice(4).length ? laneTracks.length : visibleLanes)).map((tr, laneIndex) => <div key={tr.id}
           className={fxTrack?.id === tr.id ? 'track-row on' : 'track-row'}>
-          <div className="track-head" style={{ borderLeftColor: tr.color }}>
+          <div className="track-head" >
             <button type="button" className="track-name" aria-pressed={fxTrack?.id === tr.id}
               onClick={() => { setSelectedTrack(tr.id); setSelectedClip(undefined); }}>
               <strong>{laneLabel(tr, laneIndex)}</strong>
@@ -1711,7 +1733,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
               const src = sources.find(s2 => s2.id === c.sourceId);
               return <button key={c.id}
                 className={`${selectedClip === c.id ? 'clip on' : 'clip'}${c.active === false ? ' inactive' : ''}`}
-                style={{ left: c.start * zoom, width: Math.max(44, c.duration * zoom), background: tr.color }}
+                style={{ left: c.start * zoom, width: Math.max(44, c.duration * zoom) }}
                 onClick={e => { e.stopPropagation(); setSelectedTrack(tr.id); setSelectedClip(c.id); }}
                 onPointerDown={e => {
                   const startX = e.clientX; const original = c.start; snap();
@@ -1814,7 +1836,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     <section className="fx-panel" id="fx-volume" aria-label="FX e Volume">
       <div className="row spread"><div>
         <p className="eyebrow">FX &amp; Volume</p>
-        <h3>{fxTrack ? laneLabel(fxTrack, fxLaneIndex) : 'Voce 1'}</h3></div>
+        <h3>{fxTrack ? laneLabel(fxTrack, fxLaneIndex) : 'Vocals 1'}</h3></div>
         <span className="count-pill">{VOCAL_PRESETS.find(x => x.id === vocalPresetId)?.label ?? 'Custom'}</span>
       </div>
       <div className="fx-chain">
@@ -1977,33 +1999,144 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           <strong>⬇ AAC</strong><small>Beat + voce · leggero da condividere</small></button>
         <button disabled={recording || !!busy}
           onClick={() => exportAudio('stems').catch(fail)}>
-          <strong>⬇ Stem</strong><small>Beat + Voce 1-4 separati</small></button>
+          <strong>⬇ Stem</strong><small>Beat + Vocals 1-4 separati</small></button>
       </div>
       <small>Un unico file con beat e voce come li ascolti: preset, catena, Auto-Tune, Auto Mix/Master e livelli inclusi.</small>
     </section>
   );
 
 
+  const chainSlots: { label: 'FX' | 'Compressor' | 'EQ' | 'Echo' | 'Reverb'; icon: string; value: string; on: boolean }[] = [
+    { label: 'FX', icon: '|||', value: p.studio.tuneSpeed >= .8 ? 'Hard Tune' : 'Natural Tune', on: p.studio.autotuneEnabled },
+    { label: 'Compressor', icon: '/', value: `${Math.round(normalizePluginFx(fxTrack?.manual?.fx).compressor * 100)}%`, on: p.studio.production.voiceEffects },
+    { label: 'EQ', icon: '▂▄▆', value: `${Math.round(normalizePluginFx(fxTrack?.manual?.fx).eq * 100)}%`, on: p.studio.production.voiceEffects },
+    { label: 'Echo', icon: ')))', value: `${Math.round((fxTrack?.manual?.delay ?? .5) * 100)}%`, on: p.studio.production.delay },
+    { label: 'Reverb', icon: '◎', value: `${Math.round((fxTrack?.manual?.reverb ?? .5) * 100)}%`, on: p.studio.production.reverb },
+  ];
+  const presetLabel = VOCAL_PRESETS.find(x => x.id === vocalPresetId)?.label
+    ?? DSP_PRESETS[vocalPresetId as VocalPresetId]?.label ?? 'Custom';
+  const chainCircles = (
+    <div className="vocal-chain" role="group" aria-label="Catena FX Compressor EQ Echo Reverb">
+      {chainSlots.map(slot =>
+        <button key={slot.label} type="button" aria-pressed={chainSlot === slot.label}
+          className={`chain-slot${slot.on ? ' on' : ' off'}${chainSlot === slot.label ? ' selected' : ''}`}
+          onClick={() => { setChainSlot(slot.label); setSheet('live'); }}>
+          <span className="chain-circle" aria-hidden="true">{slot.icon}</span>
+          <strong>{slot.label}</strong><small>{slot.on ? slot.value : '(Off)'}</small>
+        </button>)}
+    </div>
+  );
   const vocalControls = (
-    <div className="vocal-controls" aria-label="Vocal Controls">
-      <button type="button" className="preset-bar" onClick={()=>document.getElementById('fx-volume')?.scrollIntoView({behavior:'smooth'})}>
-        <span>{VOCAL_PRESETS.find(x=>x.id===vocalPresetId)?.label ?? DSP_PRESETS[vocalPresetId as VocalPresetId]?.label ?? 'Custom'}</span>
-        <small>FX · Compressor · EQ · Echo · Reverb</small><b>›</b>
+    <div className="vocal-controls" aria-label="Live Vocals">
+      <button type="button" className="preset-bar" onClick={() => setSheet('live')}>
+        <span className="preset-square" aria-hidden="true">⚙</span>
+        <span className="preset-meta"><strong>{presetLabel}</strong>
+          <small>{chainSlots.map(x => x.on ? x.value : '(Off)').join(' · ')}</small></span>
+        <b aria-hidden="true">›</b>
       </button>
-      <div className="vocal-chain">
-        {([
-          ['FX', p.studio.tuneSpeed>=.8?'Hard Tune':'Natural Tune', p.studio.autotuneEnabled, 'auto-tune'],
-          ['Compressor', `${Math.round(normalizePluginFx(fxTrack?.manual?.fx).compressor*100)}%`, p.studio.production.voiceEffects, 'fx-volume'],
-          ['EQ', `${Math.round(normalizePluginFx(fxTrack?.manual?.fx).eq*100)}%`, p.studio.production.voiceEffects, 'fx-volume'],
-          ['Echo', `${Math.round((fxTrack?.manual?.delay??.5)*100)}%`, p.studio.production.delay, 'fx-volume'],
-          ['Reverb', `${Math.round((fxTrack?.manual?.reverb??.5)*100)}%`, p.studio.production.reverb, 'fx-volume'],
-        ] as [string,string,boolean,string][]).map(([label,value,on,id]) =>
-          <button key={label} type="button" className={on?'chain-slot on':'chain-slot off'} aria-pressed={on}
-            onClick={()=>{setTab('editor');setTimeout(()=>document.getElementById(id)?.scrollIntoView({behavior:'smooth',block:'start'}),60);}}>
-            <span aria-hidden="true">{label==='FX'?'♫':label==='Compressor'?'◉':label==='EQ'?'≋':label==='Echo'?'◌':'☁'}</span>
-            <strong>{label}</strong><small>{value}</small>
-          </button>)}
-      </div>
+      {chainCircles}
+    </div>
+  );
+
+  const liveVocalsSheet = sheet === 'live' && (
+    <div className="sheet-backdrop" onClick={() => setSheet(null)}>
+      <section className="bottom-sheet live-vocals" role="dialog" aria-modal="true" aria-label="Live Vocals"
+        onClick={e => e.stopPropagation()}>
+        <div className="sheet-grabber" aria-hidden="true" />
+        <button type="button" className="preset-bar" onClick={() => { setSheet(null); setTab('editor');
+          setTimeout(() => document.getElementById('fx-volume')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
+          <span className="preset-square" aria-hidden="true">⚙</span>
+          <span className="preset-meta"><strong>{presetLabel}</strong>
+            <small>{chainSlots.map(x => x.on ? x.value : '(Off)').join(' · ')}</small></span>
+          <b aria-hidden="true">›</b>
+        </button>
+        {chainCircles}
+        <div className="sheet-card">
+          <div className="row spread">
+            <strong>{chainSlot}</strong>
+            <button type="button" role="switch" aria-checked={chainSlots.find(x => x.label === chainSlot)?.on}
+              aria-label={`${chainSlot} on off`}
+              className={chainSlots.find(x => x.label === chainSlot)?.on ? 'voloco-switch on' : 'voloco-switch'}
+              onClick={() => change(d => { d.studio.enabled = true;
+                if (chainSlot === 'FX') { d.studio.autotuneEnabled = !d.studio.autotuneEnabled; d.studio.autotuneScope = 'tutto'; }
+                else if (chainSlot === 'Echo') d.studio.production = { ...d.studio.production, delay: !d.studio.production.delay };
+                else if (chainSlot === 'Reverb') d.studio.production = { ...d.studio.production, reverb: !d.studio.production.reverb };
+                else d.studio.production = { ...d.studio.production, voiceEffects: !d.studio.production.voiceEffects };
+              })}><span /></button>
+          </div>
+          {chainSlot === 'FX' && pitchCorrection}
+          {chainSlot === 'Compressor' && fxChainSlider('compressor', 'Compressor', 'Voce ferma e davanti, senza pumping')}
+          {chainSlot === 'EQ' && fxChainSlider('eq', 'EQ', 'Presenza e aria, fango sotto controllo')}
+          {chainSlot === 'Echo' && chainSlider('delay', 'Echo', 'Eco a tempo sul beat, nei vuoti')}
+          {chainSlot === 'Reverb' && chainSlider('reverb', 'Reverb', 'Spazio intorno alla voce')}
+          {chainSlot === 'FX' && <div className="preset-chips" role="group" aria-label="Preset FX">
+            {VOCAL_PRESETS.filter(x => x.id !== 'custom').map(preset =>
+              <button key={preset.id} type="button" disabled={recording}
+                aria-pressed={vocalPresetId === preset.id}
+                className={vocalPresetId === preset.id ? 'preset-chip on' : 'preset-chip'}
+                onClick={() => applyVocalPreset(preset)}>{preset.label}</button>)}
+          </div>}
+        </div>
+        <div className="sheet-bottom">
+          <button type="button" aria-label="Cuffie monitor" aria-pressed={monitor}
+            className={monitor ? 'sheet-icon on' : 'sheet-icon'}
+            onClick={() => { setMonitor(!monitor); if (!monitor) ensureMic().catch(fail); }}>🎧</button>
+          <button type="button" aria-label="Indietro" className="sheet-icon"
+            onClick={() => seek(0)}>⏮</button>
+          <button type="button" aria-label={recording ? 'Stop registrazione' : 'Registra'}
+            className={recording ? 'record-btn on' : 'record-btn'}
+            onClick={() => recording ? stopRecording() : startRecording().catch(fail)}>
+            {count ? count : recording ? '■' : ''}</button>
+          <button type="button" aria-label={playing ? 'Pausa' : 'Play'} className="sheet-icon"
+            onClick={() => playingRef.current ? stopTransport() : void schedule(playheadRef.current, loop)}>
+            {playing ? '❚❚' : '▶'}</button>
+          <button type="button" aria-label="Continua" className="sheet-next"
+            onClick={() => { setSheet(null); setTab('editor'); }}>→</button>
+        </div>
+      </section>
+    </div>
+  );
+
+  const keyScaleSheet = sheet === 'key' && (
+    <div className="sheet-backdrop" onClick={() => setSheet(null)}>
+      <section className="bottom-sheet key-scale-sheet" role="dialog" aria-modal="true" aria-label="Key & Scale"
+        onClick={e => e.stopPropagation()}>
+        <div className="sheet-grabber" aria-hidden="true" />
+        <div className="sheet-head">
+          <button type="button" aria-label="Indietro" className="sheet-icon" onClick={() => setSheet(null)}>←</button>
+          <strong>Key &amp; Scale</strong><span />
+        </div>
+        <div className="row spread automatic-row">
+          <strong>Automatic</strong>
+          <button type="button" role="switch" aria-checked={p.studio.keyMode !== 'manuale'}
+            aria-label="Automatic Key and Scale"
+            className={p.studio.keyMode !== 'manuale' ? 'voloco-switch on' : 'voloco-switch'}
+            onClick={() => change(d => {
+              if (d.studio.keyMode === 'manuale') { d.studio.keyMode = 'automatica'; d.key = ''; }
+              else { d.studio.keyMode = 'manuale';
+                if (studioInfo?.analysis.key) d.studio.root = studioInfo.analysis.key.root;
+                d.key = `${NOTE_NAMES[d.studio.root]} ${d.studio.scale}`; }
+            })}><span /></button>
+        </div>
+        <div className="key-wheels">
+          <div className="key-wheel" role="listbox" aria-label="Key">
+            {NOTE_NAMES.map((n, i) =>
+              <button key={n} type="button" role="option" aria-selected={p.studio.root === i}
+                className={p.studio.root === i ? 'wheel-item on' : 'wheel-item'}
+                onClick={() => change(d => { d.studio.keyMode = 'manuale'; d.studio.root = i;
+                  d.key = `${NOTE_NAMES[i]} ${d.studio.scale}`; })}>{n}</button>)}
+          </div>
+          <div className="key-wheel" role="listbox" aria-label="Scale">
+            {SCALE_OPTIONS.map(([value, label]) =>
+              <button key={value} type="button" role="option" aria-selected={p.studio.scale === value}
+                className={p.studio.scale === value ? 'wheel-item on' : 'wheel-item'}
+                onClick={() => change(d => { d.studio.keyMode = 'manuale';
+                  if (p.studio.keyMode !== 'manuale' && studioInfo?.analysis.key) d.studio.root = studioInfo.analysis.key.root;
+                  d.studio.scale = value; d.key = `${NOTE_NAMES[d.studio.root]} ${value}`; })}>{label}</button>)}
+          </div>
+        </div>
+        <small>{p.studio.keyMode === 'manuale' ? `Manuale: ${keyLabel}` : `Automatica: ${keyLabel}`}</small>
+      </section>
     </div>
   );
 
@@ -2029,33 +2162,34 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         <p className="hint">{RIMARIO_SOURCE} Inglesismi rap curati inclusi nel rimario.</p>
       </div>;
 
-  return <div className="studio" ref={rootRef}>
+  return <div className={`studio voloco29 tab-${tab}`} ref={rootRef}>
     <header className="studio-head">
-      <button className="icon-btn" onClick={() => { void (async()=>{
+      <button className="icon-btn exit-btn" onClick={() => { void (async()=>{
         if (recording && !confirm('Stai registrando. Fermare la take, salvarla e tornare ai progetti?')) return;
         if (recording) { stopRecording(); await new Promise(r => setTimeout(r, 700)); }
         stopTransport(); stopMic();
         if (await flushSave()) back();
         else notice('Salvataggio non riuscito: resto nel progetto per non perdere modifiche.');
-      })(); }} aria-label="Torna ai progetti">←</button>
-      <div className="min0 project-head-meta">
-        <input className="project-title" aria-label="Titolo progetto" value={p.title} onFocus={snap}
-          onChange={e => edit(d => { d.title = e.target.value; })} />
-        <small className="project-beat-line">{beat.name}</small>
-        <small>{p.bpm} BPM{p.key ? ` · ${p.key}` : ''}</small>
+      })(); }} aria-label="Esci dal progetto">⎋</button>
+      <div className="head-segment" role="group" aria-label="Lyrics o timeline">
+        <button type="button" aria-pressed={tab === 'scrivi'} className={tab === 'scrivi' ? 'on' : ''}
+          onClick={() => setTab('scrivi')} aria-label="Lyrics blocco note">✎</button>
+        <button type="button" aria-pressed={tab !== 'scrivi'} className={tab !== 'scrivi' ? 'on' : ''}
+          onClick={() => setTab(tab === 'editor' ? 'editor' : 'registra')} aria-label="Timeline">|||</button>
       </div>
-      <button type="button" className="key-btn" aria-label="Key e Scale Auto-Tune"
-        onClick={() => { setTab('editor');
-          setTimeout(() => document.getElementById('auto-tune')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
-        Key<small>{keyLabel}</small></button>
-      <button type="button" className="key-btn" aria-label="Export"
-        onClick={() => { setTab('editor');
-          setTimeout(() => document.getElementById('export')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>
-        ⬇<small>Export</small></button>
-      <span className={`save-pill ${saveState === 'Salvato' ? 'ok' : saveState === 'Non salvato' ? 'bad' : ''}`} role="status">{saveState}</span>
-      <button className="icon-btn" onClick={undo} disabled={!past.length || recording} aria-label="Annulla">↩</button>
-      <button className="icon-btn" onClick={redo} disabled={!future.length || recording} aria-label="Ripeti">↪</button>
+      <span className="head-brand">ZENO</span>
+      <button type="button" className="icon-btn key-gear" aria-label="Key & Scale"
+        onClick={() => setSheet('key')}>𝄞⚙</button>
     </header>
+    <div className="project-meta-row">
+      <input className="project-title" aria-label="Titolo progetto" value={p.title} onFocus={snap}
+        onChange={e => edit(d => { d.title = e.target.value; })} />
+      <small>{beat.name} · {p.bpm} BPM · {keyLabel}</small>
+      <span className={`save-pill ${saveState === 'Salvato' ? 'ok' : saveState === 'Non salvato' ? 'bad' : ''}`} role="status">{saveState}</span>
+      <button type="button" className="meta-icon" aria-label="Export"
+        onClick={() => { setTab('editor');
+          setTimeout(() => document.getElementById('export')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>⬇</button>
+    </div>
     {busy && <p className="notice" role="status">{busy}</p>}
       {partialTake && !recording && <div className="alert" role="alert"><strong>Take parziale recuperata.</strong> Android aveva interrotto ZENO durante la registrazione: l’audio salvato non è perso.
         <div className="row"><button className="primary" onClick={() => { const rec = partialTake; setPartialTake(undefined); saveTake(rec.blob, rec.info, 'Voce recuperata').then(() => db.remove('jobs', `partial-take:${p.id}`)).catch(fail); }}>Recupera take parziale</button>
@@ -2088,38 +2222,43 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     </section>}
 
     {tab === 'registra' && <section className="screen record-screen">
-      <div className="screen-title"><div><p className="eyebrow">Registra ora</p><h2>Registra</h2></div>
-        <span className="raw-pill">{fxTrack ? laneLabel(fxTrack, fxLaneIndex) : 'Voce 1'}</span></div>
       {multitrackTimeline}
+      <div className="edit-icon-row" aria-label="Modifica">
+        <button type="button" onClick={undo} disabled={!past.length || recording} aria-label="Annulla">↩</button>
+        <button type="button" onClick={redo} disabled={!future.length || recording} aria-label="Ripeti">↪</button>
+        <button type="button" aria-label="Edit" onClick={() => setTab('editor')}>✂</button>
+        <button type="button" aria-label="Mix livelli" onClick={() => { setTab('editor');
+          setTimeout(() => document.getElementById('fx-volume')?.scrollIntoView({ behavior: 'smooth' }), 60); }}>≋</button>
+        <label className="count-toggle"><input type="checkbox" checked={countdown}
+          onChange={e => setCountdown(e.target.checked)} /> Conta 4</label>
+      </div>
       <div className="meter" role="meter" aria-label="Livello microfono" aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={Math.round(micLevel * 100)}>
         <span ref={meterBarRef} style={{ width: `${micLevel * 100}%` }} className={clipping ? 'over' : ''} /></div>
       <span className="sr-only" aria-live="polite">{count ? `Conto alla rovescia ${count}` : recording ? 'Registrazione in corso' : ''}</span>
-      <small>{clipping ? '⚠ Picco troppo alto: allontanati dal microfono.'
-        : '🎧 Cuffie consigliate: il beat non rientra nella voce. Tocca Voce 1-4 per scegliere dove registrare: doppie e sporche le registri tu.'}</small>
-      {presetButtons('preset-strip')}
-      {pitchCorrection}
+      {clipping && <small>⚠ Picco troppo alto: allontanati dal microfono.</small>}
       {vocalControls}
       <div className="record-controls">
-        <label className="check record-side"><input type="checkbox" checked={countdown}
-          onChange={e => setCountdown(e.target.checked)} /> Conta 4 battiti</label>
+        <button type="button" aria-label="Cuffie monitor" aria-pressed={monitor}
+          className={monitor ? 'headphones on' : 'headphones'}
+          onClick={() => { setMonitor(!monitor); if (!monitor) ensureMic().catch(fail); }}>🎧</button>
         <button className={recording ? 'record-btn on' : 'record-btn'}
           aria-label={recording ? 'Stop registrazione' : 'Registra'}
           onClick={() => recording ? stopRecording() : startRecording().catch(fail)}>
-          {count ? count : recording ? '■ Stop' : '● Registra'}
+          {count ? count : recording ? '■' : ''}
         </button>
-        <label className="check record-side"><input type="checkbox" checked={monitor}
-          onChange={e => { setMonitor(e.target.checked); if (e.target.checked) ensureMic().catch(fail); }} />
-          Ascolta la mia voce</label>
+        <button type="button" className="add-beat" aria-label="Add Beat"
+          onClick={() => { setTab('editor');
+            setTimeout(() => document.getElementById('fx-volume')?.scrollIntoView({ behavior: 'smooth' }), 60);
+            notice(`Beat già nel progetto: ${beat.name}. Qui regoli il volume.`); }}>
+          <span>Add Beat</span><b aria-hidden="true">+</b></button>
       </div>
       {monitor && <small>Monitoraggio grezzo: se senti eco o fischi, spegnilo e usa le cuffie.</small>}
-      <div className="row wrap-row">
+      <div className="row wrap-row record-tools">
         <button onClick={() => ensureMic().then(() => notice('Microfono pronto. Parla e guarda il livello.')).catch(fail)}>Prova microfono</button>
-        <label className="upload-btn">Importa voce su {fxTrack ? laneLabel(fxTrack, fxLaneIndex) : 'Voce 1'}
+        <label className="upload-btn">Importa voce su {fxTrack ? laneLabel(fxTrack, fxLaneIndex) : 'Vocals 1'}
           <input type="file" accept="audio/*,.flac,.m4a"
             onChange={e => { const f = e.target.files?.[0]; if (f) importAudio(f).catch(fail); e.target.value = ''; }} /></label>
-        <button type="button" onClick={undo} disabled={!past.length || recording}>↩ Annulla</button>
-        <button type="button" onClick={redo} disabled={!future.length || recording}>↪ Ripristina</button>
       </div>
       <div className="lyrics-live" aria-label="Testo blocco note sempre visibile">
         <small>Testo dal Blocco note · scorri a mano quando vuoi</small>
@@ -2140,8 +2279,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     </section>}
 
     {tab === 'editor' && <section className="screen editor-screen">
-      <div className="screen-title"><div><p className="eyebrow">Editor</p><h2>Editor</h2></div>
-        <span className="count-pill">Voce 1-4 + Beat</span></div>
+      <div className="edit-title-row"><span /><h2>Edit</h2>
+        <button type="button" className="icon-btn key-gear" aria-label="Key & Scale"
+          onClick={() => setSheet('key')}>𝄞⚙</button></div>
       {multitrackTimeline}
       {clipMenu}
       {vocalControls}
@@ -2150,8 +2290,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       {autoMixMasterPanel}
       {livelliPanel}
       {exportPanel}
+      <div className="edit-bottom">
+        <button type="button" className="record-more" onClick={() => setTab('registra')}>🎤 Record More</button>
+        <button type="button" className="continue-btn"
+          onClick={() => document.getElementById('export')?.scrollIntoView({ behavior: 'smooth' })}>
+          Continue →</button>
+      </div>
     </section>}
 
+    {liveVocalsSheet}
+    {keyScaleSheet}
     <div className="transport">
       <button className={playing ? 'play on' : 'play'} aria-label={recording ? 'Stop registrazione' : playing ? 'Pausa' : 'Play'} aria-pressed={playing}
         onPointerDown={e => {
@@ -2172,9 +2320,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       {loop && <button className="chip on" onClick={() => { setLoop(undefined); if (playing) void schedule(playhead); }} aria-label="Ferma loop">↻ ✕</button>}
       <input ref={seekRef} className="seek" type="range" aria-label="Posizione nel progetto" min="0" max={duration} step="0.01" value={Math.min(playhead, duration)} onChange={e => seek(+e.target.value)} />
     </div>
-    <nav className="bottom-nav" aria-label="Sezioni progetto">
+    {tab === 'scrivi' && <nav className="bottom-nav" aria-label="Sezioni progetto">
       {([['scrivi', '✎', 'Blocco note'], ['registra', '●', 'Registra'], ['editor', '◆', 'Editor']] as [Tab, string, string][]).map(([v, icon, label]) =>
         <button key={v} disabled={recording && v !== 'registra'} aria-pressed={tab === v} className={tab === v ? 'on' : ''} onClick={() => setTab(v)}><span aria-hidden="true">{icon}</span>{label}</button>)}
-    </nav>
+    </nav>}
   </div>;
 }
