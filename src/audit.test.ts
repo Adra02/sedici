@@ -198,27 +198,23 @@ describe('editor UI: niente avvisi tecnici, pannelli reali', () => {
       expect(src).not.toContain('alignment-result');
       expect(src).not.toContain('confirmAndRender');
       expect(src).not.toContain('confirmSelectedAlignment');
-      // I dati alignment restano interni per Auto-Tune/sporche.
+      // I dati alignment restano interni, mai UI tecnica.
       expect(src).toContain('forcedAlignTake');
-      expect(src).toContain("b.status !== 'da-confermare'");
     }
+    expect(remix).toContain("b.status !== 'da-confermare'");
     // Pannelli touch evidenti, tutti collegati a settings/manual reali.
-    for (const label of ['Auto-Tune', 'Voce', 'Effetti', 'Armonie', 'Mix'])
-      expect(studio).toContain(`'${label}'`);
-    for (const label of ['Doppie', 'Sporche', 'Delay', 'Riverbero', 'Mix', 'Master'])
+    for (const label of ['Auto-Tune', 'FX &amp; Volume', 'Modern Rap I', 'Jazz',
+      'Compressor · Compressore', 'Echo', 'Reverb · Riverbero', 'Auto Mix', 'Auto Master'])
       expect(studio).toContain(label);
-    for (const field of ['doublesAmount', 'doublesWidth', 'harmoniesAmount',
-      'sporcheAmount', 'balanceDucking', 'finalCheck', 'tuneAmount', 'tuneSpeed',
-      'mixMaster', 'space', 'beatVolume', 'beatPan'])
+    for (const field of ['balanceDucking', 'finalCheck', 'tuneAmount', 'tuneSpeed',
+      'mixMaster', 'space', 'beatVolume'])
       expect(studio).toContain(field);
-    for (const manual of ['clean', 'presence', 'compression', 'saturation',
-      'delay', 'reverb', 'width', 'tuneAmount'])
-      expect(studio).toContain(`manualSlider('${manual}'`);
+    for (const manual of ['delay', 'reverb'])
+      expect(studio).toContain(`chainSlider('${manual}'`);
     expect(studio).toContain('↩ Annulla');
     expect(studio).toContain('↪ Ripristina');
-    expect(studio).toContain('Ascolta originale');
-    expect(studio).toContain('Torna alla modificata');
-    expect(studio).toContain("exportAudio('mix-wav')");
+    expect(studio).toContain("exportAudio('wav')");
+    expect(studio).toContain("exportAudio('aac')");
     expect(studio).toContain("exportAudio('stems')");
     // Overflow mobile 320/390: nav scorrevole e griglie che non sforano.
     expect(css).toContain('.editor-nav{display:flex');

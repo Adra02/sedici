@@ -124,7 +124,7 @@ describe('produzione demo: doppie, sporche, armonie', () => {
     expect(pcmRms(clean.harmonies)).toBeGreaterThan(0.001);
   }, 60_000);
 
-  it('gate simili: senza voce principale doppie/armonie si saltano, sporche spuntate restano errore vero', async () => {
+  it('2.7 editor: senza voce principale le spunte layer non creano né bloccano niente', async () => {
     const mkProject = (production: ReturnType<typeof defaultProductionSettings>): Project => normalizeProject({
       id: 'no-main', title: 'Senza voce', beatId: 'beat', bpm: 120, offset: 0, key: 'La minore',
       text: '[Strofa]\nbarra', material: { filo:'', immagini:'', direzioni:'', frasi:'', note:'' },
@@ -137,11 +137,13 @@ describe('produzione demo: doppie, sporche, armonie', () => {
       beat: beat(2), sources: new Map(), duration: 2, mode: 'mix',
     });
     expect(pcmRms(optional.pcm)).toBeGreaterThan(0);
-    expect(optional.warnings?.join(' ')).toMatch(/saltate/);
-    await expect(renderStudioMix({
+    // Generazione layer solo Demo pronta: nell'editor niente warning
+    // "saltate" e niente errore sporche, suona solo il beat.
+    const sporcheOn = await renderStudioMix({
       project: mkProject({ ...defaultProductionSettings(true), doubles: false, harmonies: false, sporche: true }),
       beat: beat(2), sources: new Map(), duration: 2, mode: 'mix',
-    })).rejects.toThrow(/sporche/);
+    });
+    expect(pcmRms(sporcheOn.pcm)).toBeGreaterThan(0);
   }, 60_000);
 
   it('demo completa -> progetto modificabile -> modifica sporche/doppie/autotune/volume -> export diverso, altre tracce intatte', async () => {
@@ -201,15 +203,23 @@ describe('produzione demo: doppie, sporche, armonie', () => {
       ['mix off', mkProject({...baseSettings, mix:false})],
       ['master off', mkProject({...baseSettings, master:false})],
       ['autotune off', mkProject(baseSettings, false)],
-      ['doubles on', mkProject({...baseSettings, doubles:true})],
-      ['sporche on', mkProject({...baseSettings, sporche:true})],
-      ['harmonies on', mkProject({...baseSettings, harmonies:true})],
     ];
     for (const [name, project] of variants) {
       const out = await render(project);
       let diff=0; const n=Math.min(base.pcm.channels[0].length,out.pcm.channels[0].length);
       for(let i=0;i<n;i++) diff+=Math.abs(base.pcm.channels[0][i]-out.pcm.channels[0][i]);
       expect(diff/n, name).toBeGreaterThan(.00005);
+    }
+    // 2.7: doppie/sporche/armonie NON si generano nell'editor.
+    for (const [name, project] of [
+      ['doubles on', mkProject({...baseSettings, doubles:true})],
+      ['sporche on', mkProject({...baseSettings, sporche:true})],
+      ['harmonies on', mkProject({...baseSettings, harmonies:true})],
+    ] as [string, Project][]) {
+      const out = await render(project);
+      let diff=0; const n=Math.min(base.pcm.channels[0].length,out.pcm.channels[0].length);
+      for(let i=0;i<n;i++) diff+=Math.abs(base.pcm.channels[0][i]-out.pcm.channels[0][i]);
+      expect(diff/n, name).toBe(0);
     }
   }, 90_000);
 });
@@ -269,22 +279,22 @@ describe('giro 2: spunte indipendenti, mute/solo, stem e sicurezza', () => {
     expect(pcmPeak(out.pcm)).toBeLessThanOrEqual(.92);
   }, 60_000);
 
-  it('sporche create anche se la principale è muta; traccia generata vuota non blocca la rigenerazione virtuale', async () => {
+  it('2.7 editor: nessuna generazione virtuale sporche/doppie/armonie nel render', async () => {
     const v = vocal(4); const b = beat(4);
     const project = mkProject(p => {
-      p.tracks[0].muted = true;
       const empty = makeTrack('Sporche create', 'Sporche');
       empty.manual = { generatedKind: 'sporche', locked: false, touched: [] };
       empty.clips = [];
       p.tracks.push(empty);
-      p.studio.production = { ...p.studio.production, sporche: true, mix: true, master: false };
+      p.studio.production = { ...p.studio.production, sporche: true, doubles: true, harmonies: true, mix: true, master: false };
     });
+    // Stem virtuale non più creato: silenzio, non sporche inventate.
     const stem = await renderStudioMix({
       project, beat: b, sources: new Map([['voce', v]]), duration: 4,
       mode: 'stem', onlyTrackId: 'generated:sporche',
     });
-    expect(pcmRms(stem.pcm)).toBeGreaterThan(.001);
-    expect(pcmPeak(stem.pcm)).toBeGreaterThan(.01);
+    expect(pcmRms(stem.pcm)).toBeLessThan(1e-6);
+    expect(pcmPeak(stem.pcm)).toBeLessThan(1e-6);
   }, 60_000);
 
   it('stem Originale demo resta esatto anche con produzione accesa', async () => {

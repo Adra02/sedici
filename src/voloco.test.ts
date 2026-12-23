@@ -127,36 +127,59 @@ describe('render background latest-wins cancellabile', () => {
   });
 });
 
-describe('editor Voloco semplice, niente duplicazioni', () => {
-  it('waveform grande, preset alto, plugin basso icone grandi, avanzate richiudibili', () => {
-    const editor = studio.slice(studio.indexOf("{tab === 'editor'"));
-    expect(editor.indexOf('{editorWaveform}')).toBeLessThan(editor.indexOf('{studioPanel}'));
-    expect(studio.indexOf('preset-strip')).toBeLessThan(studio.indexOf('plugin-dock'));
-    for (const label of ['Auto-Tune', 'Voce', 'Effetti', 'Armonie', 'Mix'])
-      expect(studio).toContain(`'${label}'`);
-    expect(css).toContain('.plugin-dock button span{font-size:1.55rem');
-    expect(css).toContain('.voloco-wave-body{');
-    expect(studio.match(/className="advanced"/g)?.length).toBeGreaterThanOrEqual(6);
-    // Un solo export visibile + un solo A/B.
-    expect(studio.split('Scarica traccia WAV').length - 1).toBe(1);
-    expect(studio).not.toContain('studio-ab');
-    expect(studio).not.toContain('>Mix WAV</button>');
-    // Pannelli morti eliminati.
-    for (const dead of ['alignmentPanel', 'voiceTrainingPanel', 'attackPanel',
-      'beatEditorPanel', 'finalCheckPanel', 'Pannello Delay', 'Pannello Riverbero'])
-      expect(studio).not.toContain(dead);
-    // Bottom nav corretta: 3 sezioni.
-    expect(css).toContain('.bottom-nav{grid-template-columns:repeat(3,minmax(0,1fr))}');
-    expect(css).toContain('backdrop-filter:none');
+describe('ZENO 2.7 editor Voloco Pro, home intatta', () => {
+  it('timeline Voce 1-4 + Beat, menu layer Voloco, niente generati/punch/generi/tecnica', () => {
+    for (const label of ['Timeline multitraccia Voce 1-4 e Beat', 'Voce ${i + 1}', '>Beat<',
+      'FX &amp; Volume', 'Time Shift', 'Fade', 'Copy', 'Denoise Voice', 'Remove',
+      'Modern Rap I', 'Modern Rap II', 'Jazz', 'Custom', 'Save As · Salva preset'])
+      expect(studio, label).toContain(label);
+    // Catena visibile in ordine Voloco: FX/Compressor/EQ/Echo/Reverb/Volume.
+    const chain = ['>FX<', 'Compressor · Compressore', "fxChainSlider('eq', 'EQ'",
+      "chainSlider('delay', 'Echo'", "chainSlider('reverb', 'Reverb · Riverbero'", 'label="Volume"'];
+    const positions = chain.map(x => studio.indexOf(x));
+    expect(positions.every(x => x >= 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    // Auto-Tune visibile: Key/Scale auto+manuale, Amount 100, Hard/Natural, Retune.
+    for (const label of ['Key &amp; Scale', 'Key · Tonalità', 'Scale · Scala', 'Automatica ·',
+      'Pitch Correction', 'Hard', 'Natural', 'Amount · Intensità', 'Retune · Velocità',
+      'Auto Mix', 'Auto Master', 'Livelli', 'Mute', 'Solo'])
+      expect(studio, label).toContain(label);
+    // Export Voloco WAV/AAC/Stem, un solo pannello.
+    for (const label of ["exportAudio('wav')", "exportAudio('aac')", "exportAudio('stems')",
+      '⬇ WAV', '⬇ AAC', '⬇ Stem'])
+      expect(studio, label).toContain(label);
+    // Eliminati dalla UI: doppie/sporche generate, punch-in, preset
+    // generi, effetti extra, pannelli tecnica/avanzate nascosti.
+    for (const dead of ['Punch-in', 'Punch dal punto', 'GENRE_PRESETS', 'Trap professionale',
+      'Crea doppia voce', 'Crea le sporche', 'Armonie create', 'Armonizzatore',
+      'Backverb', 'Stutter', 'Chorus', 'Vocoder', 'Flanger', 'Phaser', 'Tremolo',
+      'Grafico note', 'className="advanced"', 'plugin-dock', 'editorPanel',
+      'Doppia registrata', 'Sporche registrate', 'Cambio voce'])
+      expect(studio, dead).not.toContain(dead);
+    // Render sanitizzato: layer generati muti, produzione generata off.
+    expect(studio).toContain('doubles: false, sporche: false, harmonies: false');
+    expect(studio).toContain("generatedKind !== 'originale') t.muted = true");
+    // Integrazione DSP: preset veri da vocalPresets, fx creativi mai
+    // strippati, slider catena cancellano chain+vocalPreset.
+    expect(studio).toContain("from './vocalPresets'");
+    expect(studio).toContain('applyDspPreset(d, preset.dspId, fxTrack.id)');
+    expect(studio).toContain('isChainFxKey(key)');
+    expect(studio).toContain('chain: undefined, vocalPreset: undefined');
+    expect(studio).toContain('vocoder, chorus, talkbox');
+    expect(css).toContain('.voloco-timeline .track-row{grid-template-columns:104px 1fr');
+    expect(css).toContain('.preset-list{display:grid');
+    expect(css).toContain('.record-controls{display:grid;grid-template-columns:1fr auto 1fr');
   });
 
-  it('funzioni approvate mantenute', () => {
-    for (const kept of ['Blocco note + rimario', 'Rimario offline', '● Registra',
-      'Punch-in scelto', 'Doppie', 'Sporche', 'Armonie registrate',
-      'preset-strip', 'Scarica traccia WAV', 'Scarica traccia MP3'])
-      expect(studio).toContain(kept);
+  it('Demo già fatta senza layer generati, blocco note extra resta', () => {
+    expect(remix).toContain('doubles: false, sporche: false, harmonies: false');
+    expect(remix).not.toContain('Creo doppie, sporche e armonie');
+    expect(remix).not.toContain('-doppie.wav');
+    expect(remix).toContain('Scarica traccia AAC');
     expect(remix).toContain('Produci tutto automaticamente');
-    expect(remix).toContain('downloadManyOnline');
     expect(online).toContain('Upload blocchi in parallelo (3 alla volta)');
+    for (const kept of ['Blocco note + rimario', 'Rimario offline', '● Registra',
+      'preset-strip', 'preset-list', 'Testo dal Blocco note'])
+      expect(studio, kept).toContain(kept);
   });
 });

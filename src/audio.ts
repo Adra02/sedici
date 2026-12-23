@@ -104,6 +104,69 @@ export async function encodeMp3(pcm: Pcm, kbps = 192): Promise<Blob> {
 }
 export const clipEnd = (c: Clip) => c.start + c.duration;
 
+/** Header ADTS (AAC LC) per un frame: sync, sample rate, canali, lunghezza. */
+export function adtsHeader(frameLength: number, sampleRate: number, channels = 2): Uint8Array {
+  const rates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+  const rateIndex = rates.indexOf(sampleRate);
+  if (rateIndex < 0) throw new Error(`Sample rate ${sampleRate} non supportato per AAC.`);
+  const total = frameLength + 7;
+  const h = new Uint8Array(7);
+  h[0] = 0xff; h[1] = 0xf1; // sync + MPEG-4, niente CRC
+  h[2] = (1 << 6) | (rateIndex << 2) | ((channels >> 2) & 1); // AAC LC
+  h[3] = ((channels & 3) << 6) | ((total >> 11) & 3);
+  h[4] = (total >> 3) & 0xff;
+  h[5] = ((total & 7) << 5) | 0x1f;
+  h[6] = 0xfc;
+  return h;
+}
+/**
+ * AAC vero (.aac ADTS) con WebCodecs, come export Voloco.
+ * Se la WebView non ha l'encoder AAC lo dice chiaro: niente file
+ * rinominato, usa WAV.
+ */
+export async function encodeAac(pcm: Pcm, kbps = 192): Promise<Blob> {
+  if (!pcm.channels[0]?.length || !Number.isFinite(pcm.sampleRate) || pcm.sampleRate <= 0)
+    throw new Error('Audio vuoto: niente da codificare in AAC.');
+  const Encoder = (globalThis as any).AudioEncoder;
+  const Frame = (globalThis as any).AudioData;
+  if (!Encoder || !Frame)
+    throw new Error('AAC non disponibile su questo dispositivo: scarica WAV, stessa traccia a qualità massima.');
+  const config = { codec: 'mp4a.40.2', sampleRate: pcm.sampleRate, numberOfChannels: 2, bitrate: kbps * 1000 };
+  const support = await Encoder.isConfigSupported?.(config).catch(() => undefined);
+  if (support && !support.supported)
+    throw new Error('AAC non supportato da questa WebView: scarica WAV, stessa traccia a qualità massima.');
+  const parts: BlobPart[] = [];
+  let encodeError: Error | undefined;
+  const encoder = new Encoder({
+    output: (chunk: any) => {
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      parts.push(adtsHeader(data.length, pcm.sampleRate, 2), data);
+    },
+    error: (e: Error) => { encodeError = e; },
+  });
+  encoder.configure(config);
+  const frames = pcm.channels[0].length; const block = 4096;
+  for (let start = 0; start < frames; start += block) {
+    const n = Math.min(block, frames - start);
+    const interleaved = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      interleaved[i * 2] = Math.max(-1, Math.min(1, pcm.channels[0][start + i]));
+      interleaved[i * 2 + 1] = Math.max(-1, Math.min(1, (pcm.channels[1] ?? pcm.channels[0])[start + i]));
+    }
+    const data = new Frame({ format: 'f32', sampleRate: pcm.sampleRate, numberOfFrames: n,
+      numberOfChannels: 2, timestamp: Math.round(start / pcm.sampleRate * 1e6), data: interleaved });
+    encoder.encode(data); data.close();
+    if (encodeError) break;
+    if ((start / block) % 64 === 63) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  await encoder.flush().catch((e: Error) => { encodeError ??= e; });
+  encoder.close();
+  if (encodeError || !parts.length)
+    throw new Error('Codifica AAC non riuscita su questo dispositivo: scarica WAV, stessa traccia a qualità massima.');
+  return new Blob(parts, { type: 'audio/aac' });
+}
+
 /**
  * Verifica prima di salvare/condividere: audio presente (non silenzio),
  * durata reale e dimensione file coerente col formato. WAV: dimensione
@@ -111,7 +174,7 @@ export const clipEnd = (c: Clip) => c.start + c.duration;
  * durata, con tolleranza per padding/frame. Se non torna, niente
  * consegna di un file vuoto o troncato.
  */
-export function assertExportFile(blob: Blob, pcm: Pcm, format: 'wav' | 'mp3'): { duration: number; size: number } {
+export function assertExportFile(blob: Blob, pcm: Pcm, format: 'wav' | 'mp3' | 'aac'): { duration: number; size: number } {
   const frames = pcm.channels[0]?.length ?? 0;
   const duration = frames / Math.max(1, pcm.sampleRate);
   let peak = 0;
@@ -125,7 +188,7 @@ export function assertExportFile(blob: Blob, pcm: Pcm, format: 'wav' | 'mp3'): {
   } else {
     const expected = duration * 192_000 / 8;
     if (blob.size < expected * 0.55 || blob.size > expected * 1.6 + 8192)
-      throw new Error('File MP3 incompleto o durata non coerente: non lo consegno. Riprova lo scaricamento.');
+      throw new Error(`File ${format.toUpperCase()} incompleto o durata non coerente: non lo consegno. Riprova lo scaricamento.`);
   }
   return { duration, size: blob.size };
 }

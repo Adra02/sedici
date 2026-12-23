@@ -20,6 +20,8 @@ export function captureUserPreset(name: string, project: Project, track?: Track)
     },
     production: { ...s.production },
     fx: normalizePluginFx(m?.fx),
+    vocalPreset: m?.vocalPreset,
+    chain: m?.chain ? { ...m.chain } : undefined,
     manual: {
       clean: m?.clean ?? .5, presence: m?.presence ?? .5,
       compression: m?.compression ?? .5, saturation: m?.saturation ?? .5,
@@ -45,6 +47,8 @@ export function applyUserPreset(draft: Project, preset: UserPreset, trackId?: st
   track.manual = {
     ...track.manual, ...preset.manual,
     fx: { ...preset.fx }, fxPreset: 'personalizzato',
+    vocalPreset: preset.vocalPreset,
+    chain: preset.chain ? { ...preset.chain } : undefined,
     touched: ['clean', 'presence', 'compression', 'saturation', 'delay', 'reverb', 'width', 'tuneAmount'],
   };
   if (track.manual.generatedKind) track.manual.locked = true;

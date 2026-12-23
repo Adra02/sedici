@@ -37,9 +37,9 @@ try{
   const parts=page.blobs.sort((a,b)=>a.pathname.localeCompare(b.pathname));
   if(parts.length!==state.chunks) throw new Error(`Upload incompleto: ${parts.length}/${state.chunks} blocchi`);
   const inputPath=path.join(dir,'input'+path.extname(typeof state.filename === 'string' ? state.filename : '.audio'));
-  const out=fs.createWriteStream(inputPath);
-  for(const part of parts){out.write(await blobBuffer(part.pathname));}
-  await new Promise(r=>out.end(r));
+  // Blocchi input in parallelo, ricomposti in ordine.
+  const partBuffers=await Promise.all(parts.map(part=>blobBuffer(part.pathname)));
+  fs.writeFileSync(inputPath,Buffer.concat(partBuffers));
   // Privacy: input remoto cancellato appena scaricato nel runner privato.
   await del(parts.map(p=>p.url)).catch(()=>{});
   await progress('Demo ricevuta, cancello subito la copia remota di upload',.10);
@@ -55,7 +55,7 @@ try{
     const vosk=process.env.ZENO_VOSK_MODEL||path.join(process.cwd(),'models/vosk-model-small-it-0.22');
     await run(pythonBin,['online/worker/align.py',path.join(dir,'vocals16.wav'),vosk,path.join(dir,'lyrics.txt'),path.join(dir,'recognized.json')]);
   }
-  await progress('Creo doppie, sporche, armonie, Auto-Tune, mix e master',.78);
+  await progress('Auto-Tune, Auto Mix e Auto Master',.78);
   await run('npx',['--yes','tsx','online/worker/produce.ts',dir]);
   // Stem solo se servono davvero: export tracce separate O progetto
   // modificabile (editor). Altrimenti solo final+meta: Blob Hobby 1GB.
@@ -69,27 +69,29 @@ try{
   async function toFlac(name){
     const wav=path.join(dir,name),flac=wav.replace(/\.wav$/,'.flac');
     try{
-      await run('ffmpeg',['-y','-v','error','-i',wav,'-c:a','flac','-compression_level','8',flac]);
+      await run('ffmpeg',['-y','-v','error','-i',wav,'-c:a','flac','-compression_level','5',flac]);
       if(fs.statSync(flac).size<fs.statSync(wav).size)return {file:flac,name:path.basename(flac),contentType:'audio/flac',ext:'flac'};
     }catch(e){console.warn(`FLAC fallito per ${name}, carico WAV`,e.message)}
     return {file:wav,name,contentType:'audio/wav',ext:'wav'};
   }
   const chosen={};
-  for(const [kind,name] of Object.entries(files)){
-    if(kind!=='meta'&&kind!=='final'&&(!needsStems||layerOn[kind]===false))continue;
-    if(!fs.existsSync(path.join(dir,name)))continue;
+  // FLAC final/stem in parallelo: lossless, stessa qualità, meno attesa.
+  await Promise.all(Object.entries(files).map(async([kind,name])=>{
+    if(kind!=='meta'&&kind!=='final'&&(!needsStems||layerOn[kind]===false))return;
+    if(!fs.existsSync(path.join(dir,name)))return;
     chosen[kind]=kind==='meta'?{file:path.join(dir,name),name,contentType:'application/json',ext:'json'}:await toFlac(name);
-  }
+  }));
   // L'app legge meta.formats per estensione/tipo di ogni download.
   try{const meta=JSON.parse(fs.readFileSync(path.join(dir,'meta.json'),'utf8'));
     meta.formats=Object.fromEntries(Object.entries(chosen).map(([k,v])=>[k,v.ext]));
     fs.writeFileSync(path.join(dir,'meta.json'),JSON.stringify(meta));}catch{}
   const outputs={};
-  for(const [kind,c] of Object.entries(chosen)){
+  // Upload output in parallelo: final e stem pronti insieme.
+  await Promise.all(Object.entries(chosen).map(async([kind,c])=>{
     const pathname=`jobs/${jobId}/output/${c.name}`;
     await put(pathname,fs.readFileSync(c.file),{access:'private',allowOverwrite:true,cacheControlMaxAge:0,contentType:c.contentType});
     outputs[kind]=pathname;
-  }
+  }));
   console.log(`Output caricati: ${Object.entries(chosen).map(([k,c])=>`${k}.${c.ext} ${Math.round(fs.statSync(c.file).size/1024)}KB`).join(', ')}${needsStems?'':' (stem non richiesti: non caricati)'}`);
   await progress('Traccia pronta da scaricare',1,'done',{outputs});
 }catch(e){

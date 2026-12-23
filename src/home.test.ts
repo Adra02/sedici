@@ -94,8 +94,8 @@ describe('home 2.5: tre scelte grandi, nient’altro visibile', () => {
     expect(studio).toContain('Blocco note intelligente');
     expect(studio).toContain('{rimarioPanel}');
     expect(studio).toContain('Rimario offline');
-    expect(studio).toContain('Editor · plugin');
-    expect(studio).toContain('Editor e plugin');
-    expect(studio).toContain('{studioPanel}');
+    expect(studio).toContain('Voce 1-4 + Beat');
+    expect(studio).toContain('{fxPanel}');
+    expect(studio).toContain('{autotunePanel}');
   });
 });

@@ -1,3 +1,11 @@
+## ZENO 2.7.0 — dopo la home, Voloco Pro (2026-12-23)
+- Home invariata; blocco note+rimario extra. Registra/Editor come Voloco: timeline Voce 1-4 + Beat, menu layer FX & Volume/Time Shift/Fade/Copy/Denoise Voice/Remove.
+- Preset Modern Rap I/II, Jazz, Custom (+ tutti i preset vocali), catena visibile FX/Compressor/EQ/Echo/Reverb/Volume.
+- Auto-Tune visibile: Key/Scale automatica+manuale, Pitch Correction Amount 100, Hard/Natural, Retune. Auto Mix/Auto Master, livelli Mute/Solo/Volume.
+- Eliminati UI doppie/sporche generate, punch-in, preset generi, effetti extra, tecnica/avanzate nascoste. Doppie/sporche si registrano su Voce 2-4.
+- Export WAV/AAC/Stem (Beat+Voce 1-4). AAC via WebCodecs: se la WebView non lo supporta, errore chiaro e WAV consigliato.
+- Versione 2.7.0/versionCode 20/release v2.7.0.
+
 ## ZENO 2.6.0 — editor Voloco, play istantaneo, tutto fluido (2026-12-23)
 - Home invariata. Dopo: registrazione/editor/plugin semplici tipo Voloco Pro. Editor una schermata: waveform grande toccabile, preset in alto, plugin in basso con icone grandi Auto-Tune/Voce/Effetti/Armonie/Mix, controlli essenziali, avanzate richiudibili, un solo export e un solo A/B a pari volume. Pannelli morti e duplicazioni visibili eliminati, bottom nav 3 sezioni corretta.
 - Play/pausa su pointerdown istantanei: pre-decode parallelo beat/voci, buffer pronti, AudioContext latencyHint interactive, start a +8 ms, pausa sincrona, playhead/meter/progresso fuori da React (DOM/CSS var + stato throttled), niente re-render monolite a ogni frame/pixel di slider.

@@ -1,5 +1,8 @@
 /**
- * Motore DSP puro di ZENO 2.4.0 — "Studio automatico".
+ * Motore DSP puro di ZENO 2.7 — preset vocali tipo Voloco, catena
+ * custom compressore/EQ/echo/riverbero, Auto-Tune forte, auto
+ * mix/master. L'editor NON genera doppie/sporche/armonie: le registra
+ * Alessandro (generazione solo Demo pronta, tracce materializzate).
  * Regole dai rifiuti di Alessandro: lead asciutta davanti, niente
  * calo/pumping tra sezioni, delay/reverb solo throw nei vuoti,
  * layer udibili ma non coprenti (doppie -7, sporche -6, armonie
@@ -26,8 +29,8 @@
  * sono implementati qui in TypeScript puro.
  */
 import {
-  autotuneActiveAt, barSeconds, normalizeStudioSettings, parseLyrics,
-  normalizePluginFx, productionProcessingActive, studioProcessingActive,
+  autotuneActiveAt, barSeconds, normalizeStudioSettings, normalizeVocalChain, parseLyrics,
+  normalizePluginFx, studioProcessingActive,
   type AttackAnchor, type Clip, type LyricGroup, type Project, type StudioScale,
   type PluginFx, type StudioSettings, type Track, type TrackKind,
 } from './core';
@@ -718,7 +721,9 @@ export function autotunePcm(pcm: Pcm, args: {
   // Correzione desiderata e maschera per frame.
   const desired = new Float32Array(totalFrames);
   const maskFrame = new Float32Array(totalFrames);
-  const flatten = 0.15 + 0.65 * speed;
+  // Retune forte: a speed 1 il vibrato viene appiattito quasi tutto
+  // (effetto tune duro), a speed bassa resta musicale.
+  const flatten = 0.15 + 0.85 * speed;
   let correctedNotes = 0;
   const correctionsCents: number[] = [];
   for (const seg of segments) {
@@ -736,6 +741,10 @@ export function autotunePcm(pcm: Pcm, args: {
       correctedNotes++;
       correctionsCents.push(Math.abs(seg.targetMidi - seg.medianMidi) * amount * 100);
     }
+    // Espressione centrata sulla nota: la media dell'expr nel segmento
+    // viene tolta, così la correzione media è esattamente base
+    // (amount vero, niente overshoot da frame di attacco/YIN sbilanciati).
+    const segFrames: { f: number; base: number; expr: number; cap: number }[] = [];
     for (let f = f0; f <= f1; f++) {
       if (amount <= 0 || !activeAt((f + 0.5) * hopSec)) continue;
       if (!(track.frequency[f] > 0 && track.confidence[f] >= 0.55)) continue;
@@ -758,21 +767,37 @@ export function autotunePcm(pcm: Pcm, args: {
       // forte piena, come chiesto. Le armonie restano libere.
       const segDur = seg.end - seg.start;
       const cap = args.harmonySteps ? 12
-        : segDur < 0.07 || seg.confidence < 0.68 ? 0.65
-        : segDur < 0.13 ? 1.1 : 2;
-      desired[f] = clamp(base + expr, -cap, cap);
-      // Nota già intonata (correzione <4 cent): maschera spenta, campioni
-      // identici. Resintetizzare col PSOLA una nota giusta la rende solo
-      // più vuota/faseggiante — e rende sicuro ri-passare sui layer.
-      maskFrame[f] = Math.abs(desired[f]) > 0.04 ? 1 : 0;
+        : segDur < 0.07 || seg.confidence < 0.68 ? 0.65 + 0.55 * speed
+        : segDur < 0.13 ? 1.1 + 0.7 * speed : 2 + 0.5 * speed;
+      segFrames.push({ f, base, expr, cap });
     }
+    const exprMean = segFrames.length
+      ? segFrames.reduce((sum, x) => sum + x.expr, 0) / segFrames.length : 0;
+    // Expr smussata avanti/indietro (~18 ms): il jitter YIN frame-frame
+    // non deve accendere la maschera su una nota già intonata né far
+    // tremare la correzione; il vibrato vero (5-6 Hz) resta.
+    const rawDesired = segFrames.map(({ base, expr, cap }) =>
+      clamp(base + (expr - exprMean), -cap, cap));
+    const alpha = 1 - Math.exp(-hopSec / 0.018);
+    for (let i = 1; i < rawDesired.length; i++)
+      rawDesired[i] = rawDesired[i - 1] + alpha * (rawDesired[i] - rawDesired[i - 1]);
+    for (let i = rawDesired.length - 2; i >= 0; i--)
+      rawDesired[i] = rawDesired[i + 1] + alpha * (rawDesired[i] - rawDesired[i + 1]);
+    segFrames.forEach(({ f }, i) => {
+      desired[f] = rawDesired[i];
+      // Nota già intonata: maschera spenta, campioni identici.
+      // Resintetizzare col PSOLA una nota giusta la rende solo più
+      // vuota/faseggiante — e rende sicuro ri-passare sui layer.
+      maskFrame[f] = Math.abs(desired[f]) > lerp(0.035, 0.02, speed) ? 1 : 0;
+    });
     // Protezione attacco: i primi ~20 ms di nota (consonante + onset
     // vocale) restano in gran parte dry; la correzione entra subito
     // dopo. Senza, il PSOLA spalma il transiente e le parole si
     // impastano. Le armonie non hanno consonanti da proteggere.
     if (!args.harmonySteps) {
-      if (maskFrame[f0] > 0) maskFrame[f0] = Math.min(maskFrame[f0], 0.3);
-      if (f0 + 1 <= f1 && maskFrame[f0 + 1] > 0) maskFrame[f0 + 1] = Math.min(maskFrame[f0 + 1], 0.75);
+      const protect = 1 - 0.7 * speed; // tune duro: protezione attacco minima
+      if (maskFrame[f0] > 0) maskFrame[f0] = Math.min(maskFrame[f0], 1 - 0.7 * protect);
+      if (f0 + 1 <= f1 && maskFrame[f0 + 1] > 0) maskFrame[f0 + 1] = Math.min(maskFrame[f0 + 1], 1 - 0.25 * protect);
     }
   }
   const analysis: Omit<StudioAnalysis, 'key'> = {
@@ -804,7 +829,9 @@ export function autotunePcm(pcm: Pcm, args: {
   }
   // Curva musicale: attacco esponenziale (speed), ritorno morbido a zero
   // solo fuori dai tratti tenuti.
-  const tauFor = (sp: number) => 0.16 * (0.012 / 0.16) ** clamp01(sp);
+  // Retune: speed 1 = ~4 ms (istantaneo, tune duro), 0,9 = ~7 ms,
+  // 0,68 = ~20 ms, 0,32 = ~70 ms naturale.
+  const tauFor = (sp: number) => 0.18 * (0.004 / 0.18) ** clamp01(sp);
   const correction = new Float32Array(totalFrames);
   let c = 0;
   for (let f = 0; f < totalFrames; f++) {
@@ -869,14 +896,21 @@ export function autotunePcm(pcm: Pcm, args: {
     const runStart = i; const runEnd = j;
 
     // Pitch mark sincroni, raffinati per correlazione normalizzata sul mono.
+    // Posizione ideale CUMULATIVA: ancorare ogni mark al precedente
+    // intero accumulava deriva (mark ogni 48 invece di 48,46 campioni
+    // = nota corretta ~17 cent calante). L'ideale avanza in float.
     const marks: number[] = [runStart];
+    let ideal = runStart;
     for (;;) {
       const prev = marks[marks.length - 1];
-      const period = periodAt(prev);
-      const expected = prev + period;
+      const period = periodAt(Math.round(ideal));
+      ideal += period;
+      const expected = ideal;
       if (expected >= runEnd) break;
       const search = Math.round(period * 0.28);
       const half = Math.min(Math.round(period / 2), 256);
+      let refEnergy = 0;
+      for (let k = -half; k < half; k++) { const ref = mono[prev + k] ?? 0; refEnergy += ref * ref; }
       let best = Math.round(expected); let bestScore = -Infinity;
       for (let cand = Math.round(expected) - search; cand <= Math.round(expected) + search; cand++) {
         if (cand <= prev + period * 0.45 || cand >= frames) continue;
@@ -886,7 +920,7 @@ export function autotunePcm(pcm: Pcm, args: {
           const val = mono[cand + k] ?? 0;
           dot += ref * val; energy += val * val;
         }
-        const score = dot / Math.sqrt(energy + 1e-12);
+        const score = dot / Math.sqrt(refEnergy * energy + 1e-12);
         if (score > bestScore) { bestScore = score; best = cand; }
       }
       marks.push(best);
@@ -1505,6 +1539,38 @@ function applyPluginCreative(
         dry[c][i] = lerp(dry[c][i], wet[i] * match, amt * 0.85);
     }
   }
+  // Talkbox: formante che balla (picco risonante che spazza le vocali
+  // 450-2400 Hz a ~1,9 Hz) miscelata alla secca, livello pareggiato.
+  if (fx.talkbox > 0.02) {
+    const amt = fx.talkbox;
+    const block = 128;
+    for (let c = 0; c < 2; c++) {
+      const wet = dry[c].slice();
+      for (let start = 0; start < frames; start += block) {
+        const t = start / sr;
+        const freq = 1150 + 800 * Math.sin(2 * Math.PI * 1.9 * t + c * 0.7)
+          + 350 * Math.sin(2 * Math.PI * 3.7 * t);
+        const coeff = biquadCoeffs('peaking', sr, Math.max(300, freq), 2.2, 13);
+        const seg = wet.subarray(start, Math.min(frames, start + block));
+        // Stato biquad locale per blocco: click evitati dal blend e dal
+        // pareggio RMS; la spazzata resta continua in frequenza.
+        let x1 = wet[Math.max(0, start - 1)] ?? 0; let x2 = wet[Math.max(0, start - 2)] ?? 0;
+        let y1 = x1; let y2 = x2;
+        for (let i = 0; i < seg.length; i++) {
+          const v = coeff.b0 * seg[i] + coeff.b1 * x1 + coeff.b2 * x2
+            - coeff.a1 * y1 - coeff.a2 * y2;
+          x2 = x1; x1 = seg[i]; y2 = y1; y1 = v; seg[i] = v;
+        }
+      }
+      const lp = biquadCoeffs('lowpass', sr, 3400, 0.707);
+      runBiquad(wet, lp);
+      let dryE = 0; let wetE = 0;
+      for (let i = 0; i < frames; i++) { dryE += dry[c][i] ** 2; wetE += wet[i] ** 2; }
+      const match = wetE > 1e-12 ? clamp(Math.sqrt(dryE / wetE), 0.4, 2.5) : 1;
+      for (let i = 0; i < frames; i++)
+        dry[c][i] = lerp(dry[c][i], wet[i] * match, amt * 0.82);
+    }
+  }
   if (fx.reverse > 0.02) {
     for (const c of dry) {
       const rev = c.slice(0, frames).reverse();
@@ -1941,12 +2007,55 @@ export function processVoiceClip(args: {
     p.reverbDamping = rt.damp;
     p.reverbMix = clamp01(p.reverbMix * rt.mix);
   }
+  // Catena custom del preset vocale (2.7): valori reali da plugin che
+  // sostituiscono i parametri generici. Le spunte globali spente dopo
+  // il preset vincono ancora (delay/riverbero/pulizia/effetti off = off).
+  let chainSpaceFloor = 0;
+  const vocalChain = normalizeVocalChain(m?.chain);
+  if (vocalChain) {
+    if (prod.clean || manualTouched('clean', m?.clean)) {
+      p.gateRangeDb = vocalChain.gateRangeDb;
+      p.deesserAmount = vocalChain.deesserAmount;
+      p.highpassHz = vocalChain.highpassHz;
+    }
+    if (prod.voiceEffects || adlibBoost
+      || manualTouched('presence', m?.presence)
+      || manualTouched('compression', m?.compression)) {
+      p.compThresholdDb = vocalChain.compThresholdDb;
+      p.compRatio = vocalChain.compRatio;
+      p.compAttackMs = vocalChain.compAttackMs;
+      p.compReleaseMs = vocalChain.compReleaseMs;
+      p.compMakeupDb = vocalChain.compMakeupDb;
+      p.lowShelfDb = vocalChain.eqLowDb;
+      p.mudCutDb = vocalChain.eqLowMidDb;
+      p.presenceDb = vocalChain.eqHighMidDb;
+      p.airDb = vocalChain.eqHighDb;
+      p.saturation = vocalChain.saturation;
+    }
+    p.doublerMix = vocalChain.doublerMix;
+    p.width = vocalChain.width;
+    if (prod.delay || manualTouched('delay', m?.delay)) {
+      p.delayMix = vocalChain.echoMix;
+      p.delayDivisionBeats = vocalChain.echoDivisionBeats;
+      p.delayFeedback = vocalChain.echoFeedback;
+      p.delayLowpassHz = vocalChain.echoLowpassHz;
+    }
+    if (prod.reverb || manualTouched('reverb', m?.reverb)) {
+      p.reverbMix = vocalChain.reverbMix;
+      p.reverbDecaySec = vocalChain.reverbDecaySec;
+      p.reverbPredelayMs = vocalChain.reverbPredelayMs;
+      p.reverbDamping = vocalChain.reverbDamping;
+    }
+    if ((prod.delay && vocalChain.echoMix > 0.01)
+      || (prod.reverb && vocalChain.reverbMix > 0.01))
+      chainSpaceFloor = vocalChain.spaceFloor;
+  }
   const fxCreativeActive = fxExplicit && (
     fx.backverb > 0.02 || fx.stutter > 0.02 || fx.chorus > 0.02
     || fx.distortion > 0.02 || fx.radio > 0.02 || fx.octave > 0.02
     || Math.abs(fx.pitch - 0.5) > 0.01 || Math.abs(fx.formant - 0.5) > 0.02
     || Math.abs(fx.width - 0.5) > 0.02
-    || fx.vocoder > 0.02 || fx.flanger > 0.02 || fx.phaser > 0.02
+    || fx.vocoder > 0.02 || fx.talkbox > 0.02 || fx.flanger > 0.02 || fx.phaser > 0.02
     || fx.tremolo > 0.02 || fx.reverse > 0.02 || fx.halfSpeed > 0.02
     || fx.cleanNoise > 0.02 || fx.cleanBreath > 0.02 || fx.cleanSibilant > 0.02
     || ['eqLow','eqLowMid','eqMid','eqHighMid','eqHigh'].some(k => Math.abs(fx[k as keyof PluginFx] - 0.5) > 0.02)
@@ -2059,9 +2168,10 @@ export function processVoiceClip(args: {
     const refDb = sorted.length ? sorted[Math.floor(sorted.length * 0.85)] : -30;
     const thrDb = Math.max(-54, refDb - 22);
     const active = Array.from(winDb, v => v >= thrDb);
-    const floor = (manualTouched('delay', m?.delay) || manualTouched('reverb', m?.reverb)
-      || (fxExplicit && fx.throw > 0.62)) ? 0.3
-      : track.kind === 'Cori' ? 0.12 : 0;
+    const floor = Math.max(chainSpaceFloor,
+      (manualTouched('delay', m?.delay) || manualTouched('reverb', m?.reverb)
+        || (fxExplicit && fx.throw > 0.62)) ? 0.3
+        : track.kind === 'Cori' ? 0.12 : 0);
     sendEnv.fill(floor);
     let w = 0;
     while (w < winCount) {
@@ -2540,81 +2650,10 @@ export async function renderStudioMix(args: {
   const parsed = parseLyrics(project.text ?? '');
   const groups = parsed.groups;
   const timeline = buildTimeline(parsed, project.bpm, project.attacks, project.offset, activeAlignmentBars(project));
-  // Livelli generati richiesti dalle spunte: se il progetto Demo li ha già
-  // come tracce modificabili non duplicarli; altrimenti creali dalla voce
-  // principale per questo render/export.
-  const virtualGenerated = onlyTrackId?.startsWith('generated:')
-    ? onlyTrackId.slice('generated:'.length) : undefined;
-  const generatedWanted = settings.enabled && (virtualGenerated
-    ? ['doppie','sporche','armonie'].includes(virtualGenerated)
-    : mode !== 'stem' && (settings.production.doubles || settings.production.sporche || settings.production.harmonies));
-  if (generatedWanted) {
-    // Una traccia generata vuota/inattiva/senza sorgente non conta come
-    // presente. Mute/solo/volume invece sono scelte manuali e vincono.
-    const existing = new Set(project.tracks
-      .filter(t => t.manual?.generatedKind && t.clips.some(c => c.active !== false && args.sources.has(c.sourceId)))
-      .map(t => t.manual!.generatedKind));
-    const need = virtualGenerated ? {
-      doubles: virtualGenerated === 'doppie' && !existing.has('doppie'),
-      sporche: virtualGenerated === 'sporche' && !existing.has('sporche'),
-      harmonies: virtualGenerated === 'armonie' && !existing.has('armonie'),
-    } : {
-      doubles: settings.production.doubles && !existing.has('doppie'),
-      sporche: settings.production.sporche && !existing.has('sporche'),
-      harmonies: settings.production.harmonies && !existing.has('armonie'),
-    };
-    const soloBlocksGenerated = !virtualGenerated && anySolo
-      && !project.tracks.some(t => t.solo && t.manual?.generatedKind);
-    // Nel mix i layer virtuali ereditano mute/solo della voce principale:
-    // mutare la voce non deve lasciare doppie/sporche fantasma. Lo stem
-    // virtuale invece li crea sempre, perché è un export esplicito.
-    const mainAudible = project.tracks.some(t => t.kind === 'Voce principale'
-      && !t.muted && (!anySolo || t.solo)
-      && t.clips.some(c => c.active !== false && args.sources.has(c.sourceId)));
-    const hasMainTrack = project.tracks.some(t => t.kind === 'Voce principale'
-      && t.clips.some(c => c.active !== false && args.sources.has(c.sourceId)));
-    // Muta/solo di una voce esistente sopprime i layer virtuali. Se la voce
-    // manca del tutto, invece entra nel gate sotto: doppie/armonie saltate
-    // con avviso, sporche spuntate errore vero.
-    const muteBlocksGenerated = !virtualGenerated && hasMainTrack && !mainAudible;
-    if (!soloBlocksGenerated && !muteBlocksGenerated && (need.doubles || need.sporche || need.harmonies)) {
-      const mainTracks = project.tracks
-        .filter(t => t.kind === 'Voce principale' && t.clips.some(c => c.active !== false && args.sources.has(c.sourceId)))
-        .map(t => ({ ...t, muted: false, solo: false, volume: 1, pan: 0 }));
-      if (!mainTracks.length) {
-        // Sporche spuntate = obbligatorie: senza voce è un errore vero.
-        // Doppie/armonie opzionali invece si saltano con avviso e il mix
-        // continua, invece di bloccare tutta la produzione.
-        if (need.sporche)
-          throw new Error('Hai scelto “Crea le sporche”, ma non c’è una Voce principale attiva da usare: registra o importa la voce, oppure spegni la spunta. Non consegno un risultato senza sporche.');
-        const skipped = [need.doubles && 'doppie', need.harmonies && 'armonie'].filter(Boolean).join(' e ');
-        if (skipped) warnings.push(`${skipped[0].toUpperCase()}${skipped.slice(1)} saltate: nessuna Voce principale attiva. Mix e master completati comunque.`);
-      } else {
-      progress('produzione', 0.06);
-      const vocal = mixPcm({ sampleRate, duration, tracks: mainTracks, sources: args.sources, voicesOnly: true });
-      const chorusRanges = timeline.groups.filter(g => isChorusSection(g.group.section)).map(g => ({ start: g.start, end: g.end }));
-      const alignment = mainTracks.flatMap(t => t.clips).find(c => c.active !== false && c.alignment)?.alignment;
-      const { generateProductionLayers } = await import('./production');
-      const layers = generateProductionLayers({
-        vocal, key, bpm: project.bpm, alignment, chorusRanges,
-        settings: { ...settings.production, doubles: need.doubles, sporche: need.sporche, harmonies: need.harmonies },
-      });
-      const addLayer = (kind: 'doppie' | 'sporche' | 'armonie', name: string, trackKind: TrackKind, pcm: Pcm, volume: number) => {
-        const sourceId = `generated-${kind}-${studioCacheKey({ project, mode, sourceIds: [...args.sources.keys()] })}`;
-        sourceCache.set(sourceId, pcm);
-        const track: Track = { id: `generated-track-${kind}`, name, kind: trackKind, color: '#b7ff2e', volume, pan: 0, muted: false, solo: false,
-          manual: { generatedKind: kind }, clips: [{ id: `generated-clip-${kind}`, sourceId, name, start: 0, duration, sourceStart: 0, fadeIn: 0.005, fadeOut: 0.01, active: true }] };
-        audibleClips.push({ track, clip: track.clips[0] });
-      };
-      for (const warning of layers.warnings ?? []) if (!warnings.includes(warning)) warnings.push(warning);
-      const effective = layers.effectiveSettings;
-      if (need.doubles && effective?.doubles !== false) addLayer('doppie', 'Doppie L/R', 'Doppia', layers.doubles, 0.9);
-      if (need.sporche) addLayer('sporche', 'Sporche create', 'Sporche', layers.sporche, 0.95);
-      if (need.harmonies && effective?.harmonies !== false) addLayer('armonie', 'Armonie / Cori', 'Cori', layers.harmonies, 0.9);
-      checkAbort();
-      }
-    }
-  }
+  // 2.7: l'editor NON genera doppie/sporche/armonie. Le spunte
+  // production.doubles/sporche/harmonies valgono solo per la Demo
+  // pronta, che materializza le tracce prima del render; qui suonano
+  // solo tracce esistenti (registrate da Alessandro o già materializzate).
   const maxFrames = Math.ceil((duration + 2) * sampleRate);
   const voiceBus: [Float32Array, Float32Array] = [new Float32Array(maxFrames), new Float32Array(maxFrames)];
   let tail = 0;
@@ -2860,7 +2899,7 @@ export function studioCacheKey(args: {
 }): string {
   const p = args.project;
   const payload = JSON.stringify({
-    v: 'zeno-studio-2.5.0-plugin-dsp',
+    v: 'zeno-studio-2.7.0-vocal-presets-no-editor-generation',
     mode: args.mode, onlyTrackId: args.onlyTrackId ?? null,
     sourceIds: [...args.sourceIds].sort(),
     beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text, beatEdit: p.beatEdit ?? null,

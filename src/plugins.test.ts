@@ -135,21 +135,18 @@ describe('plugin effetti 2.5', () => {
     expect(project.tracks[0].manual?.fxPreset).toBe('telefonica');
     expect(project.tracks[0].clips[0]).toMatchObject({ punchOf: 'take1', punchBackup: true, active: false });
   });
-  it('UI plugin/punch/doppie registrate collegata, worker sullo stesso render', () => {
-    const studio = readFileSync('src/Studio.tsx', 'utf8') + readFileSync('src/core.ts', 'utf8');
-    for (const label of ['Throw delay/reverb', 'Backverb', 'Stutter', 'Doubler', 'Chorus',
-      'Distorsione / saturazione', 'Radio / telefono', 'Ottava sotto', 'Formante', 'Pitch',
-      'EQ', 'Compressore', 'De-esser', 'Gate', 'Larghezza', 'Preset rapidi',
-      'Punch-in scelto', 'Singola barra', 'Ripristina originale', 'Riascolta punch',
-      'Doppia registrata', 'Sporche registrate', 'applyPunchTake', 'restorePunchOriginal',
-      'Riparti dal punto scelto', 'Registra dal punto', 'Punch dal punto', 'Niente loop automatico',
-      'pari volume, un tocco', 'Nome traccia', 'Testo sempre visibile', 'lyrics-live-scroll',
-      'GENRE_PRESETS', 'Trap professionale', 'Melodic', 'Dark', 'R&B',
-      'Vocoder / voce robot', 'Armonizzatore completo', 'Cambio voce', 'Grafico note Auto-Tune',
-      'Delay BPM', 'Ping-pong lungo', 'Cattedrale', 'Mix & Master',
-      'Presenza professionale', 'Aria professionale', 'Saturazione professionale',
-      'Master spinta loudness', 'Master tetto limiter', 'pentatonica-minore', 'blues'])
+  it('UI 2.7 Voloco: preset vocali, catena visibile, niente extra/punch/generi', () => {
+    const studio = readFileSync('src/Studio.tsx', 'utf8');
+    for (const label of ['Modern Rap I', 'Modern Rap II', 'Jazz', 'Custom',
+      'FX &amp; Volume', 'Compressor · Compressore', 'Echo', 'Reverb · Riverbero',
+      'Pitch Correction', 'Hard', 'Natural', 'Key · Tonalità', 'Scale · Scala',
+      'Auto Mix', 'Auto Master', 'Time Shift', 'Denoise Voice', 'Remove',
+      'I miei preset', 'Save As · Salva preset', 'pentatonica-minore', 'blues'])
       expect(studio, label).toContain(label);
+    for (const dead of ['Throw delay/reverb', 'Backverb', 'Stutter', 'Doubler', 'Chorus',
+      'Radio / telefono', 'Vocoder / voce robot', 'Punch-in scelto', 'GENRE_PRESETS',
+      'Trap professionale', 'Armonizzatore completo', 'Grafico note Auto-Tune'])
+      expect(studio, dead).not.toContain(dead);
     const worker = readFileSync('online/worker/produce.ts', 'utf8');
     expect(worker).toContain('renderStudioMix'); // stesso motore plugin online
   });
@@ -196,7 +193,7 @@ describe('preset suoi Auto-Tune+plugin+effetti', () => {
     savePhonePresets([], storage);
     expect(loadPhonePresets(storage)).toHaveLength(0);
     const studio = readFileSync('src/Studio.tsx', 'utf8');
-    for (const label of ['I miei preset', 'Salva preset', 'Armonie registrate', 'Coppia L/R', 'Pan armonie'])
+    for (const label of ['I miei preset', 'Save As · Salva preset', 'Custom'])
       expect(studio, label).toContain(label);
   });
 });

@@ -44,7 +44,7 @@ export type PluginFx = {
   chorus: number; distortion: number; radio: number; octave: number;
   formant: number; pitch: number; eq: number; compressor: number;
   deesser: number; gate: number; width: number;
-  vocoder: number; flanger: number; phaser: number; tremolo: number;
+  vocoder: number; talkbox: number; flanger: number; phaser: number; tremolo: number;
   reverse: number; halfSpeed: number;
   cleanNoise: number; cleanBreath: number; cleanSibilant: number;
   eqLow: number; eqLowMid: number; eqMid: number; eqHighMid: number; eqHigh: number;
@@ -56,7 +56,7 @@ export type PluginFx = {
 export const PLUGIN_FX_KEYS = [
   'throw','backverb','stutter','doubler','chorus','distortion','radio',
   'octave','formant','pitch','eq','compressor','deesser','gate','width',
-  'vocoder','flanger','phaser','tremolo','reverse','halfSpeed',
+  'vocoder','talkbox','flanger','phaser','tremolo','reverse','halfSpeed',
   'cleanNoise','cleanBreath','cleanSibilant',
   'eqLow','eqLowMid','eqMid','eqHighMid','eqHigh',
   'compThreshold','compRatio','compAttack','compRelease',
@@ -68,7 +68,7 @@ export const defaultPluginFx = (): PluginFx => ({
   throw: .5, backverb: 0, stutter: 0, doubler: .5, chorus: 0,
   distortion: 0, radio: 0, octave: 0, formant: .5, pitch: .5,
   eq: .5, compressor: .5, deesser: .5, gate: .5, width: .5,
-  vocoder: 0, flanger: 0, phaser: 0, tremolo: 0, reverse: 0, halfSpeed: 0,
+  vocoder: 0, talkbox: 0, flanger: 0, phaser: 0, tremolo: 0, reverse: 0, halfSpeed: 0,
   cleanNoise: 0, cleanBreath: 0, cleanSibilant: 0,
   eqLow: .5, eqLowMid: .5, eqMid: .5, eqHighMid: .5, eqHigh: .5,
   compThreshold: .5, compRatio: .5, compAttack: .5, compRelease: .5,
@@ -83,6 +83,54 @@ export function normalizePluginFx(input?: Partial<PluginFx> | null): PluginFx {
     out[k] = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : d[k];
   }
   return out;
+}
+/**
+ * Catena vocale custom del preset (2.7), in unità reali da plugin:
+ * compressore (soglia/ratio/attacco/rilascio/makeup), EQ 5 bande in dB,
+ * echo a tempo BPM (divisione/feedback/mix) e riverbero (decay/predelay/
+ * damping/mix). spaceFloor = quanto echo/riverbero restano aperti anche
+ * durante la frase (preset tipo Voloco) invece del solo throw nei vuoti.
+ * Toccare a mano comp/EQ/delay/riverbero rimuove la catena: vince l'utente.
+ */
+export type VocalChain = {
+  compThresholdDb: number; compRatio: number; compAttackMs: number;
+  compReleaseMs: number; compMakeupDb: number;
+  eqLowDb: number; eqLowMidDb: number; eqMidDb: number;
+  eqHighMidDb: number; eqHighDb: number;
+  echoMix: number; echoDivisionBeats: number; echoFeedback: number; echoLowpassHz: number;
+  reverbMix: number; reverbDecaySec: number; reverbPredelayMs: number; reverbDamping: number;
+  spaceFloor: number; gateRangeDb: number; deesserAmount: number;
+  highpassHz: number; saturation: number; doublerMix: number; width: number;
+};
+export function normalizeVocalChain(input?: Partial<VocalChain> | null): VocalChain | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const c = (v: unknown, f: number, lo: number, hi: number) =>
+    Math.min(hi, Math.max(lo, Number.isFinite(Number(v)) ? Number(v) : f));
+  return {
+    compThresholdDb: c(input.compThresholdDb, -19, -40, -6),
+    compRatio: c(input.compRatio, 3, 1, 12),
+    compAttackMs: c(input.compAttackMs, 8, 0.5, 120),
+    compReleaseMs: c(input.compReleaseMs, 180, 30, 900),
+    compMakeupDb: c(input.compMakeupDb, 2, 0, 8),
+    eqLowDb: c(input.eqLowDb, 0, -12, 12), eqLowMidDb: c(input.eqLowMidDb, 0, -12, 12),
+    eqMidDb: c(input.eqMidDb, 0, -12, 12), eqHighMidDb: c(input.eqHighMidDb, 0, -12, 12),
+    eqHighDb: c(input.eqHighDb, 0, -12, 12),
+    echoMix: c(input.echoMix, 0, 0, 0.7),
+    echoDivisionBeats: c(input.echoDivisionBeats, 0.75, 0.0625, 2),
+    echoFeedback: c(input.echoFeedback, 0.3, 0, 0.62),
+    echoLowpassHz: c(input.echoLowpassHz, 4200, 1200, 9000),
+    reverbMix: c(input.reverbMix, 0, 0, 0.7),
+    reverbDecaySec: c(input.reverbDecaySec, 1.4, 0.2, 6),
+    reverbPredelayMs: c(input.reverbPredelayMs, 28, 0, 120),
+    reverbDamping: c(input.reverbDamping, 0.45, 0, 0.9),
+    spaceFloor: c(input.spaceFloor, 0, 0, 0.85),
+    gateRangeDb: c(input.gateRangeDb, 10, 0, 24),
+    deesserAmount: c(input.deesserAmount, 0.4, 0, 1),
+    highpassHz: c(input.highpassHz, 75, 20, 300),
+    saturation: c(input.saturation, 0.06, 0, 1),
+    doublerMix: c(input.doublerMix, 0.03, 0, 0.4),
+    width: c(input.width, 0.5, 0, 1),
+  };
 }
 export type PluginPreset = 'pulita' | 'trap' | 'telefonica' | 'oscura' | 'spaziale' | 'stutter';
 export const PLUGIN_PRESETS: Record<PluginPreset, { label: string; hint: string; fx: PluginFx }> = {
@@ -104,6 +152,8 @@ export type TrackManual = {
   delay?: number; reverb?: number; width?: number; tuneAmount?: number;
   /** Plugin effetti 2.5: assente = default sicuri. */
   fx?: PluginFx; fxPreset?: PluginPreset | 'personalizzato';
+  /** Preset vocale 2.7 applicato + catena custom in unità reali. */
+  vocalPreset?: string; chain?: VocalChain;
   /** Note Auto-Tune corrette a mano nota per nota (tempi nella clip). */
   noteEdits?: { start: number; end: number; semitones: number }[];
   /** Slider davvero toccati: anche 50% è una scelta manuale esplicita. */
@@ -234,7 +284,9 @@ export function productionProcessingActive(settings: StudioSettings): boolean {
   const s = normalizeStudioSettings(settings);
   if (!s.enabled) return false;
   const p = s.production;
-  return p.clean || p.doubles || p.sporche || p.harmonies || p.adlibEnhance
+  // 2.7: doppie/sporche/armonie NON si generano nell'editor (le registra
+  // Alessandro; la generazione resta solo nella Demo pronta materializzata).
+  return p.clean || p.adlibEnhance
     || p.voiceEffects || p.delay || p.reverb || p.balanceDucking || p.mix || p.master;
 }
 export function studioProcessingActive(settings: StudioSettings): boolean {
@@ -250,6 +302,7 @@ export type UserPreset = {
   studio: Pick<StudioSettings, 'preset' | 'tuneAmount' | 'tuneSpeed' | 'mixMaster' | 'space' | 'autotuneEnabled' | 'autotuneScope'>;
   production: ProductionSettings;
   fx: PluginFx;
+  vocalPreset?: string; chain?: VocalChain;
   manual: { clean: number; presence: number; compression: number; saturation: number;
     delay: number; reverb: number; width: number; tuneAmount: number };
 };
@@ -275,6 +328,8 @@ export function normalizeUserPreset(input: unknown): UserPreset | undefined {
     },
     production: normalizeProductionSettings(raw.production, false),
     fx: normalizePluginFx(raw.fx),
+    vocalPreset: typeof raw.vocalPreset === 'string' ? raw.vocalPreset.slice(0, 40) : undefined,
+    chain: normalizeVocalChain(raw.chain),
     manual: {
       clean: c01(man.clean, .5), presence: c01(man.presence, .5),
       compression: c01(man.compression, .5), saturation: c01(man.saturation, .5),
@@ -297,31 +352,31 @@ export function normalizeUserPresets(input: unknown): UserPreset[] {
 export type GenrePreset = 'trap-pro' | 'melodic' | 'dark' | 'rnb';
 /** Preset pronti professionali: Auto-Tune + produzione + plugin + manuali. */
 export const GENRE_PRESETS: Record<GenrePreset, { label: string; hint: string; preset: Omit<UserPreset, 'id' | 'name' | 'createdAt'> }> = {
-  'trap-pro': { label: 'Trap professionale', hint: 'Auto-Tune evidente, throw nei vuoti, doppie larghe',
+  'trap-pro': { label: 'Trap professionale', hint: 'Auto-Tune evidente, throw nei vuoti, voce larga',
     preset: {
       studio: { preset: 'trap', tuneAmount: 1, tuneSpeed: 0.96, mixMaster: 0.92, space: 0.58, autotuneEnabled: true, autotuneScope: 'tutto' },
-      production: { ...productionPresetSettings('trap') },
+      production: { ...productionPresetSettings('solo-mix-master') },
       fx: { ...defaultPluginFx(), throw: .7, doubler: .66, chorus: .14, distortion: .22, octave: .16, eq: .58, compressor: .64, deesser: .6, gate: .55, width: .7, cleanNoise: .35, cleanBreath: .3, cleanSibilant: .4 },
       manual: { clean: .6, presence: .6, compression: .65, saturation: .55, delay: .65, reverb: .6, width: .7, tuneAmount: 1 },
     } },
   melodic: { label: 'Melodic', hint: 'Correzione musicale, chorus e spazio dolce',
     preset: {
       studio: { preset: 'professionale', tuneAmount: 0.92, tuneSpeed: 0.72, mixMaster: 0.85, space: 0.55, autotuneEnabled: true, autotuneScope: 'tutto' },
-      production: { ...productionPresetSettings('tutto'), harmoniesAmount: .6, doublesAmount: .55 },
+      production: { ...productionPresetSettings('solo-mix-master') },
       fx: { ...defaultPluginFx(), throw: .62, backverb: .25, doubler: .62, chorus: .34, eq: .56, compressor: .58, deesser: .55, width: .72, cleanNoise: .3, cleanBreath: .35, cleanSibilant: .45 },
       manual: { clean: .55, presence: .58, compression: .58, saturation: .5, delay: .6, reverb: .65, width: .72, tuneAmount: 0.92 },
     } },
   dark: { label: 'Dark', hint: 'Pitch/formante giù, ottava, backverb cupo',
     preset: {
       studio: { preset: 'trap', tuneAmount: 0.96, tuneSpeed: 0.88, mixMaster: 0.9, space: 0.5, autotuneEnabled: true, autotuneScope: 'tutto' },
-      production: { ...productionPresetSettings('trap'), sporcheAmount: 'normali' },
+      production: { ...productionPresetSettings('solo-mix-master') },
       fx: { ...defaultPluginFx(), throw: .6, backverb: .4, distortion: .2, octave: .32, formant: .36, pitch: .44, eq: .54, compressor: .66, width: .64, cleanNoise: .4, cleanBreath: .3, cleanSibilant: .4 },
       manual: { clean: .6, presence: .55, compression: .66, saturation: .6, delay: .58, reverb: .62, width: .64, tuneAmount: 0.96 },
     } },
-  rnb: { label: 'R&B', hint: 'Voce morbida davanti, armonie larghe, spazio pulito',
+  rnb: { label: 'R&B', hint: 'Voce morbida davanti, spazio pulito',
     preset: {
       studio: { preset: 'naturale', tuneAmount: 0.78, tuneSpeed: 0.45, mixMaster: 0.8, space: 0.42, autotuneEnabled: true, autotuneScope: 'tutto' },
-      production: { ...productionPresetSettings('naturale'), harmonies: true, harmoniesAmount: .55, doublesAmount: .45 },
+      production: { ...productionPresetSettings('solo-mix-master') },
       fx: { ...defaultPluginFx(), throw: .5, doubler: .58, chorus: .22, eq: .54, compressor: .55, deesser: .62, gate: .5, width: .68, cleanNoise: .35, cleanBreath: .45, cleanSibilant: .55 },
       manual: { clean: .6, presence: .56, compression: .55, saturation: .48, delay: .5, reverb: .58, width: .68, tuneAmount: 0.78 },
     } },
@@ -566,6 +621,8 @@ export function normalizeProject(input: LegacyProject): Project {
         fx: t.manual.fx ? normalizePluginFx(t.manual.fx) : undefined,
         fxPreset: ['pulita','trap','telefonica','oscura','spaziale','stutter','personalizzato'].includes(t.manual.fxPreset ?? '')
           ? t.manual.fxPreset : undefined,
+        vocalPreset: typeof t.manual.vocalPreset === 'string' ? t.manual.vocalPreset.slice(0, 40) : undefined,
+        chain: normalizeVocalChain(t.manual.chain),
         noteEdits: Array.isArray(t.manual.noteEdits)
           ? t.manual.noteEdits.slice(0, 512).flatMap(e => {
               const start = Math.max(0, finite(e?.start, -1));

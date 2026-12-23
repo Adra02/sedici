@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { assertExportFile, encodeMp3, encodeWav, type Pcm } from './audio';
+import { adtsHeader, assertExportFile, encodeAac, encodeMp3, encodeWav, type Pcm } from './audio';
 
 const studio = readFileSync('src/Studio.tsx', 'utf8');
 const remix = readFileSync('src/Remix.tsx', 'utf8');
@@ -24,15 +24,19 @@ describe('app finale: solo blocco note+rimario, Registra, Demo automatica, Edito
     expect(rimario).toBeGreaterThan(scrivi);
     expect(registra).toBeGreaterThan(rimario);
     expect(editor).toBeGreaterThan(registra);
-    // Registra = solo registrazione; editor/plugin/timeline/export in Editor.
+    // Registra = performance Voloco: timeline, preset, Pitch Correction,
+    // record tondo. Editor = stessa timeline + FX/Auto-Tune/export.
     const recordBlock = studio.slice(registra, editor);
     expect(recordBlock).toContain('● Registra');
-    expect(recordBlock).not.toContain('{studioPanel}');
-    expect(recordBlock).not.toContain('Timeline multitraccia');
+    expect(recordBlock).toContain('{multitrackTimeline}');
+    expect(recordBlock).toContain("{presetButtons('preset-strip')}");
+    expect(recordBlock).toContain('{pitchCorrection}');
     const editorBlock = studio.slice(editor);
-    expect(editorBlock).toContain('{studioPanel}');
-    expect(editorBlock).toContain('Timeline multitraccia');
-    expect(editorBlock).toContain('Scarica traccia WAV');
+    expect(editorBlock).toContain('{multitrackTimeline}');
+    expect(editorBlock).toContain('{clipMenu}');
+    expect(editorBlock).toContain('{fxPanel}');
+    expect(editorBlock).toContain('{autotunePanel}');
+    expect(editorBlock).toContain('{exportPanel}');
     // Infrastruttura invisibile conservata.
     expect(studio).toContain('forcedAlignTake');
     expect(studio).toContain('analyzeAttacks');
@@ -46,10 +50,10 @@ describe('app finale: solo blocco note+rimario, Registra, Demo automatica, Edito
     expect(remix).not.toContain('Come deve suonare');
     expect(remix).toContain('Produci tutto automaticamente');
     expect(remix).toContain('automaticSettings');
-    expect(remix).toContain('production: defaultProductionSettings(true)');
+    expect(remix).toContain('doubles: false, sporche: false, harmonies: false');
     expect(remix).toContain('continuo automaticamente sul telefono');
     expect(remix).toContain('Scarica traccia WAV');
-    expect(remix).toContain('Scarica traccia MP3');
+    expect(remix).toContain('Scarica traccia AAC');
     expect(css).toContain('.download-track button{min-height:76px');
     // Niente anteprima separata né tre versioni: una produzione, editor live.
     expect(studio).not.toContain('Tre versioni');
@@ -60,7 +64,7 @@ describe('app finale: solo blocco note+rimario, Registra, Demo automatica, Edito
     expect(studio).toContain('switchToRender');
     expect(studio).toContain('livePreviewSeqRef');
     expect(studio).toContain("ensureStudioRender('mix', undefined, proj, true)");
-    expect(studio).toContain('Ascolto live: premi Play e modifica plugin e Auto-Tune mentre suona');
+    expect(studio).toContain('FX &amp; Volume');
   });
 });
 
@@ -79,6 +83,12 @@ describe('Scarica traccia: verifica file non vuoto e durata', () => {
     const mp3 = assertExportFile(await encodeMp3(pcm), pcm, 'mp3');
     expect(mp3.duration).toBeCloseTo(2, 2);
     expect(mp3.size).toBeGreaterThan(20_000);
+  });
+  it('AAC: header ADTS corretto, encoder assente dichiarato onesto', async () => {
+    const h = adtsHeader(200, 44100, 2);
+    expect(h[0]).toBe(0xff); expect((h[1] & 0xf6)).toBe(0xf0);
+    expect(((h[3] & 3) << 11) | (h[4] << 3) | (h[5] >> 5)).toBe(207);
+    await expect(encodeAac(tone(1))).rejects.toThrow(/AAC non disponibile|scarica WAV/);
   });
   it('silenzio, file vuoto e WAV troncato vengono rifiutati', () => {
     const silent = tone(2, 0);

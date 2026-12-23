@@ -3,7 +3,7 @@ import {
   AutotuneScope, Beat, Project, STUDIO_PRESETS, StudioPreset, TakeAlignment, Track,
   defaultProductionSettings, estimateBpm, makeTrack, parseLyrics, peaks, uid,
 } from './core';
-import { assertExportFile, bufferToPcm, encodeMp3, encodeWav, pcmDuration, type Pcm } from './audio';
+import { assertExportFile, bufferToPcm, encodeAac, encodeWav, pcmDuration, type Pcm } from './audio';
 import { proposeAutomaticAttacks } from './attacks';
 import {
   applyAlignmentToAttacks, emptyVoiceTraining, forcedAlignTake,
@@ -231,7 +231,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       });
     }
     if (!snapshot.separated) project.tracks = [];
-    reportProgress({ ratio: 0.92, phase: snapshot.separated ? 'Creo doppie, sporche e armonie dalla tua voce' : 'Master sulla demo originale' });
+    reportProgress({ ratio: 0.92, phase: snapshot.separated ? 'Auto-Tune, Auto Mix e Auto Master sulla tua voce' : 'Master sulla demo originale' });
     const key = detectKey({ beat: separation.beat, voices: snapshot.separated ? [separation.vocals] : [], keyText, settings: project.studio });
     if (snapshot.separated) {
       const route = stemRoute(separation.metrics);
@@ -329,18 +329,21 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
 
   // Demo già fatta = separazione e produzione automatiche: nessuna
   // spunta nascosta (vecchia sessione inclusa) può spegnerle.
+  // 2.7 come Voloco: separazione + Auto-Tune + Auto Mix/Master.
+  // Niente doppie/sporche/armonie generate: le registri tu su Voce 2-4.
   const automaticSettings = (input: RemixSettings): RemixSettings => ({
     ...input, quality: 'professionale', autotuneEnabled: true, autotuneScope: 'tutto',
-    production: defaultProductionSettings(true),
+    production: { ...defaultProductionSettings(true),
+      doubles: false, sporche: false, harmonies: false, adlibEnhance: false },
   });
-  const downloadCacheRef = useRef<{ pcm: Pcm; blobs: Partial<Record<'wav' | 'mp3', Blob>> }>();
-  async function downloadTrack(format: 'wav' | 'mp3') {
+  const downloadCacheRef = useRef<{ pcm: Pcm; blobs: Partial<Record<'wav' | 'aac', Blob>> }>();
+  async function downloadTrack(format: 'wav' | 'aac') {
     const current = resultRef.current;
     if (!current || current.stale) return;
     if (downloadCacheRef.current?.pcm !== current.finalPcm)
       downloadCacheRef.current = { pcm: current.finalPcm, blobs: {} };
     const cachedBlob = downloadCacheRef.current.blobs[format];
-    const blob = cachedBlob ?? (format === 'mp3' ? await encodeMp3(current.finalPcm) : encodeWav(current.finalPcm));
+    const blob = cachedBlob ?? (format === 'aac' ? await encodeAac(current.finalPcm) : encodeWav(current.finalPcm));
     downloadCacheRef.current.blobs[format] = blob;
     const verified = assertExportFile(blob, current.finalPcm, format);
     const delivered = await deliverFile(`${baseName}-traccia-${APP_SLUG}.${format}`, blob);
@@ -379,7 +382,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         const silent: Pcm = { sampleRate: loadedNow.pcm.sampleRate, channels: [new Float32Array(0), new Float32Array(0)] };
         const separation: SeparationResult = {
           vocals: silent, beat: loadedNow.pcm, original441: loadedNow.pcm, cacheKey: 'no-separation', chunks: 0, reusedChunks: 0, engine: 'Nessuna separazione scelta',
-          metrics: { vocalEnergyRatio: 0, beatEnergyRatio: 1, correlation: 0, reconstructionError: 0, vocalPeak: 0, beatPeak: 1, warnings: ['Separazione spenta: non creo doppie/sporche/armonie e non metto Auto-Tune sul beat. Applico solo master e controllo finale scelti alla demo originale.'] },
+          metrics: { vocalEnergyRatio: 0, beatEnergyRatio: 1, correlation: 0, reconstructionError: 0, vocalPeak: 0, beatPeak: 1, warnings: ['Separazione spenta: non metto Auto-Tune sul beat. Applico solo Auto Master alla demo originale.'] },
         };
         const safeSettings: RemixSettings = {
           ...activeSettings, autotuneEnabled: false,
@@ -458,7 +461,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       blobs.meta = await downloadOnline(done.jobId, 'meta', abortRef.current.signal);
       const meta = JSON.parse(await blobs.meta.text());
       const formats: Record<string,string> = meta.formats ?? {};
-      const kinds = ['final','vocals','beat','doppie','sporche','armonie'].filter(k => done.state.outputs?.[k]);
+      const kinds = ['final','vocals','beat'].filter(k => done.state.outputs?.[k]);
       // Final e stem in parallelo (FLAC lossless): niente coda seriale.
       Object.assign(blobs, await downloadManyOnline(done.jobId, kinds, formats, abortRef.current.signal,
         (doneCount, total) => reportProgress({ ratio: .97 + .02 * doneCount / Math.max(1, total), phase: `Scarico traccia e stem · ${doneCount}/${total}` })));
@@ -467,22 +470,23 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         if (!blob) return { sampleRate: 44100, channels: [new Float32Array(0), new Float32Array(0)] };
         return bufferToPcm(await decodeCtx.decodeAudioData(await blob.arrayBuffer()));
       };
-      let finalPcm: Pcm, vocals: Pcm, beat: Pcm, doppie: Pcm, sporche: Pcm, armonie: Pcm;
+      let finalPcm: Pcm, vocals: Pcm, beat: Pcm;
       try {
-        [finalPcm, vocals, beat, doppie, sporche, armonie] = await Promise.all([
-          decode(blobs.final), decode(blobs.vocals), decode(blobs.beat), decode(blobs.doppie), decode(blobs.sporche), decode(blobs.armonie)]);
+        [finalPcm, vocals, beat] = await Promise.all([
+          decode(blobs.final), decode(blobs.vocals), decode(blobs.beat)]);
       } finally { await decodeCtx.close().catch(() => {}); }
+      const emptyLayer: Pcm = { sampleRate: vocals.sampleRate, channels: [new Float32Array(0), new Float32Array(0)] };
       const project = meta.project as Project;
       const separation: SeparationResult = { vocals, beat: meta.separated ? beat : loaded.pcm, original441: loaded.pcm,
         cacheKey: `online-${done.jobId}`, chunks: 0, reusedChunks: 0, engine: meta.engine, metrics: meta.metrics };
-      const layers: ProductionLayers = { doubles: doppie, harmonies: armonie, sporche,
+      const layers: ProductionLayers = { doubles: emptyLayer, harmonies: emptyLayer, sporche: emptyLayer,
         sporcheEvents: meta.sporcheEvents ?? [], metrics: meta.layerMetrics ?? { doublesRms:0, harmoniesRms:0, sporcheRms:0, sporchePeak:0 },
         warnings: meta.warnings ?? [], skipped: meta.skippedLayers ?? [],
         effectiveSettings: meta.effectiveProduction, route: meta.stemRoute };
       const layerSources = new Map<string,Pcm>([[meta.sourceId, vocals]]);
       for (const track of project.tracks) {
         const kind = track.manual?.generatedKind;
-        const pcm = kind === 'doppie' ? doppie : kind === 'sporche' ? sporche : kind === 'armonie' ? armonie : kind === 'originale' ? loaded.pcm : undefined;
+        const pcm = kind === 'originale' ? loaded.pcm : undefined;
         if (pcm && track.clips[0]) layerSources.set(track.clips[0].sourceId, pcm);
       }
       layerSourcesRef.current.set(project.id, layerSources);
@@ -562,17 +566,15 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     patchRemixSession({ result: { projectId: current.project.id, savedProjectId: current.savedProjectId, title: current.project.title, selectedPreset: preset, at: Date.now() } });
     notice(`Versione ${preset === 'trap' ? 'Trap forte' : preset} scelta per export e progetto modificabile.`);
   }
-  function lazyAudioUrl(kind: 'vocals'|'beat'|'doppie'|'sporche'|'armonie') {
+  function lazyAudioUrl(kind: 'vocals'|'beat') {
     const current = resultRef.current; if (!current) return;
-    const pcm = kind === 'vocals' ? current.separation.vocals : kind === 'beat' ? current.separation.beat : kind==='doppie'?current.layers?.doubles:kind==='sporche'?current.layers?.sporche:current.layers?.harmonies;
+    const pcm = kind === 'vocals' ? current.separation.vocals : current.separation.beat;
     if (!pcm?.channels[0]?.length) return;
     const url = URL.createObjectURL(encodeWav(pcm));
     setResult(cur => {
       if (!cur) return cur;
       if (kind === 'vocals') { if (cur.vocalsUrl) URL.revokeObjectURL(cur.vocalsUrl); return { ...cur, vocalsUrl: url }; }
-      if (kind === 'beat') { if (cur.beatUrl) URL.revokeObjectURL(cur.beatUrl); return { ...cur, beatUrl: url }; }
-      const old = cur.layerUrls?.[kind]; if (old) URL.revokeObjectURL(old);
-      return { ...cur, layerUrls: { ...(cur.layerUrls ?? {}), [kind]: url } };
+      if (cur.beatUrl) URL.revokeObjectURL(cur.beatUrl); return { ...cur, beatUrl: url };
     });
   }
 
@@ -692,7 +694,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     <div className="remix-hero">
       <p className="eyebrow">Demo già fatta</p>
       <h2>Metti la demo. {APP_NAME} la produce tutta.</h2>
-      <p>Separazione automatica voce/beat, pulizia, Auto-Tune, doppie, sporche, armonie, mix e master. Alla fine scarichi la traccia o apri l’editor.</p>
+      <p>Separazione automatica voce/beat, Auto-Tune, Auto Mix e Auto Master. Doppie e sporche le registri tu su Voce 2-4 nell’editor.</p>
     </div>
 
     <label className="upload remix-upload"><span>{loaded ? `↻ Cambia traccia · ${loaded.file.name}` : '+ Metti la demo · Produci tutto'}</span>
@@ -734,20 +736,17 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       <label>Nome traccia
         <input aria-label="Nome traccia download" placeholder={loaded?.file.name.replace(/\.[^.]+$/, '') ?? 'traccia-pronta'}
           value={exportName} onChange={e => setExportName(e.target.value)} />
-        <small>Scegli il nome prima di scaricare WAV o MP3.</small>
+        <small>Scegli il nome prima di scaricare WAV o AAC.</small>
       </label>
       <div className="download-track">
         <button className="primary" disabled={busy || result.stale} onClick={() => downloadTrack('wav').catch(fail)}><strong>⬇ Scarica traccia WAV</strong><small>Beat + voce · qualità massima</small></button>
-        <button className="primary" disabled={busy || result.stale} onClick={() => downloadTrack('mp3').catch(fail)}><strong>⬇ Scarica traccia MP3</strong><small>Beat + voce · leggero da condividere</small></button>
+        <button className="primary" disabled={busy || result.stale} onClick={() => downloadTrack('aac').catch(fail)}><strong>⬇ Scarica traccia AAC</strong><small>Beat + voce · leggero da condividere</small></button>
       </div>
       <small className="center-hint">Un unico file beat+voce integrata. Prima di salvare o condividere verifico che non sia vuoto e che la durata torni.</small>
       <div className="row wrap-row">
         {result.settings.production.exportStems && <button disabled={busy || result.stale} onClick={() => deliverFiles(result.separated ? [
           { name: `${baseName}-beat.wav`, blob: encodeWav(result.separation.beat) },
           { name: `${baseName}-voce.wav`, blob: encodeWav(result.separation.vocals) },
-          ...(result.settings.production.doubles && result.layers ? [{ name: `${baseName}-doppie.wav`, blob: encodeWav(result.layers.doubles) }] : []),
-          ...(result.settings.production.sporche && result.layers ? [{ name: `${baseName}-sporche.wav`, blob: encodeWav(result.layers.sporche) }] : []),
-          ...(result.settings.production.harmonies && result.layers ? [{ name: `${baseName}-armonie.wav`, blob: encodeWav(result.layers.harmonies) }] : []),
         ] : [
           { name: `${baseName}-demo-originale.wav`, blob: encodeWav(result.separation.original441) },
         ]).catch(fail)}>{result.separated ? 'Tracce separate' : 'Demo originale WAV'}</button>}

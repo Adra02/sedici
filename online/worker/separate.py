@@ -6,17 +6,17 @@ import numpy as np, soundfile as sf, onnxruntime as ort
 CHUNK=261120; STEP=195840; NFFT=7680; HOP=1024; BINS=3072; FRAMES=256
 WIN=np.hanning(NFFT).astype(np.float32)
 def stft(x):
-    pad=NFFT//2; xp=np.pad(x,(pad,pad)); out=np.empty((BINS,FRAMES),dtype=np.complex64)
-    for i in range(FRAMES):
-        frame=xp[i*HOP:i*HOP+NFFT]*WIN
-        out[:,i]=np.fft.rfft(frame,n=NFFT)[:BINS]
-    return out
+    # STFT vettorizzata (stessa matematica, niente loop Python per frame).
+    pad=NFFT//2; xp=np.pad(x,(pad,pad))
+    frames=np.lib.stride_tricks.sliding_window_view(xp,NFFT)[::HOP][:FRAMES]
+    return np.fft.rfft(frames*WIN,n=NFFT,axis=1)[:,:BINS].T.astype(np.complex64)
 def istft(spec):
     full=np.zeros((NFFT//2+1,FRAMES),dtype=np.complex64); full[:BINS]=spec
+    frames=np.fft.irfft(full.T,n=NFFT,axis=1)*WIN
     y=np.zeros(CHUNK+NFFT,dtype=np.float64); norm=np.zeros(CHUNK+NFFT,dtype=np.float64)
+    win2=WIN.astype(np.float64)**2
     for i in range(FRAMES):
-        frame=np.fft.irfft(full[:,i],n=NFFT)*WIN
-        y[i*HOP:i*HOP+NFFT]+=frame; norm[i*HOP:i*HOP+NFFT]+=WIN.astype(np.float64)**2
+        y[i*HOP:i*HOP+NFFT]+=frames[i]; norm[i*HOP:i*HOP+NFFT]+=win2
     y/=np.maximum(norm,1e-10)
     return y[NFFT//2:NFFT//2+CHUNK].astype(np.float32)
 def main():
@@ -28,7 +28,7 @@ def main():
     audio=audio[:,:2].T.copy(); n=audio.shape[1]
     starts=list(range(0,max(1,n),STEP))
     if starts[-1]+CHUNK<n: starts.append(n-CHUNK)
-    so=ort.SessionOptions(); so.intra_op_num_threads=2; so.inter_op_num_threads=1
+    so=ort.SessionOptions(); so.intra_op_num_threads=max(1,min(4,os.cpu_count() or 2)); so.inter_op_num_threads=1
     so.graph_optimization_level=ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     sess=ort.InferenceSession(a.model,sess_options=so,providers=['CPUExecutionProvider'])
     vocal=np.zeros_like(audio); weight=np.zeros(n,dtype=np.float32)
