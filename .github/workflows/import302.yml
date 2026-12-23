@@ -1,0 +1,35 @@
+name: Import ZENO 3.0.2
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - zeno-native-3.0.2-repository.zip
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Importa ZIP
+        run: |
+          set -e
+          rm -rf /tmp/x /tmp/keep && mkdir -p /tmp/x /tmp/keep
+          for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts gradle.properties; do if [ -f "$f" ]; then cp "$f" /tmp/keep/; fi; done
+          unzip -q zeno-native-3.0.2-repository.zip -d /tmp/x
+          SRC=/tmp/x
+          if [ "$(find /tmp/x -mindepth 1 -maxdepth 1 | wc -l)" = "1" ] && [ -d "$(find /tmp/x -mindepth 1 -maxdepth 1)" ]; then SRC="$(find /tmp/x -mindepth 1 -maxdepth 1)"; fi
+          echo "SRC=$SRC"
+          find "$SRC" -maxdepth 2 -type f | sort | head -100
+          grep -R "3.0.2" "$SRC" --include=*.kts --include=*.gradle --include=*.json --include=*.yml | head -20 || true
+          rsync -a --delete --exclude .git/ --exclude .github/ --exclude zeno-native-3.0.2-repository.zip "$SRC"/ ./
+          for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts gradle.properties; do if [ -f "/tmp/keep/$f" ]; then cp "/tmp/keep/$f" "$f"; fi; done
+          rm -f zeno-native-3.0.2-repository.zip
+          sed -i 's/3\.0\.1/3.0.2/g' .github/workflows/android.yml
+          grep -n "3.0" .github/workflows/android.yml || true
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add -A
+          git status --short
+          git diff --cached --quiet || git commit -m "ZENO 3.0.2"
+          git push
