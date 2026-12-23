@@ -49,8 +49,8 @@ class BeatPlayer(private val context:Context){
  private fun queryName(uri:Uri):String{context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())return it.getString(0)?:"Beat"};return uri.lastPathSegment?:"Beat"}
  private fun prepare(uri:Uri,autoplay:Boolean){
    releasePlayer(); currentUri=uri; ready=false; playing=false; error=""; durationMs=0; positionMs=0; peaks=emptyList()
-   startMs=prefs.getInt(key(uri,"start"),0).coerceAtLeast(0)
-   loop=prefs.getBoolean(key(uri,"loop"),false)
+   startMs=0
+   loop=false
    try{player=MediaPlayer().apply{
      setDataSource(context,uri)
      setOnPreparedListener{mp->
@@ -59,11 +59,7 @@ class BeatPlayer(private val context:Context){
        positionMs=startMs; runCatching{mp.seekTo(startMs)}
        if(autoplay)play() else notifyListeners()
      }
-     setOnCompletionListener{
-       if(loop){positionMs=startMs;runCatching{it.seekTo(startMs);it.start()};playing=true}
-       else{playing=false;positionMs=durationMs}
-       notifyListeners()
-     }
+     setOnCompletionListener{playing=false;positionMs=durationMs;notifyListeners()}
      setOnErrorListener{_,_,_->error="Beat non leggibile";playing=false;ready=false;notifyListeners();true}
      prepareAsync()
    }}catch(e:Exception){error="Beat non leggibile"}
@@ -82,18 +78,7 @@ class BeatPlayer(private val context:Context){
    val ms=(second.coerceAtLeast(0)*1000).coerceIn(0,max(0,durationMs-250))
    positionMs=ms; runCatching{player?.seekTo(ms)}; notifyListeners()
  }
- fun setStartSecond(second:Int){
-   startMs=(second.coerceAtLeast(0)*1000).coerceIn(0,max(0,durationMs-1000))
-   currentUri?.let{prefs.edit().putInt(key(it,"start"),startMs).apply()}
-   notifyListeners()
- }
- fun setStartHere(){setStartSecond(positionMs/1000)}
- fun toggleLoop(){
-   loop=!loop
-   currentUri?.let{prefs.edit().putBoolean(key(it,"loop"),loop).apply()}
-   notifyListeners()
- }
- fun restart(){positionMs=startMs;runCatching{player?.seekTo(startMs)};play()}
+ fun restart(){positionMs=0;runCatching{player?.seekTo(0)};play()}
  fun change(){pause()}
  private fun releasePlayer(){main.removeCallbacks(ticker);runCatching{player?.release()};player=null}
  fun release(){releasePlayer();playing=false;ready=false}

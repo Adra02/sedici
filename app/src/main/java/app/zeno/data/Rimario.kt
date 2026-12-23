@@ -50,9 +50,24 @@ class Rimario private constructor(private val context: Context) {
         var key=rhymeKey(q,false); var exact=loadShard(key.take(2))[key].orEmpty()
         if(exact.isEmpty()){ val ek=rhymeKey(q,true); val e=loadShard(ek.take(2))[ek].orEmpty(); if(e.isNotEmpty()){key=ek;exact=e} }
         fun ok(e:RhymeEntry)=e.word!=q&&(includeEnglish||!e.english)
-        val ex=exact.filter(::ok).take(limit); val seen=ex.mapTo(HashSet()){it.word}
+        // Ordine professionale: prima rima più lunga/forte, poi assonanze
+        // più vicine. Punteggio sul finale fonetico comune, vocali finali,
+        // numero di sillabe e lunghezza; a pari forza parole più brevi.
+        fun commonSuffix(a:String,b:String):Int{var n=0;while(n<a.length&&n<b.length&&a[a.length-1-n]==b[b.length-1-n])n++;return n}
+        fun score(e:RhymeEntry,exactRhyme:Boolean):Int{
+            val qp=phonetic(q,e.english); val wp=phonetic(e.word,e.english)
+            val suffix=commonSuffix(qp,wp)
+            val qv=qp.filter{it in "aeiouAEOUY"}; val wv=wp.filter{it in "aeiouAEOUY"}
+            val vowelSuffix=commonSuffix(qv,wv)
+            val syllablePenalty=kotlin.math.abs(syllables(q)-syllables(e.word))*18
+            val lengthPenalty=kotlin.math.abs(q.length-e.word.length)*3
+            return (if(exactRhyme)10000 else 0)+suffix*120+vowelSuffix*55-syllablePenalty-lengthPenalty-(if(e.english)4 else 0)
+        }
+        val ex=exact.filter(::ok).sortedWith(compareByDescending<RhymeEntry>{score(it,true)}.thenBy{it.word.length}.thenBy{it.word}).take(limit)
+        val seen=ex.mapTo(HashSet()){it.word}
         val ass=assonanceKey(q,false)
-        val assonant=if(ass.length>=2) loadAssonance(ass).filter{ok(it)&&it.word !in seen}.take(limit) else emptyList()
+        val assonant=if(ass.length>=2) loadAssonance(ass).filter{ok(it)&&it.word !in seen}
+            .sortedWith(compareByDescending<RhymeEntry>{score(it,false)}.thenBy{it.word.length}.thenBy{it.word}).take(limit) else emptyList()
         return RhymeResult(ex,assonant)
     }
     companion object {

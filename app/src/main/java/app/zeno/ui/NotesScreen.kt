@@ -34,10 +34,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.zeno.data.NotesRepository
 import app.zeno.data.RhymingDictionary
+import app.zeno.data.VerseGenerator
 import app.zeno.BeatPlayer
 import app.zeno.data.UpdateInfo
 import kotlin.math.roundToInt
@@ -45,7 +47,8 @@ import kotlin.math.roundToInt
 /**
  * Blocco note libero (testo esatto, niente raggruppamenti) + rimario.
  * Le rime si aggiornano sull'ultima parola scritta; toccando una rima
- * la si aggiunge al testo. Salvataggio automatico a ogni modifica.
+ * crea la barra successiva adatta al testo, chiusa con quella rima.
+ * Salvataggio automatico a ogni modifica.
  */
 @Composable
 fun NotesScreen(
@@ -114,7 +117,7 @@ fun NotesScreen(
             if(beat.name.isNotBlank()){
                 PillChip(if(beat.playing)"❚❚ Pausa" else "▶ Play",beat.playing,{beat.toggle()})
                 Spacer(Modifier.width(8.dp)); PillChip("↺ Da capo",false,{beat.restart()})
-                Spacer(Modifier.width(8.dp)); Text(if(beat.error.isNotBlank())beat.error else beat.name,color=ZenoColors.TextSecondary,fontSize=13.sp,maxLines=1,modifier=Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp)); Text(if(beat.error.isNotBlank())beat.error else beat.name,color=ZenoColors.TextSecondary,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
                 PillChip("Cambia",false,onImportBeat)
             }else{
                 Text("Beat mentre scrivi",color=ZenoColors.TextSecondary,fontSize=13.sp,modifier=Modifier.weight(1f))
@@ -125,7 +128,7 @@ fun NotesScreen(
             Column(Modifier.fillMaxWidth().background(ZenoColors.Surface).padding(horizontal=16.dp,vertical=4.dp)){
                 var scrubSecond by remember(beat.name){mutableStateOf<Int?>(null)}
                 val shownMs=(scrubSecond?.times(1000))?:beat.positionMs
-                Canvas(Modifier.fillMaxWidth().height(36.dp)
+                Canvas(Modifier.fillMaxWidth().height(32.dp)
                     .pointerInput(beat.durationMs){
                         detectTapGestures{off->
                             val sec=((off.x/size.width)*beat.durationMs/1000f).roundToInt()
@@ -152,18 +155,8 @@ fun NotesScreen(
                         drawLine(if(i.toFloat()/bars.size<=progress)ZenoColors.Accent else ZenoColors.Outline,
                             Offset(x,size.height/2-half),Offset(x,size.height/2+half),strokeWidth=2.5f,cap=StrokeCap.Round)
                     }
-                    val startX=size.width*(beat.startMs.toFloat()/beat.durationMs)
-                    drawLine(Color.White,Offset(startX,0f),Offset(startX,size.height),strokeWidth=2f)
                 }
-                Row(verticalAlignment=Alignment.CenterVertically){
-                    Text("${fmtSec(shownMs)} / ${fmtSec(beat.durationMs)}",color=ZenoColors.TextSecondary,fontSize=12.sp)
-                    Spacer(Modifier.width(10.dp))
-                    Text("Partenza ${fmtSec(beat.startMs)}",color=ZenoColors.TextPrimary,fontSize=12.sp,modifier=Modifier.weight(1f))
-                    PillChip("-1s",false,{beat.setStartSecond(beat.startMs/1000-1)})
-                    Spacer(Modifier.width(6.dp)); PillChip("+1s",false,{beat.setStartSecond(beat.startMs/1000+1)})
-                    Spacer(Modifier.width(6.dp)); PillChip("Parti qui",false,{beat.setStartHere()})
-                    Spacer(Modifier.width(6.dp)); PillChip("Loop",beat.loop,{beat.toggleLoop()})
-                }
+                Text("${fmtSec(shownMs)} / ${fmtSec(beat.durationMs)}",color=ZenoColors.TextSecondary,fontSize=12.sp,maxLines=1)
             }
         }
         // Barra rimario.
@@ -177,10 +170,10 @@ fun NotesScreen(
                 Text(
                     text = if (rhymeWord.isBlank()) "Rime" else "Rime con “$rhymeWord”",
                     color = ZenoColors.TextPrimary,
-                    fontSize = 14.sp,
+                    fontSize = 14.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Box(modifier = Modifier.width(150.dp)) {
+                Box(modifier = Modifier.width(132.dp)) {
                     TextField(
                         value = searchWord,
                         onValueChange = { searchWord = it },
@@ -213,12 +206,14 @@ fun NotesScreen(
                             text = rhyme,
                             selected = false,
                             onClick = {
+                                // Tocco rima: crea subito la barra successiva,
+                                // adatta al testo e chiusa con la rima scelta.
+                                val generated = VerseGenerator.nextLine(text, rhyme)
                                 val separator = when {
                                     text.isEmpty() || text.endsWith("\n") -> ""
-                                    text.endsWith(" ") -> ""
-                                    else -> " "
+                                    else -> "\n"
                                 }
-                                text = text + separator + rhyme
+                                text = text + separator + generated
                                 notes.saveNote(text)
                                 searchWord = ""
                             },
