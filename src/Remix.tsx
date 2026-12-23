@@ -6,9 +6,9 @@ import {
 import { bufferToPcm, encodeMp3, encodeWav, pcmDuration, type Pcm } from './audio';
 import { proposeAutomaticAttacks } from './attacks';
 import {
-  applyAlignmentToAttacks, confirmAlignment, emptyVoiceTraining, forcedAlignTake,
-  grammarForTarget, learnFromConfirmedAlignment, loadVoiceTrainingLocal,
-  saveVoiceTrainingLocal, targetForBars,
+  applyAlignmentToAttacks, emptyVoiceTraining, forcedAlignTake,
+  grammarForTarget, loadVoiceTrainingLocal,
+  targetForBars,
   type VoiceTrainingProfile,
 } from './alignment';
 import { recognizeTargetWords, alignmentEngineAvailable } from './voskNative';
@@ -26,8 +26,8 @@ import * as db from './db';
 import { APP_NAME, APP_SLUG } from './branding';
 import { installSessionFlush, jobProgress, loadSession, patchRemixSession, shouldResumeJob, type ProductionJob } from './session';
 import { notifyJobProblem, notifyTrackReady, onBackgroundCancel, startBackgroundJob, stopBackgroundJob, updateBackgroundJob } from './background';
-import { scaleGate, stemRoute } from './qualityGate';
-import { downloadOnline, produceOnline } from './online';
+import { stemRoute } from './qualityGate';
+import { ackOnlineDownload, downloadOnline, produceOnline } from './online';
 
 type LoadedTrack = { file: File; pcm: Pcm; duration: number; url: string };
 type RemixResult = {
@@ -41,6 +41,7 @@ type RemixResult = {
   settings: RemixSettings; lyrics: string; keyText: string; separated: boolean;
   selectedPreset: StudioPreset;
   savedProjectId?: string; savedBeatId?: string; savedSourceRemap?: Record<string,string>;
+  stemsAvailable?: boolean; // false: online senza stem (niente export/progetto)
 };
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const mono = (pcm: Pcm) => {
@@ -77,7 +78,6 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
   const [result, setResult] = useState<RemixResult>();
   const [busy, setBusy] = useState(false);
   const [savingProject, setSavingProject] = useState(false);
-  const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>(restoredRemix.alignmentCorrections ?? {});
   const [training, setTraining] = useState<VoiceTrainingProfile>(emptyVoiceTraining());
   const [checkpoint, setCheckpoint] = useState<string>();
   const [useOnline, setUseOnline] = useState(true);
@@ -102,14 +102,10 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       setResult(r => r && !r.stale ? { ...r, stale: true } : r);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, lyrics, keyText]);
-  useEffect(() => {
-    if (result?.alignment?.status === 'da-confermare')
-      setAlignmentCorrections(Object.fromEntries(result.alignment.bars.map(b => [b.bar, { start: b.start, end: b.end }])));
-  }, [result?.alignment]);
 
   useEffect(() => {
     const save = () => patchRemixSession({
-      settings, lyrics, keyText, alignmentCorrections, scrollY: window.scrollY,
+      settings, lyrics, keyText, scrollY: window.scrollY,
       demoName: loadedRef.current?.file.name ?? restoredRemix.demoName,
       demoDuration: loadedRef.current?.duration ?? restoredRemix.demoDuration,
       job: jobRef.current, audioTimes: audioTimesRef.current,
@@ -120,7 +116,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     const interval = setInterval(save, 5000);
     return () => { clearTimeout(id); clearInterval(interval); off(); save(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings, lyrics, keyText, alignmentCorrections, loaded?.file.name]);
+  }, [settings, lyrics, keyText, loaded?.file.name]);
   useEffect(() => {
     setTraining(loadVoiceTrainingLocal());
     try { const c=localStorage.getItem('zeno-demo-checkpoint'); if(c) setCheckpoint(c); } catch {}
@@ -208,16 +204,16 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     });
     project = { ...project, attacks: proposed.anchors };
     let alignment = confirmedAlignment;
-    const notes = [...proposed.notes];
+    const notes = proposed.notes.filter(n => !/incert|confiden|sicurezza|agganciat/i.test(n));
     const needsAlignment = snapshot.separated && parsed.bars && target && !alignment
       && ((activeSettings.autotuneEnabled && activeSettings.autotuneScope !== 'tutto')
         || activeSettings.production.doubles || activeSettings.production.sporche
         || activeSettings.production.harmonies);
     if (needsAlignment && alignmentEngineAvailable()) {
-      reportProgress({ ratio: 0.9, phase: 'Collego il testo alla voce separata, barra per barra' });
+      reportProgress({ ratio: 0.9, phase: 'Preparo la produzione' });
       const recognized = await recognizeTargetWords({
         pcm: separation.vocals, grammar: grammarForTarget(parsed, target, training), signal,
-        onProgress: (ratio, phase) => reportProgress({ ratio: 0.88 + ratio * 0.05, phase }),
+        onProgress: ratio => reportProgress({ ratio: 0.88 + ratio * 0.05, phase: 'Preparo la produzione' }),
       });
       alignment = forcedAlignTake({
         parsed, target, asrWords: recognized.words, clipStart: 0, clipDuration: duration,
@@ -225,31 +221,6 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         training, engine: recognized.engine, model: recognized.model,
         unknownWords: recognized.unknownWords,
       });
-    }
-    if (alignment?.status === 'da-confermare' && activeSettings.autotuneEnabled && activeSettings.autotuneScope !== 'tutto') {
-      project = makeRemixProject({
-        title: project.title, beatId: project.beatId, sourceId, duration, bpm,
-        keyText, lyrics, settings: activeSettings, attacks: project.attacks, target, alignment,
-      });
-      setResult({
-        separation, finalPcm: separation.original441, finalUrl: loaded.url,
-        vocalsUrl: URL.createObjectURL(encodeWav(separation.vocals)),
-        beatUrl: URL.createObjectURL(encodeWav(separation.beat)),
-        project, sourceId, bpm, bpmConfidence: bpmInfo.confidence,
-        keyLabel: 'Da rilevare dopo conferma', analysis: { key: { root: 9, scale: 'minore', label: '—', confidence: 0, source: 'conservativa' }, notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 },
-        loudness: { lufs: 0, truePeakDb: 0 }, alignment,
-        notes: [...notes, 'Mi fermo prima di mettere Auto-Tune sulle barre sbagliate: correggi inizio/fine di ogni barra se serve, poi conferma.'],
-        settings: activeSettings, lyrics, keyText, separated: snapshot.separated,
-        selectedPreset: activeSettings.preset,
-      });
-      resultSettingsRef.current = snapshot.settingsKey;
-      if (jobRef.current) {
-        jobRef.current = { ...jobRef.current, status: 'da-confermare', phase: 'Serve la tua conferma sulle barre', ratio: 0.9, updatedAt: Date.now() };
-        patchRemixSession({ job: jobRef.current });
-        void stopBackgroundJob(jobRef.current.id);
-        void notifyJobProblem('conferma', 'ZENO ha bisogno di te', 'Controlla le barre della demo e conferma: la produzione riprende da lì.', { tab: 'remix' });
-      }
-      return;
     }
     if (alignment) {
       project = makeRemixProject({
@@ -265,20 +236,22 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     if (snapshot.separated) {
       const route = stemRoute(separation.metrics);
       notes.push(route.reason);
-      const scale = scaleGate(key);
-      if (scale.uncertain && activeSettings.autotuneEnabled) notes.push(scale.message);
     }
     const groupAnchors = project.attacks.filter(a => a.kind === 'gruppo')
       .sort((a, b) => (a.groupIndex ?? 0) - (b.groupIndex ?? 0));
     const chorusRanges = parsed.groups.filter(g => /^ritornello/i.test(g.section)).map(g => {
-      const bars = alignment?.bars.filter(b => b.groupIndex === g.index) ?? [];
+      const bars = alignment?.bars.filter(b => b.groupIndex === g.index && b.status !== 'da-confermare') ?? [];
       if (bars.length) return { start: Math.min(...bars.map(b => b.start)), end: Math.max(...bars.map(b => b.end)) };
       const anchor = groupAnchors.find(a => a.groupIndex === g.index);
       const next = groupAnchors.find(a => (a.groupIndex ?? 0) > g.index);
       return anchor ? { start: anchor.time, end: next?.time ?? duration } : { start: 0, end: 0 };
     }).filter(r => r.end > r.start);
+    const solidAlignment = alignment
+      ? { ...alignment, bars: alignment.bars.filter(b => b.status !== 'da-confermare') }
+      : undefined;
     const layers = await generateProductionLayersAsync({ signal,
-      vocal: separation.vocals, key, settings: activeSettings.production, bpm, alignment, chorusRanges,
+      vocal: separation.vocals, key, settings: activeSettings.production, bpm,
+      alignment: solidAlignment?.bars.length ? solidAlignment : undefined, chorusRanges,
       stemMetrics: snapshot.separated ? separation.metrics : undefined,
     });
     const effectiveProduction = layers.effectiveSettings ?? activeSettings.production;
@@ -333,7 +306,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       finalUrl: versions[0].url,
       vocalsUrl: '', beatUrl: '',
       project, sourceId, bpm, bpmConfidence: bpmInfo.confidence,
-      keyLabel: `${rendered.key.label} · ${Math.round(rendered.key.confidence * 100)}%`,
+      keyLabel: rendered.key.label,
       analysis: rendered.analysis, loudness: rendered.loudness.after,
       alignment, notes, layers, versions, finalCheck,
       settings: effectiveSettings, lyrics, keyText, separated: snapshot.separated,
@@ -358,12 +331,6 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     };
     if (snapshot.separated && !separationAvailable())
       throw new Error(`La separazione beat/voce è disponibile nell’app Android ${APP_NAME}: in anteprima web non invio la traccia online. Puoi spegnere “Separa voce e beat” per fare solo master e controllo finale.`);
-    if (snapshot.separated && !parsed.bars && activeSettings.autotuneEnabled
-      && activeSettings.autotuneScope !== 'tutto' && activeSettings.autotuneScope !== 'nessuna')
-      throw new Error('Hai scelto Auto-Tune solo su ritornello/strofe ma non hai incollato il testo: aggiungi il testo oppure scegli “Tutto il brano”. Non lo applico ovunque in silenzio.');
-    if (snapshot.separated && parsed.bars && activeSettings.autotuneEnabled
-      && activeSettings.autotuneScope !== 'tutto' && !alignmentEngineAvailable())
-      throw new Error('Per Auto-Tune solo su strofe/ritornello serve il riconoscimento testo offline dell’app Android.');
     setBusy(true);
     abortRef.current = new AbortController();
     const title = loaded.file.name.replace(/\.[^.]+$/, '');
@@ -421,7 +388,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       try { localStorage.removeItem('zeno-demo-checkpoint'); setCheckpoint(undefined); } catch {}
       }
       const currentResult = resultRef.current;
-      if (jobRef.current && currentResult?.alignment?.status !== 'da-confermare') {
+      if (jobRef.current && currentResult) {
         jobRef.current = { ...jobRef.current, status: 'pronta', phase: 'Traccia pronta', ratio: 1, updatedAt: Date.now(), resultProjectId: currentResult?.project.id, notifiedAt: Date.now() };
         patchRemixSession({ job: jobRef.current });
         void notifyTrackReady(title, { tab: 'remix' });
@@ -459,10 +426,15 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         onJobId: id => { if(jobRef.current){jobRef.current={...jobRef.current,onlineJobId:id};patchRemixSession({job:jobRef.current})} },
         onProgress: (ratio, phase) => reportProgress({ ratio, phase }) });
       reportProgress({ ratio: .97, phase: 'Scarico traccia pronta e stem dal server privato' });
-      const kinds = ['final','meta','vocals','beat','doppie','sporche','armonie'].filter(k => done.state.outputs?.[k]);
+      // Meta prima: dice i formati (FLAC/WAV) e quali stem esistono.
+      // Se exportStems e saveProject sono spenti il server carica solo
+      // final+meta: niente stem enormi scaricati per niente.
       const blobs: Record<string,Blob> = {};
-      for (const kind of kinds) blobs[kind] = await downloadOnline(done.jobId, kind, abortRef.current.signal);
+      blobs.meta = await downloadOnline(done.jobId, 'meta', abortRef.current.signal);
       const meta = JSON.parse(await blobs.meta.text());
+      const formats: Record<string,string> = meta.formats ?? {};
+      const kinds = ['final','vocals','beat','doppie','sporche','armonie'].filter(k => done.state.outputs?.[k]);
+      for (const kind of kinds) blobs[kind] = await downloadOnline(done.jobId, kind, abortRef.current.signal, formats[kind] ?? 'wav');
       const decode = async (blob?: Blob): Promise<Pcm> => {
         if (!blob) return { sampleRate: 44100, channels: [new Float32Array(0), new Float32Array(0)] };
         const ctx = new AudioContext();
@@ -489,16 +461,21 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       if (old) [old.finalUrl, old.vocalsUrl, old.beatUrl, ...Object.values(old.layerUrls ?? {})].forEach(u => { if (u && u !== loaded.url) URL.revokeObjectURL(u); });
       setResult({ separation, finalPcm, finalUrl: URL.createObjectURL(blobs.final), vocalsUrl:'', beatUrl:'',
         project, sourceId: meta.sourceId, bpm: meta.bpm, bpmConfidence: meta.bpmConfidence, keyLabel: meta.keyLabel,
-        analysis: meta.analysis, loudness: meta.loudness, alignment: meta.alignment, notes: meta.notes ?? [], layers,
+        analysis: meta.analysis, loudness: meta.loudness, alignment: meta.alignment ?? project.tracks?.[0]?.clips?.[0]?.alignment, notes: meta.notes ?? [], layers,
         finalCheck: meta.finalCheck,
         settings: meta.effectiveProduction ? { ...activeSettings, production: meta.effectiveProduction } : activeSettings,
         lyrics, keyText, separated: !!meta.separated,
-        selectedPreset: meta.selectedPreset ?? activeSettings.preset, layerUrls: {} });
+        selectedPreset: meta.selectedPreset ?? activeSettings.preset, layerUrls: {},
+        stemsAvailable: !meta.separated || !!(blobs.vocals && blobs.beat) });
       resultSettingsRef.current = snapshot.settingsKey;
-      void db.putIn('jobs', { id:'demo-result', name:`${title}-zeno.wav`, blob:blobs.final, projectId:project.id, at:Date.now() }).catch(()=>{});
+      await db.putIn('jobs', { id:'demo-result', name:`${title}-zeno.${formats.final ?? 'wav'}`, blob:blobs.final, projectId:project.id, at:Date.now() }).catch(()=>{});
+      // Tutto scaricato, decodificato e salvato sul telefono: ack, il
+      // server cancella subito l'intero job. Se l'ack fallisce, resta
+      // la scadenza automatica di 2 ore.
+      void ackOnlineDownload(done.jobId);
       patchRemixSession({ result:{ projectId:project.id, title:project.title, selectedPreset:activeSettings.preset, at:Date.now() } });
       if (jobRef.current) { jobRef.current={...jobRef.current,status:'pronta',phase:'Traccia pronta',ratio:1,updatedAt:Date.now(),resultProjectId:project.id,notifiedAt:Date.now()}; patchRemixSession({job:jobRef.current}); void notifyTrackReady(title,{tab:'remix'}); }
-      notice('Traccia pronta online: telefono libero, originale intatto, progetto modificabile salvabile.');
+      notice(blobs.vocals && blobs.beat ? 'Traccia pronta online: telefono libero, originale intatto, progetto modificabile salvabile.' : 'Traccia pronta online: telefono libero, originale intatto.');
     } catch (e) {
       const aborted=(e as Error)?.name==='AbortError';
       if (jobRef.current) { jobRef.current={...jobRef.current,status:aborted?'annullata':'errore',phase:aborted?'Produzione annullata':'Produzione online interrotta',error:(e as Error)?.message,updatedAt:Date.now()}; patchRemixSession({job:jobRef.current});
@@ -507,42 +484,10 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     } finally { offCancel(); if(jobRef.current) void stopBackgroundJob(jobRef.current.id); setBusy(false); setProgress(undefined); }
   }
 
-  async function confirmAndRender() {
-    const current = resultRef.current;
-    if (!current?.alignment || !loaded || busy) return;
-    setBusy(true); abortRef.current = new AbortController();
-    if (jobRef.current) {
-      jobRef.current = { ...jobRef.current, status: 'in-corso', phase: 'Conferma ricevuta: completo la produzione', updatedAt: Date.now() };
-      patchRemixSession({ job: jobRef.current, alignmentCorrections });
-      void startBackgroundJob(jobRef.current.id, `ZENO produce ${jobRef.current.title}`, jobRef.current.phase, jobRef.current.ratio, { tab: 'remix' });
-    }
-    try {
-      const confirmed = confirmAlignment(current.alignment, alignmentCorrections);
-      const learned = learnFromConfirmedAlignment(training, current.alignment, confirmed);
-      setTraining(learned);
-      saveVoiceTrainingLocal(learned);
-      await renderFromSeparation(current.separation, confirmed, current.settings, {
-        lyrics: current.lyrics, keyText: current.keyText, separated: current.separated,
-        settingsKey: resultSettingsRef.current ?? JSON.stringify([settings, lyrics, keyText]),
-      });
-      if (jobRef.current) {
-        jobRef.current = { ...jobRef.current, status: 'pronta', phase: 'Traccia pronta', ratio: 1, updatedAt: Date.now(), notifiedAt: Date.now() };
-        patchRemixSession({ job: jobRef.current });
-        void notifyTrackReady(jobRef.current.title, { tab: 'remix' });
-      }
-    } catch (e) {
-      if (jobRef.current) {
-        jobRef.current = { ...jobRef.current, status: 'errore', phase: 'Produzione interrotta: ripresa salvata', error: (e as Error)?.message ?? String(e), updatedAt: Date.now() };
-        patchRemixSession({ job: jobRef.current });
-        void notifyJobProblem('errore', 'Produzione ZENO interrotta', 'Ho salvato il punto di ripresa: riapri ZENO e continua da lì.', { tab: 'remix' });
-      }
-      throw e;
-    } finally { if (jobRef.current) void stopBackgroundJob(jobRef.current.id); setBusy(false); setProgress(undefined); }
-  }
-
   async function chooseVersion(preset: StudioPreset) {
     const current = resultRef.current;
     if (!current || busy || current.selectedPreset === preset) return;
+    if (current.stemsAvailable === false) { notice('Versioni alternative non disponibili: hai scelto di non scaricare le tracce separate. Riproduci con progetto modificabile attivo per averle.'); return; }
     let version = current.versions?.find(v => v.preset === preset);
     if (!version) {
       setBusy(true); abortRef.current = new AbortController();
@@ -604,6 +549,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       return id;
     }
     const current = resultRef.current;
+    if (current?.stemsAvailable === false && !current.savedProjectId) { if (!auto) notice('Progetto modificabile non salvabile: hai scelto di non scaricare le tracce separate. La traccia completa resta esportabile.'); return undefined; }
     const loadedNow = loadedRef.current;
     if (!current || !loadedNow) return undefined;
     const job = (async (): Promise<string> => {
@@ -693,8 +639,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
 
   const autoSavedRef = useRef<string>();
   useEffect(() => {
-    if (!result || result.stale || !result.settings.production.saveProject
-      || result.alignment?.status === 'da-confermare') return;
+    if (!result || result.stale || !result.settings.production.saveProject) return;
     const key = `${result.project.id}:${result.selectedPreset}:${result.savedProjectId ?? 'new'}`;
     if (autoSavedRef.current === key) return;
     autoSavedRef.current = key;
@@ -750,7 +695,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
 
       <div className="tool-panel">
         <h3>Testo facoltativo</h3>
-        <p>Incolla il testo se vuoi che {APP_NAME} colleghi ogni barra alla voce separata e metta Auto-Tune solo dove decidi. Senza testo, Auto-Tune lavora su tutta la voce separata.</p>
+        <p>Incolla il testo se vuoi Auto-Tune solo dove decidi tu. Senza testo, Auto-Tune lavora su tutta la voce separata.</p>
         <textarea className="remix-lyrics" value={lyrics} disabled={busy} rows={10}
           placeholder={'[Strofa]\nprima barra\nseconda barra\n\n[Ritornello]\nbarra che si ripete'}
           onChange={e => setLyrics(e.target.value)} />
@@ -766,7 +711,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         <button className={!useOnline ? 'on' : ''} disabled={busy} onClick={() => setUseOnline(false)}>Sul telefono · fallback</button>
       </div>
       {useOnline ? <>
-        <p>Il lavoro pesante lo fa il server privato gratuito: il telefono carica la demo, mostra il progresso e scarica la traccia pronta. Nessuna password da inserire. Audio cancellato dal server entro 24 ore.</p>
+        <p>Il lavoro pesante lo fa il server privato gratuito: il telefono carica la demo, mostra il progresso e scarica la traccia pronta. Nessuna password da inserire. Audio cancellato dal server appena lo scarichi, e comunque entro 2 ore.</p>
       </> : <p>Fallback locale ottimizzato: stessa qualità professionale, ma su telefono debole può essere lento. Progresso vivo e checkpoint per blocco attivi.</p>}
     </div>
 
@@ -783,13 +728,11 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       <small className="center-hint">Anteprima web: per separare serve l’app Android. Spegni “Separa voce e beat” se vuoi solo master e controllo finale qui.</small>}
 
     {result && <div className="remix-result">
-      <h3>{result.alignment?.status === 'da-confermare'
-        ? 'Separazione pronta, allineamento da confermare'
-        : result.separated ? 'Demo prodotta' : 'Demo originale masterizzata'}</h3>
+      <h3>{result.separated ? 'Demo prodotta' : 'Demo originale masterizzata'}</h3>
       <div className="project-meta">
-        <span>{result.bpm} BPM stimati</span><span>Tonalità {result.keyLabel}</span>
+        <span>{result.bpm} BPM stimati</span><span>Tonalità {result.keyLabel.replace(/\s*·\s*\d+%$/, '')}</span>
         <span>Note corrette {result.analysis.correctedNotes}/{result.analysis.notes}</span>
-        <span>{Number.isFinite(result.loudness.lufs) && result.loudness.lufs !== 0 ? `${result.loudness.lufs.toFixed(1)} LUFS · ${result.loudness.truePeakDb.toFixed(1)} dBTP` : 'Master dopo conferma'}</span>
+        <span>{Number.isFinite(result.loudness.lufs) && result.loudness.lufs !== 0 ? `${result.loudness.lufs.toFixed(1)} LUFS · ${result.loudness.truePeakDb.toFixed(1)} dBTP` : 'Master pronto'}</span>
         <span>Versione {result.selectedPreset === 'trap' ? 'Trap forte' : result.selectedPreset}</span>
         {result.separated && <span>Blocchi ripresi {result.separation.reusedChunks}/{result.separation.chunks}</span>}
         {result.savedProjectId && <span>Progetto modificabile salvato</span>}
@@ -798,29 +741,8 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       {result.finalCheck && <div className="summary-box"><strong>Controllo finale</strong>
         {result.finalCheck.issues.map(i => <p key={i.code}>{i.level === 'ok' ? '✓' : '⚠'} {i.title} — {i.detail}</p>)}</div>}
       {!!result.layers?.sporcheEvents.length && <p className="notice">Sporche create: {result.layers.sporcheEvents.length} ({result.layers.sporcheEvents.map(e => e.label).slice(0,8).join(', ')}).</p>}
-      {result.separation.metrics.warnings.map(w => <p key={w} className="honest-note">{w}</p>)}
-      {result.notes.map(n => <p key={n}><small>{n}</small></p>)}
-      {result.alignment && <div className="alignment-result">
-        <strong>Testo collegato: {result.alignment.status}</strong>
-        <small>{result.alignment.recognizedWords}/{result.alignment.expectedWords} parole agganciate · sicurezza {Math.round(result.alignment.confidence * 100)}%</small>
-        {result.alignment.conflicts.slice(0, 8).map(c => <p key={c} className="conflict">{c}</p>)}
-        <div className="alignment-bars">{result.alignment.bars.map(b =>
-          <div className="alignment-bar-edit" key={b.bar}>
-            <p><strong>Barra {b.bar}</strong> · {b.text} · {Math.round(b.coverage*100)}%</p>
-            {result.alignment?.status === 'da-confermare' ? <div className="settings-grid">
-              <label>Inizio (secondi)<input type="number" min="0" step="0.01" disabled={busy}
-                value={alignmentCorrections[b.bar]?.start ?? b.start}
-                onChange={e => setAlignmentCorrections(c => ({ ...c, [b.bar]: { start: +e.target.value, end: c[b.bar]?.end ?? b.end } }))} /></label>
-              <label>Fine (secondi)<input type="number" min="0" step="0.01" disabled={busy}
-                value={alignmentCorrections[b.bar]?.end ?? b.end}
-                onChange={e => setAlignmentCorrections(c => ({ ...c, [b.bar]: { start: c[b.bar]?.start ?? b.start, end: +e.target.value } }))} /></label>
-            </div> : <small>{fmt(b.start)}–{fmt(b.end)}</small>}
-          </div>)}</div>
-        {result.alignment.status === 'da-confermare' &&
-          <button className="primary" disabled={busy || result.stale} onClick={() => confirmAndRender().catch(fail)}>
-            Conferma barre corrette e fai il remix
-          </button>}
-      </div>}
+      {result.separation.metrics.warnings.filter(w => !/incert|confiden|sicurezza|agganciat|da confermare|allineament/i.test(w)).map(w => <p key={w} className="honest-note">{w}</p>)}
+      {result.notes.filter(n => !/incert|confiden|sicurezza|agganciat|da confermare|allineament|conferma.*barr/i.test(n)).map(n => <p key={n}><small>{n}</small></p>)}
       <div className="ab-grid">
         <label>A · Originale<audio controls src={loaded?.url} {...audioProps('originale')} /></label>
         <label>B · Traccia completa {APP_NAME}<audio controls src={result.finalUrl} {...audioProps('finale')} /></label>
@@ -830,7 +752,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         {result.settings.production.sporche && <label>Sporche create{result.layerUrls?.sporche ? <audio controls src={result.layerUrls.sporche} /> : <button onClick={() => lazyAudioUrl('sporche')}>Prepara ascolto sporche</button>}</label>}
         {result.settings.production.harmonies && <label>Armonie / Cori{result.layerUrls?.armonies ? <audio controls src={result.layerUrls.armonies} /> : <button onClick={() => lazyAudioUrl('armonie')}>Prepara ascolto armonie</button>}</label>}
       </div>
-      {result.alignment?.status !== 'da-confermare' && <div className="mix-versions"><strong>Tre versioni · una alla volta per non far crashare il telefono</strong><div className="mix-version-grid">
+      {<div className="mix-versions"><strong>Tre versioni · una alla volta per non far crashare il telefono</strong><div className="mix-version-grid">
         {(['naturale','professionale','trap'] as StudioPreset[]).map(preset => {
           const v = result.versions?.find(x => x.preset === preset);
           const label = preset === 'trap' ? 'Trap forte' : preset[0].toUpperCase()+preset.slice(1);
@@ -842,9 +764,9 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         })}
       </div></div>}
       <div className="row wrap-row">
-        {result.settings.production.exportWav && <button className="primary" disabled={busy || result.stale || result.alignment?.status==='da-confermare'} onClick={() => deliverFile(`${baseName}-${APP_SLUG}-demo.wav`, encodeWav(result.finalPcm)).catch(fail)}>Traccia completa WAV</button>}
-        {result.settings.production.exportMp3 && <button disabled={busy || result.stale || result.alignment?.status==='da-confermare'} onClick={() => encodeMp3(result.finalPcm).then(b => deliverFile(`${baseName}-${APP_SLUG}-demo.mp3`, b)).catch(fail)}>Traccia completa MP3</button>}
-        {result.settings.production.exportStems && <button disabled={busy || result.stale || result.alignment?.status==='da-confermare'} onClick={() => deliverFiles(result.separated ? [
+        {result.settings.production.exportWav && <button className="primary" disabled={busy || result.stale} onClick={() => deliverFile(`${baseName}-${APP_SLUG}-demo.wav`, encodeWav(result.finalPcm)).catch(fail)}>Traccia completa WAV</button>}
+        {result.settings.production.exportMp3 && <button disabled={busy || result.stale} onClick={() => encodeMp3(result.finalPcm).then(b => deliverFile(`${baseName}-${APP_SLUG}-demo.mp3`, b)).catch(fail)}>Traccia completa MP3</button>}
+        {result.settings.production.exportStems && <button disabled={busy || result.stale} onClick={() => deliverFiles(result.separated ? [
           { name: `${baseName}-beat.wav`, blob: encodeWav(result.separation.beat) },
           { name: `${baseName}-voce.wav`, blob: encodeWav(result.separation.vocals) },
           ...(result.settings.production.doubles && result.layers ? [{ name: `${baseName}-doppie.wav`, blob: encodeWav(result.layers.doubles) }] : []),
@@ -853,7 +775,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         ] : [
           { name: `${baseName}-demo-originale.wav`, blob: encodeWav(result.separation.original441) },
         ]).catch(fail)}>{result.separated ? 'Tracce separate' : 'Demo originale WAV'}</button>}
-        <button disabled={busy || savingProject || result.stale || result.alignment?.status==='da-confermare'}
+        <button disabled={busy || savingProject || result.stale}
           onClick={() => saveAsProject(true).catch(fail)}>
           {savingProject ? 'Salvo progetto…' : result.savedProjectId ? 'Apri progetto modificabile salvato' : 'Salva e apri progetto modificabile'}
         </button>

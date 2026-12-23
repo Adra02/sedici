@@ -340,4 +340,25 @@ describe('giro 2: spunte indipendenti, mute/solo, stem e sicurezza', () => {
     expect(Math.sqrt(mono / d.channels[0].length)).toBeGreaterThan(.01);
     expect(side).toBeLessThan(mono * 1.5);
   });
+
+  it('sporche: nel vuoto gain pieno, sovrapposte pannate e ridotte; metriche layer', () => {
+    const v = vocal(8);
+    const on = makeSporche({ vocal: v, amount: 'normali', bpm: 120 });
+    expect(on.events.length).toBeGreaterThanOrEqual(3);
+    for (const e of on.events) {
+      expect([1, 0.5, 0.62]).toContain(e.gain ?? 1);
+      if ((e.gain ?? 1) === 1) expect(e.label).not.toContain('pannata prudente');
+      expect(e.echoSec).toBeGreaterThanOrEqual(0.16);
+      expect(e.echoSec).toBeLessThanOrEqual(0.45);
+    }
+    const layers = generateProductionLayers({ vocal: v, key, bpm: 120,
+      settings: { ...defaultProductionSettings(true), doubles: true, sporche: true, harmonies: true } });
+    expect(layers.metrics.doublesBelowDb).toBeGreaterThan(4.5);
+    expect(layers.metrics.doublesBelowDb).toBeLessThan(10);
+    expect(layers.metrics.sporcheBelowDb).toBeGreaterThan(3);
+    expect(layers.metrics.sporcheBelowDb).toBeLessThan(10.5);
+    expect(layers.metrics.harmoniesBelowDb).toBeGreaterThan(4.5);
+    expect(layers.metrics.harmoniesBelowDb).toBeLessThan(11);
+    expect(layers.metrics.doublesMonoLossDb).toBeGreaterThan(-4);
+  });
 });

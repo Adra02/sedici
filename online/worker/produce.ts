@@ -57,7 +57,7 @@ if (needsAlignment && fs.existsSync(path.join(dir,'recognized.json'))) {
     // Online non si può chiedere conferma a metà job: completa tutto il
     // resto e spegni solo l'Auto-Tune sulle zone incerte, con avviso meta.
     settings = { ...settings, autotuneEnabled: false };
-    notes.push('Allineamento testo incerto: Auto-Tune sulle zone scelte spento per questa produzione online, senza bloccare doppie, sporche, mix e master. Correggi le barre nel progetto e riproduci se vuoi quelle zone.');
+    // Fallback musicale silenzioso: nessuna conferma richiesta ad Alessandro.
   }
   project = makeRemixProject({ title:project.title, beatId:project.beatId, sourceId, duration, bpm, keyText, lyrics, settings, attacks:applyAlignmentToAttacks(project.attacks,parsed,alignment), target, alignment });
 }
@@ -69,12 +69,13 @@ if (separated) {
   const scale = scaleGate(key); if (scale.uncertain && settings.autotuneEnabled) notes.push(scale.message);
   const groupAnchors = project.attacks.filter(a=>a.kind==='gruppo').sort((a,b)=>(a.groupIndex??0)-(b.groupIndex??0));
   const chorusRanges = parsed.groups.filter(g=>/^ritornello/i.test(g.section)).map(g=>{
-    const bars = alignment?.bars.filter((b:any)=>b.groupIndex===g.index) ?? [];
+    const bars = alignment?.bars.filter((b:any)=>b.groupIndex===g.index && b.status!=='da-confermare') ?? [];
     if (bars.length) return {start:Math.min(...bars.map((b:any)=>b.start)),end:Math.max(...bars.map((b:any)=>b.end))};
     const anchor=groupAnchors.find(a=>a.groupIndex===g.index), next=groupAnchors.find(a=>(a.groupIndex??0)>g.index);
     return anchor?{start:anchor.time,end:next?.time??duration}:{start:0,end:0};
   }).filter(r=>r.end>r.start);
-  layers = generateProductionLayers({ vocal:vocals, key, settings:settings.production, bpm, alignment, chorusRanges, stemMetrics:metrics });
+  const solidAlignment = alignment ? { ...alignment, bars: alignment.bars.filter((b:any)=>b.status!=='da-confermare') } : undefined;
+  layers = generateProductionLayers({ vocal:vocals, key, settings:settings.production, bpm, alignment:solidAlignment?.bars.length?solidAlignment:undefined, chorusRanges, stemMetrics:metrics });
   for (const warning of layers.warnings ?? []) if (!notes.includes(warning)) notes.push(warning);
   if (layers.effectiveSettings) {
     settings = { ...settings, production: layers.effectiveSettings };
@@ -94,12 +95,15 @@ if (separated) { const id=uid(); sources.set(id,original); const t=makeTrack('Or
 console.log(JSON.stringify({phase:'Effetti, Auto-Tune solo voce, mix e master online',ratio:.82}));
 const rendered = await renderStudioMix({ project, beat, sources, duration, mode:'mix', onProgress:p=>console.log(JSON.stringify({phase:`Produzione online · ${p.phase}`,ratio:.82+p.ratio*.12})) });
 await writeWav('final.wav', rendered.pcm);
-if (separated) { await writeWav('stem-vocals.wav',vocals); await writeWav('stem-beat.wav',beat);
+// Stem su disco solo se export o progetto modificabile li richiedono.
+const needsStems = settings.production.exportStems || settings.production.saveProject;
+if (separated && needsStems) { await writeWav('stem-vocals.wav',vocals); await writeWav('stem-beat.wav',beat);
   if (settings.production.doubles) await writeWav('stem-doppie.wav',layers.doubles);
   if (settings.production.sporche) await writeWav('stem-sporche.wav',layers.sporche);
   if (settings.production.harmonies) await writeWav('stem-armonie.wav',layers.harmonies);
 }
 const finalCheck = settings.production.finalCheck ? analyzeFinalExport({mix:rendered.pcm,voices:separated?vocals:undefined,beat,missingSources:0,expectedDuration:duration}) : undefined;
-const meta={project,sourceId,bpm,bpmConfidence:bpmInfo.confidence,keyLabel:`${rendered.key.label} · ${Math.round(rendered.key.confidence*100)}%`,analysis:rendered.analysis,loudness:rendered.loudness.after,alignment,notes,metrics,finalCheck,sporcheEvents:layers?.sporcheEvents??[],layerMetrics:layers?.metrics,warnings:layers?.warnings??[],skippedLayers:layers?.skipped??[],effectiveProduction:settings.production,effectiveSettings:settings,stemRoute:layers?.route,separated,selectedPreset:settings.preset,engine:'ZENO online · MDX professionale + gate qualità'};
+// Meta snella: niente alignment duplicato (vive gia' in project.tracks[].clips[].alignment) ne' effectiveSettings duplicato.
+const meta={project,sourceId,bpm,bpmConfidence:bpmInfo.confidence,keyLabel:`${rendered.key.label} · ${Math.round(rendered.key.confidence*100)}%`,analysis:rendered.analysis,loudness:rendered.loudness.after,quality:rendered.quality,notes:[...notes,...(rendered.warnings??[]).filter(w=>!notes.includes(w))],metrics,finalCheck,sporcheEvents:layers?.sporcheEvents??[],layerMetrics:layers?.metrics,warnings:layers?.warnings??[],skippedLayers:layers?.skipped??[],effectiveProduction:settings.production,stemRoute:layers?.route,separated,selectedPreset:settings.preset,engine:'ZENO online · MDX professionale + gate qualità'};
 fs.writeFileSync(path.join(dir,'meta.json'),JSON.stringify(meta));
 console.log(JSON.stringify({phase:'Produzione online completata',ratio:.96,loudness:rendered.loudness.after,sporche:layers?.sporcheEvents?.length??0}));

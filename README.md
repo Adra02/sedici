@@ -1,3 +1,12 @@
+## ZENO 2.4.0 — editor, DSP, notifica, update e Blob (2026-12-23)
+- Rimossa UI tecnica alignment: niente da-confermare, parole agganciate, barre incerte o secondi decimali; alignment interno silenzioso, fallback musicale se incerto.
+- DSP rivisto: pitch HP/anti-808, Auto-Tune forte solo zone scelte/scala verificata o cromatico prudente, lead asciutta davanti, throw delay/reverb solo nei vuoti, anti-drop/pumping, layer udibili mono-safe, master con budget limiter. Misure locali Piano piano/Come registrate; giudizio finale A/B pari volume sul telefono.
+- Editor touch originale ZENO: Auto-Tune, Voce, Effetti, Doppie, Sporche, Armonie, Delay, Riverbero, Mix, Master; tracce volume/pan/mute/solo, preset, undo/redo, A/B, export.
+- Job online: watcher nativo foreground service ogni ~5s, notifica Traccia pronta anche con WebView sospesa/app in background, dedupe e ripresa persistita. Force-stop/batteria restrittiva restano limiti Android.
+- Aggiornamento automatico da questa versione in poi: controllo release GitHub avvio/periodico, download background con progresso/notifica, verifica SHA-256/package/versionCode/firma, Aggiorna ora/Più tardi. Android richiede ultimo tocco Installa e permesso installazione; installazione sopra conserva dati. Firma stabile imposta da secret o ci/debug.keystore, workflow fallisce se divergono.
+- Blob budget zero: ack dopo download/decodifica cancella subito job; scadenza massima 2 ore; cleanup opportunistico + cron giornaliero Hobby; soglia aggressiva 75% di 1 GB; final/stem FLAC lossless quando più piccoli, stem solo se export/salvataggio richiesti.
+- Versione 2.4.0/versionCode 17/release v2.4.0. Test app 188/188, backend 9/9, build OK.
+
 ## ZENO 2.3.0 — download traccia pronta (2026-12-23)
 - Fix ENOENT `cache/zeno-online/<job>-final.wav`: cartella creata ricorsivamente prima di `Filesystem.downloadFile` per final/meta/stem, retry, verifica esistenza/dimensione, ripiego HTTP nativo base64, errore italiano senza percorso tecnico.
 - Stessa protezione cartella/verifica per export/condivisione in cache.

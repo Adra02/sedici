@@ -242,7 +242,10 @@ describe('trackChainParams', () => {
     expect(muddy.highpassHz).toBeGreaterThan(verse.highpassHz);
     expect(muddy.mudCutDb).toBeLessThan(verse.mudCutDb);
     expect(muddy.deesserAmount).toBeGreaterThan(verse.deesserAmount);
-    expect(muddy.gainDb).toBeGreaterThan(verse.gainDb);
+    // Il recupero di livello non è più un gainDb da RMS grezzo: è il
+    // gain staging sul livello attivo in processVoiceClip.
+    expect(muddy.gainDb).toBe(verse.gainDb);
+    expect(muddy.compThresholdDb).toBeLessThan(verse.compThresholdDb);
   });
 });
 
@@ -499,6 +502,127 @@ describe('renderStudioMix', () => {
       signal: mid.signal,
       onProgress: p => { if (p.phase === 'voci') mid.abort(); },
     })).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
+describe('regressioni DSP 2.4: cause dei rifiuti', () => {
+  it('stem voce debole: pitch rilevato e corretto lo stesso', () => {
+    const src = voice(455, 1, 0.018);
+    const { pcm, analysis } = autotunePcm(src, { key: A_MINOR, amount: 0.92, speed: 0.8 });
+    expect(analysis.voicedRatio).toBeGreaterThan(0.5);
+    expect(Math.abs(medianFreq(pcm, 0.2, 0.9) - 440)).toBeLessThan(8);
+  });
+  it('bleed 808/basso nello stem: YIN segue la voce, non il basso', () => {
+    const v = voice(228, 1, 0.3); // ~62 cent sopra La3 (220)
+    const x = v.channels[0];
+    for (let i = 0; i < x.length; i++)
+      x[i] += 0.55 * Math.sin((2 * Math.PI * 55 * i) / SR);
+    v.channels[1] = x.slice();
+    const track = analyzePitchTrack(x, SR);
+    const freqs = [...track.frequency].filter((f, i) => f > 0 && track.confidence[i] >= 0.6)
+      .sort((a, b) => a - b);
+    const med = freqs[freqs.length >> 1];
+    expect(med).toBeGreaterThan(200);
+    expect(med).toBeLessThan(260);
+  });
+  it('voce maschile bassa (98 Hz): pitch ancora rilevato', () => {
+    const src = voice(102, 1, 0.4);
+    const { pcm } = autotunePcm(src, { key: A_MINOR, amount: 0.92, speed: 0.8 });
+    expect(Math.abs(medianFreq(pcm, 0.2, 0.9) - 98)).toBeLessThan(6);
+  });
+  it('nota già intonata: quasi identica, niente resintesi PSOLA', () => {
+    const src = voice(440, 1);
+    const { pcm } = autotunePcm(src, { key: A_MINOR, amount: 1, speed: 0.96 });
+    let diffE = 0; let dryE = 0;
+    for (let i = Math.round(SR * 0.15); i < SR * 0.9; i++) {
+      diffE += (pcm.channels[0][i] - src.channels[0][i]) ** 2;
+      dryE += src.channels[0][i] ** 2;
+    }
+    expect(Math.sqrt(diffE / dryE)).toBeLessThan(0.12);
+  });
+  it('correzione forte senza calo di volume (compensazione PSOLA)', () => {
+    const src = voice(460, 1.2, 0.42); // tra La e Si bemolle -> La in La minore
+    const { pcm } = autotunePcm(src, { key: A_MINOR, amount: 1, speed: 0.9 });
+    const rmsWin = (p: Pcm) => {
+      const c = p.channels[0].subarray(Math.round(SR * 0.3), Math.round(SR * 1.0));
+      return Math.sqrt(c.reduce((s, v) => s + v * v, 0) / c.length);
+    };
+    const ratio = rmsWin(pcm) / rmsWin(src);
+    expect(ratio).toBeGreaterThan(0.82);
+    expect(ratio).toBeLessThan(1.22);
+    expect(Math.abs(medianFreq(pcm, 0.3, 1.0) - 440)).toBeLessThan(10);
+  });
+  it('throw: delay/reverb vivono nel vuoto, non sopra la frase', () => {
+    const sr = SR; const n = Math.round(2.4 * sr);
+    const x = new Float32Array(n);
+    const burst = (a: number, b: number) => {
+      for (let i = Math.round(a * sr); i < Math.round(b * sr); i++) {
+        const env = Math.min(1, (i / sr - a) / 0.03, (b - i / sr) / 0.05);
+        x[i] = 0.4 * env * (Math.sin(2 * Math.PI * 220 * i / sr)
+          + 0.35 * Math.sin(4 * Math.PI * 220 * i / sr));
+      }
+    };
+    burst(0, 0.8); burst(1.6, 2.4);
+    const src: Pcm = { sampleRate: sr, channels: [x, x.slice()] };
+    const clip = makeClip({ duration: 2.4 });
+    const run = (spaceOn: boolean) => processVoiceClip({
+      source: src, clip, track: makeTrack('Voce principale', [clip]),
+      settings: settings({
+        enabled: true, autotuneEnabled: false,
+        production: {
+          ...defaultStudioSettings().production,
+          clean: false, voiceEffects: false, mix: true,
+          delay: spaceOn, reverb: spaceOn,
+        },
+      }),
+      key: A_MINOR, bpm: 120, offset: 0, groups: parseLyrics(TEXT).groups,
+    }).pcm;
+    const on = run(true); const off = run(false);
+    const diffRms = (a: number, b: number) => {
+      let e = 0; let count = 0;
+      for (let i = Math.round(a * sr); i < Math.round(b * sr); i++) {
+        e += (on.channels[0][i] - off.channels[0][i]) ** 2; count++;
+      }
+      return Math.sqrt(e / count);
+    };
+    // Nel vuoto (0,95-1,5) la coda si sente; sopra la frase (0,15-0,6) no.
+    expect(diffRms(0.95, 1.5)).toBeGreaterThan(diffRms(0.15, 0.6) * 2.5);
+    expect(diffRms(0.95, 1.5)).toBeGreaterThan(0.004);
+  });
+  it('gain staging: lead debole portata davanti senza clipping', () => {
+    const clip = makeClip({ duration: 2 });
+    const { pcm } = processVoiceClip({
+      source: voice(440, 2, 0.025), clip,
+      track: makeTrack('Voce principale', [clip]),
+      settings: settings({ enabled: true, autotuneEnabled: false }),
+      key: A_MINOR, bpm: 240, offset: 0, groups: parseLyrics(TEXT).groups,
+    });
+    // Input RMS ~0,011: staging + catena devono portarla davanti (>3x),
+    // tail inclusa nel calcolo.
+    expect(rmsOf(pcm)).toBeGreaterThan(0.035);
+    expect(maxAbs(pcm)).toBeLessThan(0.98);
+  });
+  it('master: budget limiter, niente schiacciamento per i -14 LUFS', () => {
+    const n = SR * 4; const x = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const burst = i % SR < SR * 0.01 ? 1.3 : 0.05;
+      x[i] = burst * Math.sin((2 * Math.PI * 440 * i) / SR);
+    }
+    const { after, limiterGrDb } = masterPcm(
+      { sampleRate: SR, channels: [x, x.slice()] }, settings());
+    expect(limiterGrDb).toBeLessThanOrEqual(3.6);
+    expect(after.truePeakDb).toBeLessThanOrEqual(-0.85);
+  });
+  it('render: beat dominante abbassato, metriche qualità presenti', async () => {
+    const project = makeProject({ beatVolume: 1 });
+    const result = await renderStudioMix({
+      project, beat: tone(110, 2, 0.85), sources: new Map([['src1', voice(440, 2, 0.3)]]),
+      duration: 2, mode: 'mix',
+    });
+    expect(result.quality).toBeDefined();
+    expect(result.quality!.beatGainDb).toBeLessThan(0);
+    expect(result.quality!.limiterGrDb).toBeLessThanOrEqual(3.6);
+    expect(Number.isFinite(result.quality!.pumpingDb)).toBe(true);
   });
 });
 

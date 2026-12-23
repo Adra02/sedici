@@ -57,14 +57,40 @@ try{
   }
   await progress('Creo doppie, sporche, armonie, Auto-Tune, mix e master',.78);
   await run('npx',['--yes','tsx','online/worker/produce.ts',dir]);
-  const outputs={};
+  // Stem solo se servono davvero: export tracce separate O progetto
+  // modificabile (editor). Altrimenti solo final+meta: Blob Hobby 1GB.
+  // Layer spenti non esistono gia' su disco (produce.ts) e non salgono.
+  const prod=state.settings?.production||{};
+  const needsStems=prod.exportStems!==false||prod.saveProject!==false;
+  const layerOn={doppie:prod.doubles!==false,sporche:prod.sporche!==false,armonie:prod.harmonies!==false};
   const files={final:'final.wav',meta:'meta.json',vocals:'stem-vocals.wav',beat:'stem-beat.wav',doppie:'stem-doppie.wav',sporche:'stem-sporche.wav',armonie:'stem-armonie.wav'};
+  // FLAC lossless via ffmpeg (molto piu' piccolo del WAV, stessa qualita'
+  // per editor/export). Fallback WAV se ffmpeg fallisce o FLAC non conviene.
+  async function toFlac(name){
+    const wav=path.join(dir,name),flac=wav.replace(/\.wav$/,'.flac');
+    try{
+      await run('ffmpeg',['-y','-v','error','-i',wav,'-c:a','flac','-compression_level','8',flac]);
+      if(fs.statSync(flac).size<fs.statSync(wav).size)return {file:flac,name:path.basename(flac),contentType:'audio/flac',ext:'flac'};
+    }catch(e){console.warn(`FLAC fallito per ${name}, carico WAV`,e.message)}
+    return {file:wav,name,contentType:'audio/wav',ext:'wav'};
+  }
+  const chosen={};
   for(const [kind,name] of Object.entries(files)){
-    const file=path.join(dir,name); if(!fs.existsSync(file)) continue;
-    const pathname=`jobs/${jobId}/output/${name}`;
-    await put(pathname,fs.readFileSync(file),{access:'private',allowOverwrite:true,cacheControlMaxAge:0,contentType:kind==='meta'?'application/json':'audio/wav'});
+    if(kind!=='meta'&&kind!=='final'&&(!needsStems||layerOn[kind]===false))continue;
+    if(!fs.existsSync(path.join(dir,name)))continue;
+    chosen[kind]=kind==='meta'?{file:path.join(dir,name),name,contentType:'application/json',ext:'json'}:await toFlac(name);
+  }
+  // L'app legge meta.formats per estensione/tipo di ogni download.
+  try{const meta=JSON.parse(fs.readFileSync(path.join(dir,'meta.json'),'utf8'));
+    meta.formats=Object.fromEntries(Object.entries(chosen).map(([k,v])=>[k,v.ext]));
+    fs.writeFileSync(path.join(dir,'meta.json'),JSON.stringify(meta));}catch{}
+  const outputs={};
+  for(const [kind,c] of Object.entries(chosen)){
+    const pathname=`jobs/${jobId}/output/${c.name}`;
+    await put(pathname,fs.readFileSync(c.file),{access:'private',allowOverwrite:true,cacheControlMaxAge:0,contentType:c.contentType});
     outputs[kind]=pathname;
   }
+  console.log(`Output caricati: ${Object.entries(chosen).map(([k,c])=>`${k}.${c.ext} ${Math.round(fs.statSync(c.file).size/1024)}KB`).join(', ')}${needsStems?'':' (stem non richiesti: non caricati)'}`);
   await progress('Traccia pronta da scaricare',1,'done',{outputs});
 }catch(e){
   await progress('Produzione online interrotta',lastRatio,'error',{error:e.message});

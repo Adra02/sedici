@@ -1,9 +1,9 @@
 import type { Pcm } from './audio';
 import type { ProductionSettings, SporcheAmount, TakeAlignment } from './core';
 import { autotunePcm, type DetectedKey } from './studioFx';
-import { calibrateLayer, placementGate, scaleGate, stemRoute, type StemRoute } from './qualityGate';
+import { calibrateLayer, layerGate, monoPhaseGate, placementGate, scaleGate, stemRoute, type StemRoute } from './qualityGate';
 
-export type ProductionEvent = { start: number; end: number; sourceStart: number; sourceEnd: number; label: string; pan: number };
+export type ProductionEvent = { start: number; end: number; sourceStart: number; sourceEnd: number; label: string; pan: number; gain?: number; echoSec?: number; echoUntil?: number };
 export type ProductionStemMetrics = {
   correlation?: number; reconstructionError?: number; vocalEnergyRatio?: number;
   vocalPeak?: number; warnings?: string[];
@@ -11,7 +11,11 @@ export type ProductionStemMetrics = {
 export type ProductionLayers = {
   doubles: Pcm; harmonies: Pcm; sporche: Pcm;
   sporcheEvents: ProductionEvent[];
-  metrics: { doublesRms: number; harmoniesRms: number; sporcheRms: number; sporchePeak: number };
+  metrics: {
+    doublesRms: number; harmoniesRms: number; sporcheRms: number; sporchePeak: number;
+    doublesBelowDb?: number; harmoniesBelowDb?: number; sporcheBelowDb?: number;
+    doublesMonoLossDb?: number;
+  };
   warnings?: string[];
   skipped?: ('doppie' | 'armonie')[];
   effectiveSettings?: ProductionSettings;
@@ -66,17 +70,27 @@ export function makeDoubles(vocal: Pcm, amount: number, width: number, chorusRan
   const sr = vocal.sampleRate; const n = framesOf(vocal); const out = blank(sr, n);
   if (amount <= 0 || !n) return out;
   const m = mono(vocal);
-  const left = delayed(filtered(m, sr, 160, 7200), sr, 0.011, 0.31, 0.8);
-  const right = delayed(filtered(m, sr, 185, 6400), sr, 0.017, 0.43, 1.0);
+  const left = delayed(filtered(m, sr, 170, 6800), sr, 0.011, 0.31, 0.8);
+  const right = delayed(filtered(m, sr, 195, 6000), sr, 0.017, 0.43, 1.0);
   const base = 0.16 + 0.5 * clamp(amount, 0, 1);
-  const side = 0.28 + 0.42 * clamp(width, 0, 1); // mono-safe: centro sempre dominante
-  for (let i = 0; i < n; i++) {
-    const t = i / sr;
-    const chorus = chorusRanges.some(r => t >= r.start && t <= r.end);
-    const gain = base * (chorus ? 1.35 : 0.82);
-    const common = (left[i] + right[i]) * 0.5;
-    out.channels[0][i] = gain * (common + side * (left[i] - common));
-    out.channels[1][i] = gain * (common + side * (right[i] - common));
+  let side = 0.24 + 0.38 * clamp(width, 0, 1); // mono-safe: centro sempre dominante
+  const render = (sideAmt: number) => {
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      const chorus = chorusRanges.some(r => t >= r.start && t <= r.end);
+      // Ritornello più presente ma senza salto di sezione: +2,2 dB
+      // relativi invece dei +4,3 dB di prima (drop percepito in strofa).
+      const gain = base * (chorus ? 1.16 : 0.9);
+      const common = (left[i] + right[i]) * 0.5;
+      out.channels[0][i] = gain * (common + sideAmt * (left[i] - common));
+      out.channels[1][i] = gain * (common + sideAmt * (right[i] - common));
+    }
+  };
+  render(side);
+  // Se in mono le doppie si cancellano, restringi il side finché passa.
+  for (let attempt = 0; attempt < 3 && monoPhaseGate(out).veto; attempt++) {
+    side *= 0.55;
+    render(side);
   }
   return calibrateLayer(vocal, out, 'doppie');
 }
@@ -87,10 +101,13 @@ export function makeHarmonies(vocal: Pcm, key: DetectedKey, amount: number): Pcm
   if (amount <= 0 || !n) return out;
   const gain = 0.08 + 0.34 * clamp(amount, 0, 1);
   // Una armonia alla volta: mai terza+quinta complete insieme in RAM.
-  const uncertain = scaleGate(key).uncertain;
-  const voices = uncertain ? [[7, 0.72, 0.72]] as const : [[2, 0.82, 0.34], [-3, 0.34, 0.82]] as const;
+  // Scala incerta: SOLO ottava (7 gradi in scala a 7 note), mai
+  // armonie diatoniche su una tonalità non verificata.
+  const gate = scaleGate(key);
+  const voices = !gate.diatonicHarmoniesAllowed
+    ? [[7, 0.72, 0.72]] as const : [[2, 0.82, 0.34], [-3, 0.34, 0.82]] as const;
   for (const [steps, gl, gr] of voices) {
-    const harmony = autotunePcm(vocal, { key, amount: 1, speed: 0.72, harmonySteps: steps }).pcm;
+    const harmony = autotunePcm(vocal, { key, amount: 1, speed: 0.85, harmonySteps: steps }).pcm;
     for (let i = 0; i < n; i++) {
       const v = (harmony.channels[0][i] + (harmony.channels[1]?.[i] ?? harmony.channels[0][i])) / 2;
       out.channels[0][i] += gain * v * gl; out.channels[1][i] += gain * v * gr;
@@ -159,22 +176,27 @@ function addFragment(out: Pcm, source: Float32Array, event: ProductionEvent, gai
   const panL = Math.cos((event.pan + 1) * Math.PI / 4);
   const panR = Math.sin((event.pan + 1) * Math.PI / 4);
   let lpL = 0, lpR = 0;
-  const lp = 1 - Math.exp(-2 * Math.PI * 7200 / sr);
+  const lp = 1 - Math.exp(-2 * Math.PI * 6200 / sr);
+  const eventGain = gain * (event.gain ?? 1);
+  const echo = Math.round(sr * clamp(event.echoSec ?? 0.24, 0.14, 0.5));
+  const echoUntilFrame = Math.round((event.echoUntil ?? Infinity) * sr);
   for (let i = 0; i < length; i++) {
     const pos = srcStart + i * pitch;
     const j = Math.floor(pos); const f = pos - j;
     if (j >= srcEnd) break;
     const raw = source[j] * (1 - f) + (source[j + 1] ?? 0) * f;
-    const fade = Math.min(1, i / (sr * 0.012), (length - i) / (sr * 0.035));
-    const v = raw * gain * Math.max(0, fade);
+    const fade = Math.min(1, i / (sr * 0.008), (length - i) / (sr * 0.045));
+    const v = raw * eventGain * Math.max(0, fade);
     lpL += lp * (v * panL - lpL); lpR += lp * (v * panR - lpR);
     const d = dstStart + i;
     if (d >= 0 && d < out.channels[0].length) {
       out.channels[0][d] += lpL;
       out.channels[1][d] += lpR;
-      // Eco breve a tempo musicale: due ripetizioni più piano, non copre la principale.
-      const echo = Math.round(sr * 0.24);
-      if (d + echo < out.channels[0].length) { out.channels[0][d + echo] += lpL * 0.22; out.channels[1][d + echo] += lpR * 0.18; }
+      // Eco a tempo (ottavo puntato sul BPM) solo se cade ancora nel
+      // vuoto: mai sopra la consonante della frase successiva.
+      if (d + echo < out.channels[0].length && d + echo < echoUntilFrame) {
+        out.channels[0][d + echo] += lpL * 0.18; out.channels[1][d + echo] += lpR * 0.15;
+      }
     }
   }
 }
@@ -226,20 +248,34 @@ export function makeSporche(args: {
     const nextStart = candidates[idx + 1]?.phraseStart ?? n / sr;
     const rawAvailable = Math.min(fragLen, nextStart - gapStart - 0.03, n / sr - gapStart);
     const available = Math.max(0.16, rawAvailable);
-    const start = rawAvailable < 0.16
-      ? Math.max(c.phraseStart, Math.min(c.phraseEnd - 0.18, n / sr - 0.22))
-      : gapStart;
+    const placement = placementGate({
+      phraseEnd: c.phraseEnd, nextPhraseStart: nextStart, duration: n / sr, chorus,
+    });
+    const inGap = rawAvailable >= 0.16 && placement.sporcaAllowed;
+    const start = inGap
+      ? gapStart
+      : Math.max(c.phraseStart, Math.min(c.phraseEnd - 0.18, n / sr - 0.22));
+    // Frammento senza gli ultimi 30 ms: lì c'è respiro/onset della
+    // parola dopo (e bleed), non la fine pulita della parola.
+    const sourceEnd = Math.max(c.fragStart + 0.12, c.fragEnd - 0.03);
     events.push({
       start, end: Math.min(n / sr, start + Math.max(0.16, available)),
-      sourceStart: c.fragEnd - fragLen, sourceEnd: c.fragEnd,
-      label: placementGate({ phraseEnd: c.phraseEnd, nextPhraseStart: nextStart, duration: n / sr, chorus }).sporcaAllowed ? c.label : `${c.label} · pannata prudente`, pan: idx % 2 ? 0.72 : -0.72,
+      sourceStart: sourceEnd - fragLen, sourceEnd,
+      label: inGap ? c.label : `${c.label} · pannata prudente`,
+      pan: idx % 2 ? 0.72 : -0.72,
+      // Sovrapposta alla lead (niente vuoto): pannata E più piano,
+      // mai a pari livello sopra le consonanti. Nel vuoto: piena.
+      gain: inGap ? 1 : 0.5,
+      echoSec: clamp(beatSec * 0.75, 0.16, 0.45),
+      echoUntil: nextStart - 0.03,
     });
-    if (args.amount === 'tante' && (chorus || idx % 2 === 0)) {
+    if (args.amount === 'tante' && inGap && (chorus || idx % 2 === 0)) {
       const secondStart = start + Math.max(0.18, available * 0.72);
-      if (secondStart + 0.16 < n / sr) events.push({
+      if (secondStart + 0.16 < Math.min(n / sr, nextStart - 0.03)) events.push({
         start: secondStart, end: Math.min(n / sr, secondStart + available * 0.72),
-        sourceStart: c.fragEnd - fragLen, sourceEnd: c.fragEnd,
-        label: `${c.label} · eco`, pan: idx % 2 ? -0.45 : 0.45,
+        sourceStart: sourceEnd - fragLen, sourceEnd,
+        label: `${c.label} · eco`, pan: idx % 2 ? -0.45 : 0.45, gain: 0.62,
+        echoSec: clamp(beatSec * 0.75, 0.16, 0.45), echoUntil: nextStart - 0.03,
       });
     }
   });
@@ -248,7 +284,7 @@ export function makeSporche(args: {
     if (!p) throw new Error('Hai scelto “Crea le sporche”, ma non trovo frasi vocali utilizzabili: non consegno un risultato senza sporche.');
     events.push({ start: Math.min(n / sr - 0.2, p.end + 0.05), end: Math.min(n / sr, p.end + 0.55), sourceStart: Math.max(p.start, p.end - 0.5), sourceEnd: p.end, label: 'finale frase', pan: -0.55 });
   }
-  const source = filtered(m, sr, 250, 6500);
+  const source = filtered(m, sr, 280, 6200);
   const normalize = clamp(0.32 / Math.max(0.001, pcmPeak(detectionVocal)), 0.45, 8);
   events.forEach((event, i) => addFragment(out, source, event, 0.52 * normalize, i % 2 ? 1.035 : 0.972));
   if (pcmPeak(out) === 0 && phrases.length) {
@@ -346,6 +382,12 @@ export function generateProductionLayers(args: {
     metrics: {
       doublesRms: pcmRms(doubles), harmoniesRms: pcmRms(harmonies),
       sporcheRms: pcmRms(sporche.pcm), sporchePeak: pcmPeak(sporche.pcm),
+      // Livelli relativi alla lead dopo calibrazione (target: doppie
+      // -7, sporche -6 attive, armonie -7,5 dB): verifica, non promessa.
+      doublesBelowDb: pcmRms(doubles) > 0 ? layerGate(args.vocal, doubles, 'doppie').belowDb : undefined,
+      harmoniesBelowDb: pcmRms(harmonies) > 0 ? layerGate(args.vocal, harmonies, 'armonie').belowDb : undefined,
+      sporcheBelowDb: pcmRms(sporche.pcm) > 0 ? layerGate(args.vocal, sporche.pcm, 'sporche').belowDb : undefined,
+      doublesMonoLossDb: pcmRms(doubles) > 0 ? monoPhaseGate(doubles).monoLossDb : undefined,
     },
     warnings, skipped, effectiveSettings, route: routeInfo.route,
   };

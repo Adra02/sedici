@@ -1,5 +1,10 @@
 /**
- * Motore DSP puro di Sedici 2.1.1 — "Studio automatico".
+ * Motore DSP puro di ZENO 2.4.0 — "Studio automatico".
+ * Regole dai rifiuti di Alessandro: lead asciutta davanti, niente
+ * calo/pumping tra sezioni, delay/reverb solo throw nei vuoti,
+ * layer udibili ma non coprenti (doppie -7, sporche -6, armonie
+ * -7,5 dB), scala incerta = cromatico prudente senza armonie
+ * diatoniche, gate anti-drop/mono a pari volume con metriche.
  *
  * Principi (decisioni di Alessandro):
  * - Mix/master (settings.enabled) e Auto-Tune (settings.autotuneEnabled)
@@ -29,7 +34,7 @@ import {
 import { mixPcm, pcmDuration, type Pcm } from './audio';
 import { buildTimeline, nearestTimelineBar, timelineBarAt, type SongTimeline } from './attacks';
 import { activeAlignmentBars } from './alignment';
-import { monoPhaseGate, pcmRmsDb, scaleGate } from './qualityGate';
+import { activeRmsDb, monoPhaseGate, pcmRmsDb, scaleGate } from './qualityGate';
 
 export type DetectedKey = {
   root: number; scale: StudioScale; label: string; confidence: number;
@@ -344,7 +349,27 @@ export function detectKey(args: {
   scored.sort((a, b) => b.corr - a.corr);
   const best = scored[0]; const second = scored[1];
   const margin = best.corr - second.corr;
-  const confidence = clamp(0.3 + 0.5 * Math.max(0, best.corr) + 1.2 * margin, 0.05, 0.97);
+  let confidence = clamp(0.3 + 0.5 * Math.max(0, best.corr) + 1.2 * margin, 0.05, 0.92);
+  // Beat e voce devono raccontare la stessa tonalità: se i loro chroma
+  // scelgono radici diverse (classico: 808 sulla quinta, voce sulla
+  // tonica) la scala NON è verificata, anche se il chroma unito sembra
+  // convinto. Penalità forte → scaleGate la tratta da incerta.
+  if (beatChroma && voiceChromas.length) {
+    const bestOf = (c: Float64Array) => {
+      let root = 0; let score = -Infinity;
+      for (let r = 0; r < 12; r++) {
+        const s = Math.max(correlation(c, PROFILE_MAJOR, r), correlation(c, PROFILE_MINOR, r));
+        if (s > score) { score = s; root = r; }
+      }
+      return root;
+    };
+    const voiceChroma = new Float64Array(12);
+    for (const c of voiceChromas) for (let i = 0; i < 12; i++) voiceChroma[i] += c[i] / voiceChromas.length;
+    const beatRoot = bestOf(beatChroma); const voiceRoot = bestOf(voiceChroma);
+    const rootGap = Math.min((beatRoot - voiceRoot + 12) % 12, (voiceRoot - beatRoot + 12) % 12);
+    if (rootGap > 0 && rootGap !== 3) confidence *= 0.62; // 3 = relativa magg/min, tollerata
+    else if (rootGap === 3) confidence *= 0.85;
+  }
   if (best.corr < 0.3 || confidence < 0.45) return conservative(Math.min(confidence, 0.4));
   return {
     root: best.root, scale: best.scale, label: keyLabel(best.root, best.scale),
@@ -405,6 +430,35 @@ export function analyzePitchTrack(mono: Float32Array, sampleRate: number): Pitch
   const factor = Math.max(1, Math.round(sampleRate / 14000));
   const y = decimate(mono, factor);
   const dsr = sampleRate / factor;
+  // Highpass 2 poli ~150 Hz SOLO per l'analisi: nelle demo vere il
+  // 50-68% dell'energia sta sotto i 120 Hz (808/kick/bleed nello stem
+  // voce). Senza, YIN insegue il basso e corregge la voce sulla nota
+  // del beat. La voce cantata/rap sta sopra: il filtro non la tocca.
+  {
+    const a = Math.exp(-2 * Math.PI * 150 / dsr);
+    let prevIn = 0; let prevOut = 0; let prevIn2 = 0; let prevOut2 = 0;
+    for (let i = 0; i < y.length; i++) {
+      const hp = a * (prevOut + y[i] - prevIn); prevIn = y[i]; prevOut = hp;
+      const hp2 = a * (prevOut2 + hp - prevIn2); prevIn2 = hp; prevOut2 = hp2;
+      y[i] = hp2;
+    }
+  }
+  // Livello attivo di riferimento: la confidenza si giudica rispetto
+  // alla voce presente nel file, non a una soglia assoluta. Uno stem
+  // separato debole (-35 dB RMS) è voce vera, non "segnale debolissimo".
+  const hopDs0 = hop / factor;
+  const levelWindows: number[] = [];
+  for (let f = 0; f < frames; f += 5) {
+    const c = Math.round(f * hopDs0); const half = Math.round(dsr * 0.025);
+    let e = 0; let n = 0;
+    for (let i = Math.max(0, c - half); i < Math.min(y.length, c + half); i++) { e += y[i] * y[i]; n++; }
+    if (n) levelWindows.push(Math.sqrt(e / n));
+  }
+  levelWindows.sort((x, z) => x - z);
+  const activeLevel = levelWindows.length
+    ? levelWindows[Math.min(levelWindows.length - 1, Math.floor(levelWindows.length * 0.85))] : 0;
+  const noiseLevel = levelWindows.length
+    ? levelWindows[Math.floor(levelWindows.length * 0.15)] : 0;
   const hopDs = hop / factor;
   const W = dsr >= 13000 ? 512 : dsr >= 9000 ? 384 : 256;
   const minTau = Math.max(2, Math.floor(dsr / 900));
@@ -422,7 +476,8 @@ export function analyzePitchTrack(mono: Float32Array, sampleRate: number): Pitch
     for (let i = r0; i < r1; i++) e += y[i] * y[i];
     const frameRms = Math.sqrt(e / (r1 - r0));
     rms[f] = frameRms;
-    if (frameRms < 0.0008) continue; // silenzio: confidenza 0
+    // Silenzio vero o molto sotto il livello attivo del file: niente nota.
+    if (frameRms < 0.00025 || (activeLevel > 0 && frameRms < activeLevel * 0.035)) continue;
 
     const start = clamp(Math.round(center - W / 2), 0, y.length - W - maxTau - 2);
     cmnd[0] = 1;
@@ -449,10 +504,24 @@ export function analyzePitchTrack(mono: Float32Array, sampleRate: number): Pitch
     for (let t = minTau; t <= maxTau; t++)
       if (cmnd[t] < globalMin) { globalMin = cmnd[t]; globalTau = t; }
     if (tau < 0) tau = globalTau;
+    // Anti-ottava-sopra, prudente: in un segnale periodico pulito anche
+    // 2*tau è un minimo profondo, quindi si raddoppia SOLO se il minimo
+    // a tau è mediocre e quello a 2*tau è molto più profondo (caso
+    // fondamentale debole / seconda armonica dominante).
+    while (tau * 2 <= maxTau && cmnd[tau] > 0.05
+      && cmnd[tau * 2] < 0.12 && cmnd[tau * 2] < cmnd[tau] * 0.55) tau *= 2;
     const depth = cmnd[tau];
     let conf = clamp(1 - depth, 0, 1);
-    // Segnali debolissimi: meno fiducia anche se periodici.
-    conf *= clamp((linToDb(frameRms) + 55) / 25, 0.2, 1);
+    // Fiducia dal rapporto col livello attivo/noise del file, non dal
+    // livello assoluto: stem debole ma pulito = confidenza piena;
+    // frame vicino al noise floor = consonante/respiro, poca fiducia.
+    // Solo se il file ha davvero pause (noise << attivo): in un file
+    // tutto voce il percentile basso È voce, non rumore.
+    if (activeLevel > 0 && noiseLevel < activeLevel * 0.35) {
+      const snr = frameRms / Math.max(noiseLevel, 1e-6);
+      conf *= clamp(0.35 + 0.65 * clamp(Math.log2(Math.max(snr, 1)) / 3, 0, 1), 0.35, 1);
+    }
+    if (activeLevel > 0) conf *= clamp(frameRms / (activeLevel * 0.22), 0.45, 1);
     confidence[f] = conf;
     if (conf < 0.5 || depth > 0.45) continue; // non intonato: frequenza 0
     const a = cmnd[tau - 1]; const b = cmnd[tau]; const c = cmnd[tau + 1];
@@ -528,11 +597,15 @@ export function segmentNotes(
     for (let g = run.from; g <= run.to; g++) {
       if (!voiced(g)) continue;
       const m = midiAt(g);
-      if (values.length >= 4) {
+      if (values.length >= 3) {
         const med = median(values.slice(-24));
-        if (Math.abs(m - med) > 0.8) {
+        const jump = Math.abs(m - med);
+        if (jump > 0.8) {
           if (candidateCount === 0) candidateStart = g;
-          if (++candidateCount >= 3) {
+          // Rap veloce: sillabe da 60-100 ms sono note vere. Un salto
+          // netto (>1,4 semitoni) basta confermarlo 20 ms; un salto
+          // piccolo chiede 30 ms per non spezzare il vibrato.
+          if (++candidateCount >= (jump > 1.4 ? 2 : 3)) {
             pieces.push({ from: start, to: candidateStart - 1 });
             start = candidateStart;
             values.length = 0;
@@ -562,10 +635,12 @@ export function segmentNotes(
   let segments = pieces.map(toSegment).filter((s): s is NoteSegment => !!s);
   // Note brevissime: fuse col vicino se stessa altezza, altrimenti scartate.
   segments = segments.filter((s, i) => {
-    if (s.end - s.start >= 0.06) return true;
+    if (s.end - s.start >= 0.05) return true;
     const prev = segments[i - 1]; const next = segments[i + 1];
     const near = [prev, next].some(o => o && Math.abs(o.medianMidi - s.medianMidi) < 0.7);
-    return near && s.end - s.start >= 0.04;
+    // Nota breve ma con pitch molto sicuro: è una sillaba rap, non un
+    // errore di tracking. Si corregge con cap ridotto (vedi autotune).
+    return (near || s.confidence >= 0.82) && s.end - s.start >= 0.03;
   });
   // Fusione di note adiacenti con stesso target e altezza simile.
   const merged: NoteSegment[] = [];
@@ -667,8 +742,26 @@ export function autotunePcm(pcm: Pcm, args: {
       const localAmount = clamp01(args.amountAt?.((f + 0.5) * hopSec, args.sectionAt?.((f + 0.5) * hopSec) ?? '') ?? amount);
       const base = (harmonyTarget - seg.medianMidi) * localAmount;
       const expr = (seg.medianMidi - frameMidi) * localAmount * flatten;
-      desired[f] = clamp(base + expr, args.harmonySteps ? -12 : -2, args.harmonySteps ? 12 : 2);
-      maskFrame[f] = 1;
+      // Cap per nota: una sillaba breve o incerta non va trascinata di
+      // 1-2 semitoni (warble/robot). Nota lunga e sicura: correzione
+      // forte piena, come chiesto. Le armonie restano libere.
+      const segDur = seg.end - seg.start;
+      const cap = args.harmonySteps ? 12
+        : segDur < 0.07 || seg.confidence < 0.68 ? 0.65
+        : segDur < 0.13 ? 1.1 : 2;
+      desired[f] = clamp(base + expr, -cap, cap);
+      // Nota già intonata (correzione <4 cent): maschera spenta, campioni
+      // identici. Resintetizzare col PSOLA una nota giusta la rende solo
+      // più vuota/faseggiante — e rende sicuro ri-passare sui layer.
+      maskFrame[f] = Math.abs(desired[f]) > 0.04 ? 1 : 0;
+    }
+    // Protezione attacco: i primi ~20 ms di nota (consonante + onset
+    // vocale) restano in gran parte dry; la correzione entra subito
+    // dopo. Senza, il PSOLA spalma il transiente e le parole si
+    // impastano. Le armonie non hanno consonanti da proteggere.
+    if (!args.harmonySteps) {
+      if (maskFrame[f0] > 0) maskFrame[f0] = Math.min(maskFrame[f0], 0.3);
+      if (f0 + 1 <= f1 && maskFrame[f0 + 1] > 0) maskFrame[f0 + 1] = Math.min(maskFrame[f0 + 1], 0.75);
     }
   }
   const analysis: Omit<StudioAnalysis, 'key'> = {
@@ -679,14 +772,40 @@ export function autotunePcm(pcm: Pcm, args: {
   if (amount <= 0 || !frames || !maskFrame.some(v => v > 0))
     return { pcm: clonePcm(pcm), analysis };
 
-  // Curva musicale: attacco esponenziale (speed), ritorno morbido a zero.
+  // Hold nei micro-gap: tra sillabe (consonanti 30-120 ms) la correzione
+  // NON deve decadere a zero e ri-attaccare a ogni vocale: è il wobble
+  // "autotune che fa schifo". Si tiene l'ultimo valore e si transita
+  // nota→nota; decade solo in pause vere (>150 ms senza maschera).
+  const held = new Float32Array(desired);
+  {
+    let lastMasked = -1; let lastValue = 0;
+    for (let f = 0; f < totalFrames; f++) {
+      if (maskFrame[f] > 0) { lastMasked = f; lastValue = desired[f]; }
+      else if (lastMasked >= 0 && f - lastMasked <= 15) held[f] = lastValue;
+    }
+    // Anche prima della prima nota di un tratto: niente attacco da zero
+    // a metà parola se il gap precedente è breve.
+    let nextMasked = -1; let nextValue = 0;
+    for (let f = totalFrames - 1; f >= 0; f--) {
+      if (maskFrame[f] > 0) { nextMasked = f; nextValue = desired[f]; }
+      else if (nextMasked >= 0 && nextMasked - f <= 15 && held[f] === 0) held[f] = nextValue;
+    }
+  }
+  // Curva musicale: attacco esponenziale (speed), ritorno morbido a zero
+  // solo fuori dai tratti tenuti.
   const tauFor = (sp: number) => 0.16 * (0.012 / 0.16) ** clamp01(sp);
   const correction = new Float32Array(totalFrames);
   let c = 0;
   for (let f = 0; f < totalFrames; f++) {
-    const tau = desired[f] !== 0 ? tauFor(args.speedAt?.((f + 0.5) * hopSec, args.sectionAt?.((f + 0.5) * hopSec) ?? '') ?? speed) : 0.06;
+    const sp = args.speedAt?.((f + 0.5) * hopSec, args.sectionAt?.((f + 0.5) * hopSec) ?? '') ?? speed;
+    // Salto nota→nota netto: transizione più rapida del tau generico,
+    // altrimenti la prima metà della nota nuova è ancora sulla vecchia.
+    const jump = Math.abs(held[f] - c);
+    const tau = held[f] !== 0
+      ? Math.min(tauFor(sp), jump > 0.6 ? 0.014 : jump > 0.3 ? 0.022 : 1)
+      : 0.09;
     const alpha = 1 - Math.exp(-hopSec / tau);
-    c += (desired[f] - c) * alpha;
+    c += (held[f] - c) * alpha;
     correction[f] = c;
   }
 
@@ -785,12 +904,41 @@ export function autotunePcm(pcm: Pcm, args: {
       }
       pos += Math.max(sr / 1400, period / ratio);
     }
+    // Compensazione di livello del PSOLA (anti-drop): l'OLA con grani
+    // non perfettamente in fase perde o guadagna energia a seconda del
+    // rapporto di pitch. Si pareggia l'RMS wet/dry su finestre ~25 ms
+    // con gain lento e limitato (±~3 dB): la nota corretta resta allo
+    // stesso volume della nota originale, sezione per sezione.
+    const wetGain = new Float32Array(weight.length).fill(1);
+    {
+      const win = Math.max(64, Math.round(sr * 0.025));
+      const gains: number[] = [];
+      for (let a = 0; a < weight.length; a += win) {
+        let dryE = 0; let wetE = 0;
+        for (let p = a; p < Math.min(weight.length, a + win); p++) {
+          if (weight[p] < 0.12) continue;
+          for (let ch = 0; ch < wet.length; ch++) {
+            const d = pcm.channels[ch][runStart + p];
+            const w = wet[ch][p] / weight[p];
+            dryE += d * d; wetE += w * w;
+          }
+        }
+        gains.push(dryE > 1e-9 && wetE > 1e-9
+          ? clamp(Math.sqrt(dryE / wetE), 0.72, 1.42) : 1);
+      }
+      for (let p = 0; p < weight.length; p++) {
+        const pos = p / win - 0.5;
+        const g0 = clamp(Math.floor(pos), 0, gains.length - 1);
+        const g1 = Math.min(gains.length - 1, g0 + 1);
+        wetGain[p] = lerp(gains[g0] ?? 1, gains[g1] ?? 1, clamp01(pos - g0));
+      }
+    }
     for (let p = 0; p < weight.length; p++) {
       const m = mask[runStart + p];
       if (m <= 0 || weight[p] < 0.12) continue;
       for (let ch = 0; ch < out.channels.length; ch++) {
         const dry = pcm.channels[ch][runStart + p];
-        out.channels[ch][runStart + p] = dry * (1 - m) + (wet[ch][p] / weight[p]) * m;
+        out.channels[ch][runStart + p] = dry * (1 - m) + (wet[ch][p] / weight[p]) * wetGain[p] * m;
       }
     }
     i = j;
@@ -827,47 +975,51 @@ export function trackChainParams(
 
   type Base = Record<string, number>;
   const bases: Record<TrackKind, Base> = {
+    // Lead asciutta e davanti: quasi niente doubler/delay/reverb
+    // continui (i valori delay/reverb qui sono livelli di THROW, aperti
+    // solo nei vuoti — vedi processVoiceClip). EQ contenuta: presenza
+    // + aria + saturazione + master sommati rendevano la voce aspra.
     'Voce principale': {
-      gateThresholdDb: -42, gateRangeDb: 18, highpassHz: 75, lowShelfDb: -1,
-      mudCutDb: -2.5, presenceDb: 2.6, airDb: 2.2, deesserAmount: 0.45,
-      compThresholdDb: -18, compRatio: 3, compMakeupDb: 3.5, saturation: 0.1,
-      doublerMix: 0.07, width: 0.28, delayMix: 0.045, delayFeedback: 0.2,
-      reverbMix: 0.07, reverbDecaySec: 1.2, gainDb: 0,
+      gateThresholdDb: -42, gateRangeDb: 12, highpassHz: 75, lowShelfDb: -0.8,
+      mudCutDb: -2, presenceDb: 1.8, airDb: 1.2, deesserAmount: 0.35,
+      compThresholdDb: -18, compRatio: 2.6, compMakeupDb: 2.2, saturation: 0.07,
+      doublerMix: 0.025, width: 0.2, delayMix: 0.3, delayFeedback: 0.32,
+      reverbMix: 0.2, reverbDecaySec: 1.1, gainDb: 0,
     },
     Doppia: {
-      gateThresholdDb: -40, gateRangeDb: 20, highpassHz: 90, lowShelfDb: -2,
-      mudCutDb: -3, presenceDb: 1.2, airDb: 1.4, deesserAmount: 0.4,
-      compThresholdDb: -19, compRatio: 3.5, compMakeupDb: 3, saturation: 0.08,
-      doublerMix: 0.22, width: 0.72, delayMix: 0.035, delayFeedback: 0.18,
-      reverbMix: 0.09, reverbDecaySec: 1.3, gainDb: -7,
+      gateThresholdDb: -40, gateRangeDb: 14, highpassHz: 150, lowShelfDb: -2,
+      mudCutDb: -3, presenceDb: 0.8, airDb: 0.8, deesserAmount: 0.35,
+      compThresholdDb: -19, compRatio: 3, compMakeupDb: 2, saturation: 0.05,
+      doublerMix: 0.16, width: 0.66, delayMix: 0.05, delayFeedback: 0.2,
+      reverbMix: 0.07, reverbDecaySec: 1.2, gainDb: -7,
     },
     Sporche: {
-      gateThresholdDb: -38, gateRangeDb: 22, highpassHz: 100, lowShelfDb: -2.5,
-      mudCutDb: -2, presenceDb: 3.2, airDb: 2.4, deesserAmount: 0.5,
-      compThresholdDb: -17, compRatio: 4, compMakeupDb: 3.5, saturation: 0.2,
-      doublerMix: 0.08, width: 0.62, delayMix: 0.16, delayFeedback: 0.36,
-      reverbMix: 0.13, reverbDecaySec: 1.6, gainDb: -6,
+      gateThresholdDb: -38, gateRangeDb: 14, highpassHz: 220, lowShelfDb: -2.5,
+      mudCutDb: -2, presenceDb: 2.2, airDb: 1.6, deesserAmount: 0.4,
+      compThresholdDb: -17, compRatio: 3.5, compMakeupDb: 2.2, saturation: 0.12,
+      doublerMix: 0.04, width: 0.62, delayMix: 0.2, delayFeedback: 0.34,
+      reverbMix: 0.14, reverbDecaySec: 1.4, gainDb: -6,
     },
     Adlib: {
-      gateThresholdDb: -38, gateRangeDb: 22, highpassHz: 110, lowShelfDb: -3,
-      mudCutDb: -2, presenceDb: 2.8, airDb: 2.8, deesserAmount: 0.45,
-      compThresholdDb: -17, compRatio: 3.5, compMakeupDb: 3, saturation: 0.14,
-      doublerMix: 0.12, width: 0.65, delayMix: 0.2, delayFeedback: 0.36,
-      reverbMix: 0.16, reverbDecaySec: 1.9, gainDb: -5,
+      gateThresholdDb: -38, gateRangeDb: 14, highpassHz: 140, lowShelfDb: -3,
+      mudCutDb: -2, presenceDb: 2, airDb: 1.8, deesserAmount: 0.38,
+      compThresholdDb: -17, compRatio: 3, compMakeupDb: 2, saturation: 0.09,
+      doublerMix: 0.09, width: 0.6, delayMix: 0.34, delayFeedback: 0.36,
+      reverbMix: 0.23, reverbDecaySec: 1.7, gainDb: -5,
     },
     Cori: {
-      gateThresholdDb: -40, gateRangeDb: 18, highpassHz: 85, lowShelfDb: -2,
-      mudCutDb: -3, presenceDb: 1.6, airDb: 2.6, deesserAmount: 0.42,
-      compThresholdDb: -20, compRatio: 4, compMakeupDb: 3, saturation: 0.06,
-      doublerMix: 0.28, width: 0.82, delayMix: 0.06, delayFeedback: 0.2,
-      reverbMix: 0.14, reverbDecaySec: 1.8, gainDb: -7.5,
+      gateThresholdDb: -40, gateRangeDb: 12, highpassHz: 120, lowShelfDb: -2,
+      mudCutDb: -3, presenceDb: 1.1, airDb: 1.6, deesserAmount: 0.36,
+      compThresholdDb: -20, compRatio: 3.5, compMakeupDb: 2, saturation: 0.04,
+      doublerMix: 0.2, width: 0.76, delayMix: 0.06, delayFeedback: 0.2,
+      reverbMix: 0.11, reverbDecaySec: 1.6, gainDb: -7.5,
     },
     'Altra voce': {
-      gateThresholdDb: -41, gateRangeDb: 19, highpassHz: 85, lowShelfDb: -1.5,
-      mudCutDb: -2.5, presenceDb: 2, airDb: 1.8, deesserAmount: 0.42,
-      compThresholdDb: -18, compRatio: 3, compMakeupDb: 3, saturation: 0.08,
-      doublerMix: 0.2, width: 0.5, delayMix: 0.1, delayFeedback: 0.26,
-      reverbMix: 0.16, reverbDecaySec: 1.9, gainDb: -2,
+      gateThresholdDb: -41, gateRangeDb: 13, highpassHz: 95, lowShelfDb: -1.5,
+      mudCutDb: -2.5, presenceDb: 1.5, airDb: 1.2, deesserAmount: 0.36,
+      compThresholdDb: -18, compRatio: 2.6, compMakeupDb: 2, saturation: 0.06,
+      doublerMix: 0.12, width: 0.45, delayMix: 0.09, delayFeedback: 0.26,
+      reverbMix: 0.11, reverbDecaySec: 1.7, gainDb: -2,
     },
   };
   const b = { ...bases[kind] };
@@ -884,11 +1036,14 @@ export function trackChainParams(
     presenceFreqHz: 3800, presenceQ: 0.9,
     airDb: b.airDb * mix, airFreqHz: 11000,
     deesserAmount: clamp01(b.deesserAmount * (0.4 + 0.6 * mix) * presetBoost),
-    deesserFreqHz: 5500,
+    deesserFreqHz: 6200,
     compThresholdDb: b.compThresholdDb,
     compRatio: 1 + (b.compRatio * presetBoost - 1) * (0.3 + 0.7 * mix),
-    compAttackMs: kind === 'Voce principale' ? 18 : 14,
-    compReleaseMs: 140, compKneeDb: 6,
+    // Attacco 10 ms: lascia passare il transiente della consonante;
+    // release 190 ms: niente respiro/pumping tra sillabe.
+    compAttackMs: kind === 'Voce principale' ? 10 : 12,
+    compReleaseMs: 190, compKneeDb: 8,
+    compMaxGrDb: kind === 'Voce principale' ? 6 : 7,
     compMakeupDb: b.compMakeupDb * mix,
     saturation: clamp01(b.saturation * (0.3 + 0.7 * mix) * presetBoost),
     doublerMix: clamp01(b.doublerMix * (0.25 + 1.1 * space) * (chorus ? 1.35 : 1)),
@@ -898,7 +1053,7 @@ export function trackChainParams(
     delayMix: clamp01(b.delayMix * (0.15 + 1.5 * space) * sectionSpace),
     delayFeedback: clamp(b.delayFeedback * (0.6 + 0.7 * space), 0, 0.62),
     delayDivisionBeats: 0.75, // ottavo puntato sul BPM del progetto
-    delayLowpassHz: 5000,
+    delayLowpassHz: 4200, delayHighpassHz: 380,
     reverbMix: clamp01(b.reverbMix * (0.15 + 1.5 * space) * sectionSpace),
     reverbDecaySec: b.reverbDecaySec * (0.7 + 0.6 * space),
     reverbPredelayMs: kind === 'Voce principale' ? 32 : 24,
@@ -916,13 +1071,12 @@ export function trackChainParams(
       p.mudCutDb -= Math.min(3.5, (analysis.mudRatio - 0.3) * 9) * mix;
     if (analysis.sibilanceRatio > 0.16)
       p.deesserAmount = clamp01(p.deesserAmount + (analysis.sibilanceRatio - 0.16) * 1.6);
-    if (analysis.presenceRatio < 0.08) p.presenceDb += 1.2 * mix;
+    if (analysis.presenceRatio < 0.08) p.presenceDb += 0.8 * mix;
     else if (analysis.presenceRatio > 0.3) p.presenceDb -= 1.4 * mix;
-    if (analysis.airRatio < 0.02) p.airDb += 1 * mix;
+    if (analysis.airRatio < 0.02) p.airDb += 0.6 * mix;
     else if (analysis.airRatio > 0.14) p.airDb -= 1.2 * mix;
-    // Voci registrate piano: recupero moderato, senza inseguire il rumore.
-    if (Number.isFinite(analysis.rmsDb) && analysis.rmsDb < -26)
-      p.gainDb += Math.min(6, (-26 - analysis.rmsDb) * 0.35) * mix;
+    // Niente recupero gain da RMS grezzo qui: il gain staging vero è
+    // sul livello attivo in processVoiceClip (target per tipo traccia).
     if (analysis.peakDb > -3) p.compThresholdDb -= 2;
   }
   for (const k of Object.keys(p)) p[k] = Math.round(p[k] * 1000) / 1000;
@@ -1053,30 +1207,46 @@ function applyDeesser(ch: [Float32Array, Float32Array], sr: number, p: Record<st
   const hi: [Float32Array, Float32Array] = [ch[0].slice(), ch[1].slice()];
   const coeff = biquadCoeffs('highpass', sr, p.deesserFreqHz, 0.707);
   for (const c of hi) { runBiquad(c, coeff); runBiquad(c, coeff); }
-  const decay = envCoef(14, sr); const att = envCoef(1, sr); const rel = envCoef(55, sr);
+  const decay = envCoef(14, sr); const att = envCoef(1.5, sr); const rel = envCoef(70, sr);
   let full = 0; let top = 0; let gain = 1;
   for (let i = 0; i < ch[0].length; i++) {
     full = Math.max(Math.abs(ch[0][i]), Math.abs(ch[1][i]), full * decay);
     top = Math.max(Math.abs(hi[0][i]), Math.abs(hi[1][i]), top * decay);
-    const sibilant = top > 0.008 && top > full * 0.38;
-    const target = sibilant ? 1 - 0.78 * p.deesserAmount : 1;
+    // Soglia relativa più severa e riduzione max ~5 dB sulla sola banda
+    // alta: il de-esser non deve lisciare via le consonanti (parole
+    // impastate) né inseguire ogni "s" normale.
+    const sibilant = top > 0.006 && top > full * 0.46;
+    const target = sibilant ? 1 - 0.55 * p.deesserAmount : 1;
     gain = target + (target < gain ? att : rel) * (gain - target);
     ch[0][i] -= (1 - gain) * hi[0][i];
     ch[1][i] -= (1 - gain) * hi[1][i];
   }
 }
 
-/** Compressore stereo collegato con ginocchio morbido e makeup. */
+/**
+ * Compressore stereo collegato con ginocchio morbido e makeup.
+ * Detector con highpass ~130 Hz: nelle demo vere il grosso dell'energia
+ * è 808/kick sotto i 120 Hz — un detector full-band pompa la voce a
+ * ogni colpo di basso (veto anti-drop). Gain reduction limitata
+ * (maxGrDb) e gain smussato separatamente dall'envelope: niente
+ * distorsione da modulazione campione-per-campione.
+ */
 function applyCompressor(
   ch: [Float32Array, Float32Array], sr: number,
   thresholdDb: number, ratio: number, attackMs: number, releaseMs: number,
-  kneeDb: number, makeupDb: number,
+  kneeDb: number, makeupDb: number, maxGrDb = 7,
 ): void {
   const att = envCoef(attackMs, sr); const rel = envCoef(releaseMs, sr);
+  const gainAtt = envCoef(Math.max(2, attackMs * 0.6), sr);
+  const gainRel = envCoef(releaseMs, sr);
   const makeup = dbToLin(makeupDb);
-  let env = 0;
+  const hpA = Math.exp(-2 * Math.PI * 130 / sr);
+  let env = 0; let grDb = 0; let hpPrevIn = 0; let hpPrevOut = 0;
   for (let i = 0; i < ch[0].length; i++) {
-    const peak = Math.max(Math.abs(ch[0][i]), Math.abs(ch[1][i]));
+    const monoIn = (ch[0][i] + ch[1][i]) / 2;
+    const hp = hpA * (hpPrevOut + monoIn - hpPrevIn);
+    hpPrevIn = monoIn; hpPrevOut = hp;
+    const peak = Math.max(Math.abs(hp), Math.abs(ch[0][i] - ch[1][i]) / 2);
     env = peak + (peak > env ? att : rel) * (env - peak);
     const levelDb = linToDb(Math.max(env, 1e-9));
     const over = levelDb - thresholdDb;
@@ -1084,19 +1254,25 @@ function applyCompressor(
     if (over > kneeDb / 2) reductionDb = over * (1 - 1 / ratio);
     else if (over > -kneeDb / 2)
       reductionDb = ((over + kneeDb / 2) ** 2 / (2 * kneeDb)) * (1 - 1 / ratio);
-    const gain = dbToLin(-reductionDb) * makeup;
+    reductionDb = Math.min(reductionDb, maxGrDb);
+    grDb = reductionDb + (reductionDb > grDb ? gainAtt : gainRel) * (grDb - reductionDb);
+    const gain = dbToLin(-grDb) * makeup;
     ch[0][i] *= gain; ch[1][i] *= gain;
   }
 }
 
-/** Saturazione leggera tanh con compensazione di livello. */
+/** Saturazione leggera tanh con compensazione di livello a piccolo segnale. */
 function applySaturation(ch: [Float32Array, Float32Array], amount: number): void {
   if (amount <= 0.01) return;
-  const k = 1 + amount * 2.2;
+  const k = 1 + amount * 1.8;
   const norm = Math.tanh(k);
+  const blend = 0.2 + 0.45 * amount;
+  // Senza compensazione la saturazione alzava il livello ~+1 dB e
+  // spingeva tutto nel limiter: qui il guadagno a piccolo segnale è 1.
+  const smallGain = (1 - blend) + blend * (k / norm);
   for (const c of ch)
     for (let i = 0; i < c.length; i++)
-      c[i] = lerp(c[i], Math.tanh(k * c[i]) / norm, 0.25 + 0.55 * amount);
+      c[i] = lerp(c[i], Math.tanh(k * c[i]) / norm, blend) / smallGain;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1163,7 +1339,7 @@ export function processVoiceClip(args: {
   const tuneAmount = manualTouched('tuneAmount', manualTune, 0.92)
     && (!generatedKind || track.manual?.locked || track.manual?.touched?.includes('tuneAmount'))
     ? manualTune! : settings.tuneAmount;
-  const uncertainScale = scaleGate(args.key).uncertain && !generatedKind;
+  const uncertainScale = scaleGate(args.key).uncertain;
   const effectiveKey: DetectedKey = uncertainScale
     ? { ...args.key, scale: 'cromatica', label: `${args.key.label} · incerta, non forzata` }
     : args.key;
@@ -1172,12 +1348,12 @@ export function processVoiceClip(args: {
     ? { pcm: extracted, analysis: { notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 } }
     : autotunePcm(extracted, {
       key: effectiveKey,
-      amount: manualTuneWins ? tuneAmount : Math.max(tuneAmount, settings.preset === 'naturale' ? 0.82 : 0.92),
+      // Amount/speed scelti da preset/slider, uguali ovunque è acceso:
+      // niente floor nascosto che annulla uno slider abbassato e niente
+      // boost automatico nel ritornello. Forte = preset professionale/
+      // trap (0,92-1,0), applicato nota per nota solo nelle zone scelte.
+      amount: tuneAmount,
       speed: settings.tuneSpeed,
-      amountAt: manualTuneWins ? undefined : (_t, section) => isChorusSection(section)
-        ? 1 : Math.max(tuneAmount, settings.preset === 'naturale' ? 0.82 : 0.92),
-      speedAt: (_t, section) => isChorusSection(section)
-        ? Math.max(settings.tuneSpeed, 0.98) : Math.max(settings.tuneSpeed, 0.82),
       sectionAt, autotuneAt, trackKind: track.kind,
     });
 
@@ -1265,6 +1441,33 @@ export function processVoiceClip(args: {
       p.doublerMix = clamp01(base.doublerMix * (0.25 + 1.5 * (m.width ?? 0.5)));
     }
   }
+  // Gain staging sul livello ATTIVO (top finestre, non RMS con silenzi):
+  // ogni tipo traccia arriva alla catena al suo target — lead davanti
+  // a -19 dB attivi, doppie -7 sotto, sporche -6, armonie -7,5 — così
+  // gate/compressore lavorano sempre nella stessa zona e la voce non
+  // resta sepolta sotto il beat solo perché lo stem era debole (o non
+  // viene schiacciata perché era hot). Il volume traccia resta dopo.
+  const stagingTargets: Record<TrackKind, number> = {
+    'Voce principale': -19, Doppia: -26, Sporche: -25,
+    Adlib: -24, Cori: -26.5, 'Altra voce': -21,
+  };
+  let stagingGainDb = 0;
+  if (prod.mix || generatedKind || adlibBoost) {
+    const activeDb = activeRmsDb(extracted);
+    if (Number.isFinite(activeDb)) {
+      stagingGainDb = clamp(stagingTargets[track.kind] - activeDb,
+        -9, track.kind === 'Sporche' ? 14 : 12);
+      let peak = 0;
+      for (const c of extracted.channels) for (const v of c) peak = Math.max(peak, Math.abs(v));
+      if (peak > 0 && peak * dbToLin(stagingGainDb) > 0.92)
+        stagingGainDb = Math.min(stagingGainDb, linToDb(0.92 / peak));
+      p.gainDb = stagingGainDb;
+      // Gate adattivo al livello normalizzato: soglia fissa -42 dB
+      // tagliava le frasi piano di uno stem debole (parole che calano).
+      if (p.gateRangeDb > 0)
+        p.gateThresholdDb = clamp(stagingTargets[track.kind] - 24, -56, -34);
+    }
+  }
   const chainActive = p.gateRangeDb > 0 || p.deesserAmount > 0 || p.highpassHz > 35
     || Math.abs(p.lowShelfDb) > 0.01 || Math.abs(p.mudCutDb) > 0.01
     || Math.abs(p.presenceDb) > 0.01 || Math.abs(p.airDb) > 0.01
@@ -1283,13 +1486,19 @@ export function processVoiceClip(args: {
   const totalFrames = frames + Math.round(tail * sr);
   const dry = stereoOf(tuned.pcm, frames);
 
-  // Catena dry: gate → HPF → de-esser → EQ → compressore → saturazione.
+  // Pre-gain di staging: gate/compressore vedono il livello normalizzato.
+  if (stagingGainDb !== 0) {
+    const pre = dbToLin(stagingGainDb);
+    for (const c of dry) for (let i = 0; i < c.length; i++) c[i] *= pre;
+  }
+  // Catena dry: gate → HPF → EQ → de-esser → compressore → saturazione.
+  // De-esser DOPO l'EQ di presenza/aria: prima, l'EQ ri-alzava proprio
+  // la sibilanza appena tolta.
   if (p.gateRangeDb > 0) applyGate(dry, sr, p);
   if (p.highpassHz > 20) {
     const hpf = biquadCoeffs('highpass', sr, p.highpassHz, 0.707);
     runBiquad(dry[0], hpf); runBiquad(dry[1], hpf);
   }
-  if (p.deesserAmount > 0) applyDeesser(dry, sr, p);
   const eq: Biquad[] = [
     biquadCoeffs('lowshelf', sr, p.lowShelfHz, 0.707, p.lowShelfDb),
     biquadCoeffs('peaking', sr, p.mudFreqHz, p.mudQ, p.mudCutDb),
@@ -1297,11 +1506,12 @@ export function processVoiceClip(args: {
     biquadCoeffs('highshelf', sr, p.airFreqHz, 0.707, p.airDb),
   ];
   for (const coeff of eq) { runBiquad(dry[0], coeff); runBiquad(dry[1], coeff); }
+  if (p.deesserAmount > 0) applyDeesser(dry, sr, p);
   applyCompressor(dry, sr, p.compThresholdDb, p.compRatio, p.compAttackMs,
-    p.compReleaseMs, p.compKneeDb, p.compMakeupDb);
+    p.compReleaseMs, p.compKneeDb, p.compMakeupDb, p.compMaxGrDb ?? 7);
   applySaturation(dry, p.saturation);
-  const gain = dbToLin(p.gainDb);
-  for (const c of dry) for (let i = 0; i < c.length; i++) c[i] *= gain;
+  const gain = dbToLin(p.gainDb - stagingGainDb);
+  if (gain !== 1) for (const c of dry) for (let i = 0; i < c.length; i++) c[i] *= gain;
 
   const out: [Float32Array, Float32Array] = [new Float32Array(totalFrames), new Float32Array(totalFrames)];
   out[0].set(dry[0]); out[1].set(dry[1]);
@@ -1311,6 +1521,60 @@ export function processVoiceClip(args: {
   const spaceFactor = (section: string) =>
     isChorusSection(section) ? 1.25 : /^(intro|outro)/i.test(section) ? 0.75 : 0.9;
   const baseFactor = spaceFactor(baseSection);
+
+  // THROW: delay/reverb NON continui. Il send si apre solo sull'ultima
+  // parola prima di un vuoto vero (≥0,28 s, fine frase/quartina) e il
+  // return viene duckato quando la voce riprende: niente stanza vuota,
+  // niente code sopra le consonanti, lead asciutta davanti. Uno slider
+  // manuale toccato lascia un floor basso (scelta esplicita dell'utente).
+  const sendEnv = new Float32Array(totalFrames);
+  const returnEnv = new Float32Array(totalFrames).fill(0.22);
+  {
+    const hopS = Math.max(1, Math.round(sr * 0.005));
+    const winCount = Math.ceil(totalFrames / hopS);
+    const winDb = new Float32Array(winCount).fill(-Infinity);
+    for (let w = 0; w < winCount; w++) {
+      const a = w * hopS; const b = Math.min(frames, a + hopS);
+      if (b <= a) continue;
+      let e = 0;
+      for (let i = a; i < b; i++) { const m = (dry[0][i] + dry[1][i]) / 2; e += m * m; }
+      winDb[w] = linToDb(Math.sqrt(e / (b - a)));
+    }
+    const sorted = [...winDb].filter(Number.isFinite).sort((a, b) => a - b);
+    const refDb = sorted.length ? sorted[Math.floor(sorted.length * 0.85)] : -30;
+    const thrDb = Math.max(-54, refDb - 22);
+    const active = Array.from(winDb, v => v >= thrDb);
+    const floor = (manualTouched('delay', m?.delay) || manualTouched('reverb', m?.reverb)) ? 0.3
+      : track.kind === 'Cori' ? 0.12 : 0;
+    sendEnv.fill(floor);
+    let w = 0;
+    while (w < winCount) {
+      if (active[w]) { w++; continue; }
+      let end = w;
+      while (end < winCount && !active[end]) end++;
+      const gapSec = (end - w) * hopS / sr;
+      const hadVoiceBefore = w > 0 && active.slice(0, w).some(Boolean);
+      if (hadVoiceBefore && gapSec >= 0.28) {
+        // Apri il send sull'ultima parola (lookahead 170 ms) e chiudilo
+        // prima che la voce riprenda; return pieno solo nel vuoto.
+        const openStart = Math.max(0, w * hopS - Math.round(sr * 0.17));
+        const gapStart = w * hopS;
+        const gapEnd = Math.min(totalFrames, end * hopS);
+        for (let i = openStart; i < gapEnd; i++) {
+          const ramp = i < gapStart
+            ? smoothstep((i - openStart) / Math.max(1, gapStart - openStart)) : 1;
+          const close = clamp01((gapEnd - i) / Math.max(1, sr * 0.04));
+          sendEnv[i] = Math.max(sendEnv[i], ramp * Math.min(1, close + 0.15));
+        }
+        for (let i = gapStart; i < gapEnd; i++) {
+          const fadeIn = clamp01((i - gapStart) / Math.max(1, sr * 0.03));
+          const fadeOut = clamp01((gapEnd - i) / Math.max(1, sr * 0.06));
+          returnEnv[i] = Math.max(returnEnv[i], 0.22 + 0.78 * Math.min(fadeIn, fadeOut));
+        }
+      }
+      w = end;
+    }
+  }
 
   // Doubler modulato incrociato: larghezza senza spostare il centro.
   if (p.doublerMix > 0.01) {
@@ -1343,21 +1607,28 @@ export function processVoiceClip(args: {
     const bufL = new Float32Array(delaySamples);
     const bufR = new Float32Array(delaySamples);
     const lpCoef = 1 - Math.exp((-2 * Math.PI * p.delayLowpassHz) / sr);
+    const hpA = Math.exp(-2 * Math.PI * (p.delayHighpassHz ?? 380) / sr);
+    const feedback = Math.min(p.delayFeedback, 0.38);
     let idx = 0; let lpL = 0; let lpR = 0; let modGain = 1;
+    let hpInL = 0; let hpOutL = 0; let hpInR = 0; let hpOutR = 0;
     const modCoef = envCoef(60, sr);
     for (let i = 0; i < totalFrames; i++) {
       if ((i & 1023) === 0) {
         const target = spaceFactor(sectionAt(Math.min(i / sr, clip.duration))) / baseFactor;
         modGain = target + modCoef ** 1024 * (modGain - target);
       }
-      const inL = i < frames ? dry[0][i] : 0;
-      const inR = i < frames ? dry[1][i] : 0;
+      // Ingresso filtrato (HP 380 + LP nel loop): il throw è una coda
+      // telefonica nel vuoto, non una seconda voce piena che fa guerra.
+      const rawL = i < frames ? dry[0][i] * sendEnv[i] : 0;
+      const rawR = i < frames ? dry[1][i] * sendEnv[i] : 0;
+      const inL = hpA * (hpOutL + rawL - hpInL); hpInL = rawL; hpOutL = inL;
+      const inR = hpA * (hpOutR + rawR - hpInR); hpInR = rawR; hpOutR = inR;
       const wetL = bufL[idx]; const wetR = bufR[idx];
       lpL += lpCoef * (wetR - lpL); // feedback incrociato = ping-pong
       lpR += lpCoef * (wetL - lpR);
-      bufL[idx] = inL + lpL * p.delayFeedback;
-      bufR[idx] = inR + lpR * p.delayFeedback;
-      const mixAmt = p.delayMix * modGain;
+      bufL[idx] = inL + lpL * feedback;
+      bufR[idx] = inR + lpR * feedback;
+      const mixAmt = p.delayMix * modGain * returnEnv[i];
       out[0][i] += mixAmt * wetL;
       out[1][i] += mixAmt * wetR;
       idx = (idx + 1) % delaySamples;
@@ -1393,7 +1664,7 @@ export function processVoiceClip(args: {
       }
       const srcIdx = i - predelay;
       for (let ch = 0; ch < 2; ch++) {
-        const input = srcIdx >= 0 && srcIdx < frames ? dry[ch][srcIdx] * 0.28 : 0;
+        const input = srcIdx >= 0 && srcIdx < frames ? dry[ch][srcIdx] * sendEnv[srcIdx] * 0.45 : 0;
         let wet = 0;
         for (const comb of chans[ch].combs) {
           const y = comb.buf[comb.idx];
@@ -1410,7 +1681,7 @@ export function processVoiceClip(args: {
           ap.idx = (ap.idx + 1) % ap.buf.length;
           wet = y;
         }
-        out[ch][i] += p.reverbMix * modGain * wet;
+        out[ch][i] += p.reverbMix * modGain * returnEnv[i] * wet;
       }
     }
   }
@@ -1526,7 +1797,7 @@ function applyLimiter(ch: [Float32Array, Float32Array], sr: number, ceilingDb: n
   const n = ch[0].length;
   if (!n) return;
   const ceiling = dbToLin(ceilingDb);
-  const look = Math.max(1, Math.round(sr * 0.005));
+  const look = Math.max(1, Math.round(sr * 0.008));
   const need = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const peak = Math.max(Math.abs(ch[0][i]), Math.abs(ch[1][i]));
@@ -1543,7 +1814,9 @@ function applyLimiter(ch: [Float32Array, Float32Array], sr: number, ceilingDb: n
   }
   const attackStep = 1 / look;
   for (let i = n - 2; i >= 0; i--) gain[i] = Math.min(gain[i], gain[i + 1] + attackStep);
-  const releaseStep = 1 / (0.09 * sr);
+  // Release lenta (160 ms a fondo scala): a 90 ms il gain risaliva tra
+  // un colpo di kick e l'altro = pumping udibile sulla voce.
+  const releaseStep = 1 / (0.16 * sr);
   for (let i = 1; i < n; i++) gain[i] = Math.min(gain[i], gain[i - 1] + releaseStep);
   for (let i = 0; i < n; i++) { ch[0][i] *= gain[i]; ch[1][i] *= gain[i]; }
 }
@@ -1558,6 +1831,7 @@ export function masterPcm(pcm: Pcm, settings: StudioSettings, inPlace = false): 
   pcm: Pcm;
   before: { lufs: number; truePeakDb: number };
   after: { lufs: number; truePeakDb: number };
+  gainDb: number; limiterGrDb: number; targetLufs: number;
 } {
   const s = normalizeStudioSettings(settings);
   const sr = pcm.sampleRate;
@@ -1565,39 +1839,49 @@ export function masterPcm(pcm: Pcm, settings: StudioSettings, inPlace = false): 
   const beforeM = measureLoudness(pcm);
   const before = { lufs: beforeM.lufs, truePeakDb: beforeM.truePeakDb };
   if (!frames || !Number.isFinite(beforeM.lufs) || beforeM.lufs < -60)
-    return { pcm: clonePcm(pcm), before, after: { ...before } };
+    return { pcm: clonePcm(pcm), before, after: { ...before }, gainDb: 0, limiterGrDb: 0, targetLufs: -14 };
 
   const [l, r] = inPlace && pcm.channels.length >= 2 && pcm.channels[0].length === frames && pcm.channels[1].length === frames ? [pcm.channels[0], pcm.channels[1]] as [Float32Array,Float32Array] : stereoOf(pcm, frames);
   const ch: [Float32Array, Float32Array] = [l, r];
   const mix = s.mixMaster;
   const eq: Biquad[] = [
     biquadCoeffs('highpass', sr, 24, 0.707),
-    biquadCoeffs('lowshelf', sr, 120, 0.707, -0.6 * mix),
-    biquadCoeffs('peaking', sr, 3500, 0.8, 0.7 * mix),
-    biquadCoeffs('highshelf', sr, 11000, 0.707, 0.9 * mix),
+    biquadCoeffs('lowshelf', sr, 120, 0.707, -0.5 * mix),
+    biquadCoeffs('peaking', sr, 3500, 0.8, 0.4 * mix),
+    biquadCoeffs('highshelf', sr, 11000, 0.707, 0.5 * mix),
   ];
   for (const coeff of eq) { runBiquad(ch[0], coeff); runBiquad(ch[1], coeff); }
-  applyCompressor(ch, sr, -16, 1 + 0.7 * mix, 30, 200, 8, 0.8 * mix);
+  // Glue leggera con detector HP (niente pumping da 808) e GR max 2,5 dB.
+  applyCompressor(ch, sr, -16, 1 + 0.55 * mix, 30, 220, 8, 0.5 * mix, 2.5);
 
   const targetLufs = lerp(-16.5, -14, mix);
   const ceilingDb = -1.35; // margine per il true peak: risultato ≈ −1 dBTP
   const current: Pcm = { sampleRate: sr, channels: ch };
   let afterM = measureLoudness(current);
+  let totalGainDb = 0; let limiterGrDb = 0;
   for (let pass = 0; pass < 2; pass++) {
     if (!Number.isFinite(afterM.lufs)) break;
-    const wanted = clamp(targetLufs - afterM.lufs, -9, 11);
+    let wanted = clamp(targetLufs - afterM.lufs, -8, 9);
+    // Budget limiter (anti-drop/pumping): mai più di ~3,5 dB di GR per
+    // inseguire i -14 LUFS. Se il crest del mix non lo permette si
+    // accetta un master un po' più piano ma integro: un calo/pompaggio
+    // è un veto, 1 LUFS in meno no.
+    const peakAfterGainDb = afterM.truePeakDb + wanted;
+    const grNeeded = peakAfterGainDb - ceilingDb;
+    if (grNeeded > 3.5) wanted -= grNeeded - 3.5;
     if (Math.abs(wanted) < 0.15 && afterM.truePeakDb <= -0.95) break;
     const gain = dbToLin(wanted);
     for (const c of ch) for (let i = 0; i < c.length; i++) c[i] *= gain;
+    totalGainDb += wanted;
+    limiterGrDb = Math.max(limiterGrDb, Math.max(0, afterM.truePeakDb + wanted - ceilingDb));
     applyLimiter(ch, sr, ceilingDb);
     afterM = measureLoudness(current);
-    // Se il limiter ha mangiato loudness ma c'è headroom vero, un secondo
-    // passaggio recupera senza superare il ceiling.
     if (afterM.lufs >= targetLufs - 0.4 || afterM.truePeakDb > -1.15) break;
   }
   return {
     pcm: current, before,
     after: { lufs: afterM.lufs, truePeakDb: afterM.truePeakDb },
+    gainDb: totalGainDb, limiterGrDb, targetLufs,
   };
 }
 
@@ -1634,6 +1918,12 @@ export async function renderStudioMix(args: {
   pcm: Pcm; key: DetectedKey; analysis: StudioAnalysis;
   loudness: { before: { lufs: number; truePeakDb: number }; after: { lufs: number; truePeakDb: number } };
   tail: number; warnings?: string[];
+  quality?: {
+    antiDropVeto: boolean; pumpingDb: number; worstSection?: string;
+    worstSectionDeltaDb: number; monoCorrelation: number; monoLossDb: number;
+    beatGainDb: number; masterGainDb: number; limiterGrDb: number;
+    voiceActiveDb: number; beatActiveDb: number;
+  };
 }> {
   const { project, mode, onlyTrackId, signal, onProgress } = args;
   const warnings: string[] = [];
@@ -1861,21 +2151,44 @@ export async function renderStudioMix(args: {
     voiceBus[0].subarray(0, outFrames), voiceBus[1].subarray(0, outFrames),
   ];
 
+  let beatGainDb = 0; let voiceActiveDb = -Infinity; let beatActiveDb = -Infinity;
   if (mode === 'mix') {
     const [gl, gr] = panGains(project.beatPan);
-    const volL = project.beatVolume * gl; const volR = project.beatVolume * gr;
     const beatFrames = Math.min(
       Math.round(duration * sampleRate), beat?.channels[0]?.length ?? 0, outFrames);
     const beatL = beat?.channels[0]; const beatR = beat?.channels[1] ?? beatL;
+    // Bilanciamento voce/beat sul livello attivo: senza, il beat (RMS
+    // continuo, bassi) seppellisce la lead anche se i volumi traccia
+    // sembrano pari. Solo abbassa un beat dominante (max -4,5 dB) o
+    // alza poco un beat debole; il volume utente resta la base.
+    voiceActiveDb = activeRmsDb({ sampleRate, channels: mix });
+    if (beat && settings.enabled && settings.production.mix
+      && Number.isFinite(voiceActiveDb) && voiceActiveDb > -50) {
+      const rawBeatDb = activeRmsDb({
+        sampleRate,
+        channels: [beat.channels[0].subarray(0, beatFrames),
+          (beat.channels[1] ?? beat.channels[0]).subarray(0, beatFrames)],
+      });
+      if (Number.isFinite(rawBeatDb)) {
+        beatActiveDb = rawBeatDb + linToDb(Math.max(project.beatVolume * gl, 1e-9));
+        beatGainDb = clamp((voiceActiveDb - 0.5) - beatActiveDb, -4.5, 2);
+        if (Math.abs(beatGainDb) < 0.4) beatGainDb = 0;
+      }
+    }
+    const beatScale = dbToLin(beatGainDb);
+    const volL = project.beatVolume * gl * beatScale;
+    const volR = project.beatVolume * gr * beatScale;
     if (settings.enabled && settings.production.balanceDucking) {
-      // Ducking leggero del beat sotto la voce: spunta indipendente dal mix.
-      const depth = 0.08 * settings.mixMaster; // anti-drop: ducking quasi rimosso, lead dry intatta
-      const att = envCoef(6, sampleRate); const rel = envCoef(190, sampleRate);
-      let env = 0; let duck = 1; let hpState = 0; let hpPrev = 0; const hpCoef = Math.exp(-2 * Math.PI * 120 / sampleRate);
+      // Ducking contenuto (~1 dB max) con detector HP e soglia relativa
+      // al livello attivo della voce: niente respiro del beat.
+      const depth = 0.12 * settings.mixMaster;
+      const att = envCoef(8, sampleRate); const rel = envCoef(170, sampleRate);
+      const duckFloorDb = Number.isFinite(voiceActiveDb) ? voiceActiveDb - 20 : -42;
+      let env = 0; let duck = 1; let hpState = 0; let hpPrev = 0; const hpCoef = Math.exp(-2 * Math.PI * 150 / sampleRate);
       for (let i = 0; i < beatFrames; i++) {
         const monoVoice = (voiceBus[0][i] + voiceBus[1][i]) / 2; hpState = hpCoef * (hpState + monoVoice - hpPrev); hpPrev = monoVoice; const peak = Math.abs(hpState);
         env = peak + (peak > env ? att : rel) * (env - peak);
-        const amount = clamp((linToDb(Math.max(env, 1e-9)) + 38) / 26, 0, 1);
+        const amount = clamp((linToDb(Math.max(env, 1e-9)) - duckFloorDb) / 18, 0, 1);
         const target = 1 - depth * amount;
         duck = target + (target < duck ? att : rel) * (duck - target);
         mix[0][i] += (beatL?.[i] ?? 0) * volL * duck;
@@ -1892,13 +2205,31 @@ export async function renderStudioMix(args: {
 
   let pcm: Pcm = { sampleRate, channels: mix };
   progress('master', 0.9);
+  // Livelli pre-master per il gate anti-drop a pari volume: si giudica
+  // solo il calo CAUSATO dal processing, non le differenze naturali
+  // tra intro/strofa/ritornello dell'arrangiamento.
+  const sectionRanges = timeline.groups.length
+    ? timeline.groups.map(g => ({ label: g.group.section, start: g.start, end: Math.min(duration, g.end) }))
+      .filter(r => r.end - r.start >= 0.8)
+    : Array.from({ length: Math.max(1, Math.ceil(duration / 8)) }, (_, i) => ({
+      label: `sezione ${i + 1}`, start: i * 8, end: Math.min(duration, (i + 1) * 8),
+    }));
+  const preSectionDb = sectionRanges.map(r => pcmRmsDb(pcm, r.start, r.end));
+  const preWindowDb: { start: number; db: number }[] = [];
+  if (mode === 'mix' && settings.enabled)
+    for (let t = 0; t + 0.5 <= duration; t += 0.5) {
+      const db = pcmRmsDb(pcm, t, t + 0.5);
+      if (db > -42) preWindowDb.push({ start: t, db });
+    }
   let before: { lufs: number; truePeakDb: number };
   let after: { lufs: number; truePeakDb: number };
+  let masterGainDb = 0; let limiterGrDb = 0;
   if (mode !== 'stem' && settings.enabled && settings.production.master) {
     const mastered = masterPcm(pcm, settings, true);
     pcm = mastered.pcm;
     before = mastered.before;
     after = mastered.after;
+    masterGainDb = mastered.gainDb; limiterGrDb = mastered.limiterGrDb;
   } else {
     const beforeM = measureLoudness(pcm);
     before = { lufs: beforeM.lufs, truePeakDb: beforeM.truePeakDb };
@@ -1914,43 +2245,74 @@ export async function renderStudioMix(args: {
       after = { lufs: m.lufs, truePeakDb: m.truePeakDb };
     }
   }
-  // Gate anti-drop/mono: compensa solo cali relativi di sezione con
-  // gain-ride lento (max +2 dB), mai pumping; restringe side se fase/mono boccia.
+  // Gate anti-drop/mono a pari volume vs pre-master. Ride lento solo
+  // sulle sezioni che il processing ha abbassato davvero (max +1,5 dB);
+  // restringe il side se fase/mono boccia, poi ri-limita.
+  let quality: {
+    antiDropVeto: boolean; pumpingDb: number; worstSection?: string;
+    worstSectionDeltaDb: number; monoCorrelation: number; monoLossDb: number;
+    beatGainDb: number; masterGainDb: number; limiterGrDb: number;
+    voiceActiveDb: number; beatActiveDb: number;
+  } | undefined;
   if (mode === 'mix' && settings.enabled) {
-    const ranges = timeline.groups.length
-      ? timeline.groups.map(g => ({ label: g.group.section, start: g.start, end: Math.min(duration, g.end) }))
-      : Array.from({ length: Math.max(1, Math.ceil(duration / 8)) }, (_, i) => ({ label: `sezione ${i + 1}`, start: i * 8, end: Math.min(duration, (i + 1) * 8) }));
-    const deltas = ranges.map(r => pcmRmsDb(pcm, r.start, r.end)).filter(Number.isFinite);
-    if (deltas.length > 1) {
-      const sorted = [...deltas].sort((a, b) => a - b);
-      const medianDb = sorted[Math.floor(sorted.length / 2)];
-      const gains = ranges.map(r => {
-        const level = pcmRmsDb(pcm, r.start, r.end);
-        return Number.isFinite(level) && level > -55 ? clamp(medianDb - level - 0.75, 0, 2) : 0;
-      });
-      if (gains.some(g => g > 0.25)) {
-        for (let i = 0; i < pcm.channels[0].length; i++) {
-          const t = i / sampleRate;
-          let gainDb = 0;
-          ranges.forEach((r, idx) => {
-            const fade = 0.35;
-            const w = clamp01((t - (r.start - fade)) / fade) * clamp01(((r.end + fade) - t) / fade);
-            gainDb = Math.max(gainDb, gains[idx] * w);
-          });
-          const g = dbToLin(gainDb);
-          pcm.channels[0][i] *= g; if (pcm.channels[1]) pcm.channels[1][i] *= g;
-        }
-        applyLimiter([pcm.channels[0], pcm.channels[1] ?? pcm.channels[0]], sampleRate, -1.35);
-        const m = measureLoudness(pcm); after = { lufs: m.lufs, truePeakDb: m.truePeakDb };
-      }
-    }
     if (pcm.channels[1] && monoPhaseGate(pcm).veto) {
       for (let i = 0; i < pcm.channels[0].length; i++) {
         const mid = (pcm.channels[0][i] + pcm.channels[1][i]) / 2;
         const side = (pcm.channels[0][i] - pcm.channels[1][i]) / 2 * 0.65;
         pcm.channels[0][i] = mid + side; pcm.channels[1][i] = mid - side;
       }
+      applyLimiter([pcm.channels[0], pcm.channels[1]], sampleRate, -1.35);
     }
+    const relativeDeltas = () => {
+      const win = preWindowDb.map(w => pcmRmsDb(pcm, w.start, w.start + 0.5) - w.db)
+        .filter(Number.isFinite);
+      const sorted = [...win].sort((a, b) => a - b);
+      const med = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+      const sec = sectionRanges.map((r, i) => ({
+        ...r, deltaDb: pcmRmsDb(pcm, r.start, r.end) - preSectionDb[i] - med,
+      })).filter(r => Number.isFinite(r.deltaDb) && preSectionDb[sectionRanges.indexOf(r)] > -55);
+      const winRel = win.map(d => d - med).sort((a, b) => a - b);
+      const pct = (q: number) => winRel.length
+        ? winRel[Math.min(winRel.length - 1, Math.floor(q * winRel.length))] : 0;
+      return {
+        sec, pumpingDb: winRel.length >= 8 ? pct(0.9) - pct(0.1) : 0,
+        worstWindowDb: winRel[0] ?? 0,
+      };
+    };
+    let rel = relativeDeltas();
+    const gains = rel.sec.map(r => r.deltaDb < -1.25
+      ? clamp(-r.deltaDb - 0.75, 0, 1.5) : 0);
+    if (gains.some(g => g > 0.25)) {
+      for (let i = 0; i < pcm.channels[0].length; i++) {
+        const t = i / sampleRate;
+        let gainDb = 0;
+        rel.sec.forEach((r, idx) => {
+          const fade = 0.5;
+          const w = smoothstep((t - (r.start - fade)) / (2 * fade))
+            * smoothstep(((r.end + fade) - t) / (2 * fade));
+          gainDb = Math.max(gainDb, gains[idx] * w);
+        });
+        if (gainDb > 0) {
+          const g = dbToLin(gainDb);
+          pcm.channels[0][i] *= g; if (pcm.channels[1]) pcm.channels[1][i] *= g;
+        }
+      }
+      applyLimiter([pcm.channels[0], pcm.channels[1] ?? pcm.channels[0]], sampleRate, -1.35);
+      const m = measureLoudness(pcm); after = { lufs: m.lufs, truePeakDb: m.truePeakDb };
+      rel = relativeDeltas();
+    }
+    const worst = rel.sec.reduce((a, r) => r.deltaDb < a.deltaDb ? r : a,
+      rel.sec[0] ?? { label: '', start: 0, end: 0, deltaDb: 0 });
+    const mono = monoPhaseGate(pcm);
+    quality = {
+      antiDropVeto: worst.deltaDb < -1.25 || rel.worstWindowDb < -4 || rel.pumpingDb > 5,
+      pumpingDb: rel.pumpingDb, worstSection: worst.label || undefined,
+      worstSectionDeltaDb: worst.deltaDb,
+      monoCorrelation: mono.correlation, monoLossDb: mono.monoLossDb,
+      beatGainDb, masterGainDb, limiterGrDb, voiceActiveDb, beatActiveDb,
+    };
+    if (quality.antiDropVeto)
+      warnings.push(`Gate anti-drop: sezione ${worst.label} a ${worst.deltaDb.toFixed(1)} dB relativi, pumping ${rel.pumpingDb.toFixed(1)} dB. Controlla in A/B a pari volume.`);
   }
   checkAbort();
   progress('fatto', 1);
@@ -1961,7 +2323,7 @@ export async function renderStudioMix(args: {
       medianCorrectionCents: correctionValues.length ? median(correctionValues) : 0,
       voicedRatio: voicedWeight ? voicedWeighted / voicedWeight : 0,
     },
-    loudness: { before, after }, tail, warnings,
+    loudness: { before, after }, tail, warnings, quality,
   };
 }
 
@@ -1981,7 +2343,7 @@ export function studioCacheKey(args: {
 }): string {
   const p = args.project;
   const payload = JSON.stringify({
-    v: 'zeno-studio-2.2.3-background',
+    v: 'zeno-studio-2.4.0-dsp',
     mode: args.mode, onlyTrackId: args.onlyTrackId ?? null,
     sourceIds: [...args.sourceIds].sort(),
     beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text, beatEdit: p.beatEdit ?? null,

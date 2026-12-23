@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { __setOnlineTransportForTests, onlineConfigured, produceOnline } from './online';
+import { __setOnlineTransportForTests, ackOnlineDownload, onlineConfigured, produceOnline } from './online';
+const bg = vi.hoisted(() => ({
+  watchOnlineJob: vi.fn(async (_options: any) => ({ watching: true, started: true, notificationsGranted: true })),
+  stopOnlineWatch: vi.fn(async (_jobId: string) => true),
+  getOnlineWatchState: vi.fn(async (_jobId?: string): Promise<any> => undefined),
+}));
+vi.mock('./background', () => bg);
 describe('produzione online ZENO',()=>{
   it('server nascosto, niente PIN/password/token nell app, HTTP nativo',()=>{
     expect(onlineConfigured()).toBe(true);
@@ -35,9 +41,123 @@ describe('produzione online ZENO',()=>{
     });
     vi.stubGlobal('localStorage',{getItem:()=>null,setItem:()=>{},removeItem:()=>{}});
     try{
+      bg.watchOnlineJob.mockClear(); bg.stopOnlineWatch.mockClear();
+      bg.getOnlineWatchState.mockImplementation(async () => undefined);
       const done=await produceOnline({file:new File(['123456'],'demo.wav'),settings:{} as any,lyrics:'',keyText:'',onProgress:()=>{}});
       expect(done.jobId).toBe('job-1');expect(creates).toBe(2);
+      // Watcher nativo registrato appena esiste il jobId: titolo dal file,
+      // target remix, URL di stato solo interno (mai nel risultato/UI).
+      expect(bg.watchOnlineJob).toHaveBeenCalledTimes(1);
+      const watchArg=bg.watchOnlineJob.mock.calls[0][0];
+      expect(watchArg.jobId).toBe('job-1'); expect(watchArg.title).toBe('demo');
+      expect(watchArg.target).toEqual({tab:'remix'});
+      expect(watchArg.statusUrl).toMatch(/\/api\/jobs\/job-1$/);
+      expect(JSON.stringify(done)).not.toContain('statusUrl');
+      expect(bg.stopOnlineWatch).not.toHaveBeenCalled();
       expect(calls.filter(c=>String(c[0]).includes('action=chunk')).map(c=>c[2])).toEqual([4,2]);
     }finally{__setOnlineTransportForTests(null);vi.unstubAllGlobals()}
   },15000);
+});
+
+describe('watcher nativo background: notifica sincronizzata senza aprire ZENO',()=>{
+  const stubStorage=()=>vi.stubGlobal('localStorage',{getItem:()=>null,setItem:()=>{},removeItem:()=>{}});
+  it('stato done nativo consumato da JS: scarica subito senza altro giro server',async()=>{
+    bg.watchOnlineJob.mockClear(); bg.stopOnlineWatch.mockClear();
+    bg.getOnlineWatchState.mockImplementation(async (jobId?:string)=>({found:true,jobId,status:'done',phase:'Traccia pronta da scaricare',ratio:1,outputs:{final:true,meta:true},notified:true,updatedAt:123}));
+    const calls:any[]=[];
+    __setOnlineTransportForTests(async(path,init)=>{
+      calls.push([path,init.method]);
+      if(path==='/api/jobs')return{status:201,data:{jobId:'job-2',chunks:1,chunkBytes:99}};
+      if(path.includes('action=chunk'))return{status:200,data:{received:1}};
+      if(path.includes('action=start'))return{status:202,data:{}};
+      return{status:200,data:{id:'job-2',status:'running',ratio:.5,phase:'x',updatedAt:Date.now()}};
+    });
+    stubStorage();
+    try{
+      const done=await produceOnline({file:new File(['123'],'Piano piano.wav'),settings:{} as any,lyrics:'',keyText:'',onProgress:()=>{}});
+      expect(done.state.status).toBe('done'); expect(done.state.outputs?.final).toBe(true);
+      expect(calls.filter(c=>c[1]==='GET')).toEqual([]);
+      expect(bg.watchOnlineJob.mock.calls[0][0].title).toBe('Piano piano');
+    }finally{__setOnlineTransportForTests(null);vi.unstubAllGlobals();bg.getOnlineWatchState.mockImplementation(async()=>undefined)}
+  },15000);
+  it('errore nativo: JS lo riceve, watcher resta per dedupe/ripresa',async()=>{
+    bg.stopOnlineWatch.mockClear();
+    bg.getOnlineWatchState.mockImplementation(async (jobId?:string)=>({found:true,jobId,status:'error',errorKind:'server',error:'Produzione online fallita sul server',notified:true,updatedAt:124}));
+    __setOnlineTransportForTests(async(path)=>{
+      if(path==='/api/jobs')return{status:201,data:{jobId:'job-3',chunks:1,chunkBytes:99}};
+      if(path.includes('action=chunk'))return{status:200,data:{received:1}};
+      if(path.includes('action=start'))return{status:202,data:{}};
+      return{status:200,data:{id:'job-3',status:'running',ratio:.5,phase:'x',updatedAt:Date.now()}};
+    });
+    stubStorage();
+    try{
+      await expect(produceOnline({file:new File(['123'],'demo.wav'),settings:{} as any,lyrics:'',keyText:'',onProgress:()=>{}}))
+        .rejects.toThrow('Produzione online fallita sul server');
+      expect(bg.stopOnlineWatch).not.toHaveBeenCalled();
+    }finally{__setOnlineTransportForTests(null);vi.unstubAllGlobals();bg.getOnlineWatchState.mockImplementation(async()=>undefined)}
+  },15000);
+  it('annulla esplicito rimuove il watcher nativo',async()=>{
+    bg.stopOnlineWatch.mockClear();
+    bg.getOnlineWatchState.mockImplementation(async()=>undefined);
+    const ctrl=new AbortController();
+    __setOnlineTransportForTests(async(path)=>{
+      if(path==='/api/jobs')return{status:201,data:{jobId:'job-4',chunks:1,chunkBytes:99}};
+      ctrl.abort(); throw new Error('Failed to fetch');
+    });
+    stubStorage();
+    try{
+      await expect(produceOnline({file:new File(['123'],'demo.wav'),settings:{} as any,lyrics:'',keyText:'',signal:ctrl.signal,onProgress:()=>{}}))
+        .rejects.toMatchObject({name:'AbortError'});
+      expect(bg.stopOnlineWatch).toHaveBeenCalledWith('job-4');
+    }finally{__setOnlineTransportForTests(null);vi.unstubAllGlobals()}
+  },15000);
+  it('statico: polling nativo persistito, dedupe una sola volta, permessi workflow',()=>{
+    const svc=readFileSync('native/android/app/src/main/java/app/sedici/rap/ZenoBackgroundService.java','utf8');
+    const plugin=readFileSync('native/android/app/src/main/java/app/sedici/rap/ZenoBackgroundPlugin.java','utf8');
+    const background=readFileSync('src/background.ts','utf8');
+    const client=readFileSync('src/online.ts','utf8');
+    const remix=readFileSync('src/Remix.tsx','utf8');
+    const wf=readFileSync('.github/workflows/android.yml','utf8');
+    // Thread nativo fuori dalla WebView, ~5s, backoff rete, JSON robusto.
+    for(const marker of ['zeno-online-watch','SharedPreferences','.commit()','START_STICKY','POLL_MS = 5000','MAX_BACKOFF_MS','HttpURLConnection','new JSONObject(body.replace','ACTION_WATCH','loadWatcher','registerWatcher','clearWatcher','claimTerminalNotification','CLAIM_SUPPRESS','finishTerminal','Traccia pronta','onTimeout','intent == null','Caricamento in pausa'])
+      expect(svc).toContain(marker);
+    // Claim prima di notificare: done/errore una sola volta anche dopo kill.
+    expect(svc.indexOf('w.notified = true')).toBeLessThan(svc.indexOf('showTerminalNotification(w)'));
+    for(const marker of ['watchOnlineJob','stopOnlineWatch','onlineWatchState','claimOnlineNotification','emitOnlineWatch','ACTION_WATCH'])
+      expect(plugin).toContain(marker);
+    expect(plugin).not.toContain('edit().clear()');
+    for(const marker of ['watchOnlineJob','stopOnlineWatch','getOnlineWatchState','consumeOnlineWatchState','trackTitle'])
+      expect(background).toContain(marker);
+    expect(client).toContain('registerWatcher(jobId)');
+    expect(client).toContain('getOnlineWatchState(jobId)');
+    expect(client).toContain('stopOnlineWatch(seenJobId)');
+    expect(remix).not.toContain('statusUrl');
+    for(const marker of ['POST_NOTIFICATIONS','FOREGROUND_SERVICE_DATA_SYNC','WAKE_LOCK','foregroundServiceType','watchOnlineJob','zeno-online-watch'])
+      expect(wf).toContain(marker);
+  });
+});
+
+describe('Blob 2.4.0: ack download, FLAC, scadenza 2 ore',()=>{
+  it('ack: POST action=ack-download, retry breve, mai eccezione',async()=>{
+    const calls:string[]=[];let n=0;
+    __setOnlineTransportForTests(async(path)=>{calls.push(path);n++;
+      if(n===1)throw new Error('Failed to fetch');
+      return{status:200,data:{ok:true,deleted:7}}});
+    try{expect(await ackOnlineDownload('job-9')).toBe(true);
+      expect(calls).toEqual(['/api/jobs/job-9?action=ack-download','/api/jobs/job-9?action=ack-download']);
+    }finally{__setOnlineTransportForTests(null)}
+    __setOnlineTransportForTests(async()=>({status:500,data:{error:'x'}}));
+    try{expect(await ackOnlineDownload('job-9')).toBe(false)}finally{__setOnlineTransportForTests(null)}
+  },15000);
+  it('statico: meta prima con formats, ack dopo decode/salvataggio, 2 ore',()=>{
+    const client=readFileSync('src/online.ts','utf8');const remix=readFileSync('src/Remix.tsx','utf8');
+    expect(client).toContain('action=ack-download');expect(client).toContain('audio/flac');
+    expect(client).toContain('per 2 ore');expect(client).not.toContain('24 ore');
+    expect(remix).toContain('entro 2 ore');expect(remix).not.toContain('24 ore');
+    expect(remix.indexOf("downloadOnline(done.jobId, 'meta'")).toBeLessThan(remix.indexOf('for (const kind of kinds)'));
+    expect(remix).toContain('meta.formats');expect(remix).toContain('stemsAvailable');
+    // Ack solo dopo decode e salvataggio locale, mai al singolo download.
+    expect(remix.indexOf('ackOnlineDownload(done.jobId)')).toBeGreaterThan(remix.indexOf('await db.putIn'));
+    expect(remix.indexOf('ackOnlineDownload(done.jobId)')).toBeGreaterThan(remix.indexOf('decode(blobs.final)'));
+  });
 });

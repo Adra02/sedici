@@ -28,6 +28,17 @@ public class ZenoBackgroundPlugin extends Plugin {
     @Override public void load() {
         instance = this;
         ZenoBackgroundService.ensureChannels(getContext());
+        // Processo ricreato riaprendo l'app: se un watcher online era rimasto
+        // attivo (o terminale non ancora notificato), il polling nativo
+        // riparte subito senza aspettare che JS riprenda la produzione.
+        try {
+            ZenoBackgroundService.Watcher w = ZenoBackgroundService.loadWatcher(getContext());
+            if (w != null && (!w.terminal() || (!w.notified && !w.jsConsumed && notificationsGranted()))) {
+                Intent intent = new Intent(getContext(), ZenoBackgroundService.class);
+                intent.setAction(ZenoBackgroundService.ACTION_WATCH);
+                ContextCompat.startForegroundService(getContext(), intent);
+            }
+        } catch (Exception ignored) { }
     }
 
     public static void emitCancel(String jobId) {
@@ -36,6 +47,41 @@ public class ZenoBackgroundPlugin extends Plugin {
         JSObject event = new JSObject();
         event.put("jobId", jobId);
         plugin.notifyListeners("backgroundCancel", event);
+    }
+
+    /** Sincronizza JS quando è vivo; se la WebView è sospesa l'evento si
+     * perde senza danni: stato e notifica restano nativi/persistiti. */
+    static void emitOnlineWatch(ZenoBackgroundService.Watcher w) {
+        ZenoBackgroundPlugin plugin = instance;
+        if (plugin == null || w == null) return;
+        try { plugin.notifyListeners("onlineWatch", watcherToJS(w)); }
+        catch (Exception ignored) { }
+    }
+
+    private static JSObject watcherToJS(ZenoBackgroundService.Watcher w) {
+        JSObject result = new JSObject();
+        result.put("found", w != null);
+        if (w == null) return result;
+        result.put("jobId", w.jobId);
+        result.put("status", w.status);
+        result.put("serverStatus", w.serverStatus);
+        result.put("phase", w.phase);
+        result.put("ratio", w.ratio);
+        result.put("title", w.title);
+        result.put("error", w.error);
+        result.put("errorKind", w.errorKind);
+        result.put("notified", w.notified);
+        result.put("updatedAt", w.updatedAt);
+        JSONObject outputs = new JSONObject();
+        if (w.outputs != null && !w.outputs.isEmpty()) {
+            for (String key : w.outputs.split(",")) {
+                if (!key.trim().isEmpty()) {
+                    try { outputs.put(key.trim(), true); } catch (Exception ignored) { }
+                }
+            }
+        }
+        result.put("outputs", outputs);
+        return result;
     }
 
     public static void handleNotificationIntent(Context context, Intent intent) {
@@ -121,9 +167,100 @@ public class ZenoBackgroundPlugin extends Plugin {
     }
 
     @PluginMethod public void stopJob(PluginCall call) {
-        try { getContext().startService(serviceIntent(ZenoBackgroundService.ACTION_STOP, call)); }
-        catch (Exception ignored) { }
+        // Stesso processo: stop diretto, startService da background può
+        // essere rifiutato da Android lasciando la notifica appesa.
+        ZenoBackgroundService service = ZenoBackgroundService.instance;
+        if (service != null) {
+            try { service.handleStopJob(call.getString("jobId", "")); } catch (Exception ignored) { }
+        } else {
+            try { getContext().startService(serviceIntent(ZenoBackgroundService.ACTION_STOP, call)); }
+            catch (Exception ignored) { }
+        }
         call.resolve();
+    }
+
+    /** Registra il watcher nativo per un job online: URL di stato interno
+     * (mai mostrato in UI), titolo traccia e target di apertura. Il service
+     * controlla lo stato anche con WebView sospesa/processo JS fermo. */
+    @PluginMethod public void watchOnlineJob(PluginCall call) {
+        ZenoBackgroundService.ensureChannels(getContext());
+        String jobId = call.getString("jobId", "");
+        String statusUrl = call.getString("statusUrl", "");
+        String title = call.getString("title", "");
+        JSONObject target = call.getObject("target");
+        String tab = target != null ? target.optString("tab", null) : null;
+        String projectId = target != null ? target.optString("projectId", null) : null;
+        JSObject result = new JSObject();
+        if (jobId == null || jobId.isEmpty() || statusUrl == null
+                || !statusUrl.startsWith("https://")) {
+            result.put("watching", false);
+            result.put("started", false);
+            result.put("notificationsGranted", notificationsGranted());
+            call.resolve(result);
+            return;
+        }
+        ZenoBackgroundService.Watcher w = ZenoBackgroundService.registerWatcher(
+            getContext(), jobId, statusUrl, title, tab, projectId);
+        boolean started = false;
+        if (!w.terminal() || (!w.notified && !w.jsConsumed && notificationsGranted())) {
+            try {
+                Intent intent = new Intent(getContext(), ZenoBackgroundService.class);
+                intent.setAction(ZenoBackgroundService.ACTION_WATCH);
+                ContextCompat.startForegroundService(getContext(), intent);
+                started = true;
+            } catch (Exception ignored) { }
+        }
+        result.put("watching", !w.terminal());
+        result.put("started", started);
+        result.put("status", w.status);
+        result.put("notificationsGranted", notificationsGranted());
+        call.resolve(result);
+    }
+
+    /** Cancel/stop del watcher: prefs rimosse subito, thread fermato. */
+    @PluginMethod public void stopOnlineWatch(PluginCall call) {
+        String jobId = call.getString("jobId", "");
+        boolean stopped = ZenoBackgroundService.clearWatcher(getContext(), jobId);
+        ZenoBackgroundService service = ZenoBackgroundService.instance;
+        if (service != null) {
+            try { service.handleWatchStop(); } catch (Exception ignored) { }
+        } else {
+            try {
+                Intent intent = new Intent(getContext(), ZenoBackgroundService.class);
+                intent.setAction(ZenoBackgroundService.ACTION_WATCH_STOP);
+                getContext().startService(intent);
+            } catch (Exception ignored) { }
+        }
+        JSObject result = new JSObject();
+        result.put("stopped", stopped);
+        call.resolve(result);
+    }
+
+    /** Stato nativo per la ripresa JS. Con consume=true uno stato terminale
+     * viene marcato consumato da JS (resta comunque persistito). */
+    @PluginMethod public void onlineWatchState(PluginCall call) {
+        String jobId = call.getString("jobId", "");
+        Boolean consume = call.getBoolean("consume", false);
+        ZenoBackgroundService.Watcher w = Boolean.TRUE.equals(consume)
+            ? ZenoBackgroundService.markJsConsumed(getContext(), jobId)
+            : ZenoBackgroundService.loadWatcher(getContext());
+        if (w != null && jobId != null && !jobId.isEmpty() && !w.jobId.equals(jobId)) w = null;
+        call.resolve(watcherToJS(w));
+    }
+
+    /** Claim dedupe esplicita per JS: show=false se il nativo ha già
+     * notificato questo job/stato. */
+    @PluginMethod public void claimOnlineNotification(PluginCall call) {
+        String kind = call.getString("kind", "pronta");
+        String trackTitle = call.getString("trackTitle", null);
+        int claim = ZenoBackgroundService.claimTerminalNotification(getContext(), kind, trackTitle);
+        ZenoBackgroundService.Watcher w = ZenoBackgroundService.loadWatcher(getContext());
+        JSObject result = new JSObject();
+        result.put("show", claim != ZenoBackgroundService.CLAIM_SUPPRESS);
+        result.put("suppressed", claim == ZenoBackgroundService.CLAIM_SUPPRESS);
+        result.put("found", w != null);
+        result.put("status", w != null ? w.status : null);
+        call.resolve(result);
     }
 
     @PluginMethod public void notify(PluginCall call) {
@@ -131,6 +268,20 @@ public class ZenoBackgroundPlugin extends Plugin {
         String kind = call.getString("kind", "pronta");
         String title = call.getString("title", "Traccia pronta");
         String body = call.getString("body", "Tocca per aprire ZENO.");
+        // Dedupe con il watcher nativo: se "Traccia pronta"/errore di questo
+        // job online è già uscito in background, JS non lo rimostra; se JS
+        // arriva primo, il claim impedisce la replica nativa.
+        if (notificationsGranted() && ("pronta".equals(kind) || "errore".equals(kind))) {
+            int claim = ZenoBackgroundService.claimTerminalNotification(
+                getContext(), kind, call.getString("trackTitle", null));
+            if (claim == ZenoBackgroundService.CLAIM_SUPPRESS) {
+                JSObject suppressed = new JSObject();
+                suppressed.put("shown", false);
+                suppressed.put("suppressed", true);
+                call.resolve(suppressed);
+                return;
+            }
+        }
         JSONObject target = call.getObject("target");
         String tab = target != null ? target.optString("tab", null) : null;
         String projectId = target != null ? target.optString("projectId", null) : null;
@@ -168,7 +319,9 @@ public class ZenoBackgroundPlugin extends Plugin {
         result.put("tab", prefs.getString("tab", null));
         result.put("projectId", prefs.getString("projectId", null));
         result.put("at", prefs.getLong("at", 0));
-        prefs.edit().clear().apply();
+        // Solo le chiavi target: mai clear() totale (il watcher online vive
+        // in prefs separate, ma qui non si deve cancellare altro stato).
+        prefs.edit().remove("tab").remove("projectId").remove("at").apply();
         call.resolve(result);
     }
 }

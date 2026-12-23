@@ -1,7 +1,8 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import type { RemixSettings } from './separation';
-export type OnlineState = { id:string; status:string; ratio:number; phase:string; error?:string; outputs?:Record<string,boolean>; updatedAt:number };
+import { getOnlineWatchState, stopOnlineWatch, watchOnlineJob, type BackgroundTarget } from './background';
+export type OnlineState = { id:string; status:string; ratio:number; phase:string; error?:string; outputs?:Record<string,boolean>; updatedAt:number; storageWarning?:boolean };
 const API_URL='https://zeno-online.vercel.app';
 const JOB_KEY='zeno-online-job-v1';
 export const onlineConfigured=()=>true;
@@ -50,14 +51,35 @@ async function api(path:string,init:{method:string;headers?:Record<string,string
   throw new Error('Non riesco a collegarmi al server ZENO. Controlla internet e riprova: la demo è rimasta sul telefono.');
 }
 function fingerprint(file:File,settings:RemixSettings,lyrics:string,keyText:string){return [file.name,file.size,file.lastModified,JSON.stringify(settings),lyrics,keyText].join('|')}
-export async function produceOnline(args:{file:File;settings:RemixSettings;lyrics:string;keyText:string;signal?:AbortSignal;onProgress:(ratio:number,phase:string)=>void;onJobId?:(id:string)=>void}){
+export async function produceOnline(args:{file:File;settings:RemixSettings;lyrics:string;keyText:string;signal?:AbortSignal;onProgress:(ratio:number,phase:string)=>void;onJobId?:(id:string)=>void;title?:string;target?:BackgroundTarget}){
+  let seenJobId='';
+  try{
+    return await produceOnlineInner({...args,onJobId:id=>{seenJobId=id;args.onJobId?.(id)}});
+  }catch(e:any){
+    // Annulla esplicito: via anche il watcher nativo, niente notifiche dopo.
+    // Altri errori JS (rete/upload) NON lo rimuovono: il lavoro sul server
+    // può finire lo stesso e il watcher deve avvisare in background.
+    if(e?.name==='AbortError'&&seenJobId)await stopOnlineWatch(seenJobId).catch(()=>{});
+    throw e;
+  }
+}
+async function produceOnlineInner(args:{file:File;settings:RemixSettings;lyrics:string;keyText:string;signal?:AbortSignal;onProgress:(ratio:number,phase:string)=>void;onJobId?:(id:string)=>void;title?:string;target?:BackgroundTarget}){
   const {file,settings,lyrics,keyText,signal,onProgress,onJobId}=args; const fp=fingerprint(file,settings,lyrics,keyText);
+  // Appena esiste un jobId, watcher nativo nel foreground service: Android
+  // sospende la WebView in background e il controllo JS qui sotto si ferma,
+  // quello nativo no. URL di stato interno, mai mostrato in UI; titolo e
+  // target servono alla notifica pronta e alla sua apertura.
+  const registerWatcher=async(id:string)=>{
+    const title=args.title||file.name.replace(/\.[^.]+$/,'');
+    await watchOnlineJob({jobId:id,statusUrl:`${API_URL}/api/jobs/${encodeURIComponent(id)}`,title,target:args.target??{tab:'remix'}}).catch(()=>{});
+  };
   let jobId=''; try{const saved=JSON.parse(localStorage.getItem(JOB_KEY)||'{}');if(saved.fp===fp&&saved.jobId)jobId=saved.jobId}catch{}
-  if(jobId){onJobId?.(jobId);onProgress(.09,'Riprendo la produzione online già avviata');}
+  if(jobId){onJobId?.(jobId);await registerWatcher(jobId);onProgress(.09,'Riprendo la produzione online già avviata');}
   else{
     onProgress(.01,'Preparo il lavoro online privato');
     const created=await api('/api/jobs',{method:'POST',signal,headers:{'content-type':'application/json'},json:{filename:file.name,size:file.size,settings,lyrics,keyText}});
     jobId=created.jobId;onJobId?.(jobId);try{localStorage.setItem(JOB_KEY,JSON.stringify({fp,jobId,at:Date.now()}))}catch{}
+    await registerWatcher(jobId);
     const chunkBytes=created.chunkBytes as number;
     let received=0;
     for(let round=0;round<12&&received<created.chunks;round++){
@@ -80,6 +102,20 @@ export async function produceOnline(args:{file:File;settings:RemixSettings;lyric
   let lastUpdate=Date.now(),lastPhase='';
   while(true){
     if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
+    // Stato già noto al watcher nativo (es. finito mentre ZENO era in
+    // background): si scarica subito, senza aspettare un altro giro.
+    const nativeState=await getOnlineWatchState(jobId).catch(()=>undefined);
+    if(nativeState?.found&&nativeState.jobId===jobId){
+      if(nativeState.status==='done'&&nativeState.outputs?.final&&nativeState.outputs?.meta){
+        try{localStorage.removeItem(JOB_KEY)}catch{}
+        onProgress(1,nativeState.phase||'Traccia pronta da scaricare');
+        return {jobId,state:{id:jobId,status:'done',ratio:1,phase:nativeState.phase||'Traccia pronta da scaricare',outputs:nativeState.outputs,updatedAt:nativeState.updatedAt||Date.now()} as OnlineState};
+      }
+      if(nativeState.status==='error'&&nativeState.errorKind!=='timeout'){
+        try{localStorage.removeItem(JOB_KEY)}catch{}
+        throw new Error(nativeState.error||'Produzione online fallita');
+      }
+    }
     await sleep(3000,signal);
     let state:OnlineState;
     try{state=await api(`/api/jobs/${jobId}`,{method:'GET',signal})}catch(e:any){
@@ -93,7 +129,7 @@ export async function produceOnline(args:{file:File;settings:RemixSettings;lyric
     if(state.status==='done'){try{localStorage.removeItem(JOB_KEY)}catch{};return {jobId,state}}
   }
 }
-const DOWNLOAD_ERROR='Non riesco a scaricare la traccia pronta. Controlla internet e riprova: la produzione resta salvata sul server per 24 ore.';
+const DOWNLOAD_ERROR='Non riesco a scaricare la traccia pronta. Controlla internet e riprova: la produzione resta salvata sul server per 2 ore.';
 async function ensureCacheDir(path:string){
   try{await Filesystem.mkdir({path,directory:Directory.Cache,recursive:true})}
   catch(e:any){
@@ -120,15 +156,23 @@ function httpDataToBlob(data:any,type:string):Blob{
   if(data&&typeof data==='object'&&typeof data.data==='string')return base64ToBlob(data.data,type);
   throw new Error('Risposta download non valida');
 }
-async function downloadNativeFallback(path:string,kind:string){
-  const type=kind==='meta'?'application/json':'audio/wav';
+const typeForExt=(ext:string)=>ext==='meta'||ext==='json'?'application/json':ext==='flac'?'audio/flac':'audio/wav';
+async function downloadNativeFallback(path:string,kind:string,ext:string){
+  const type=typeForExt(kind==='meta'?'json':ext);
   const r=await CapacitorHttp.request({url:API_URL+path,method:'GET',responseType:'blob',connectTimeout:30000,readTimeout:180000});
   if(r.status<200||r.status>=300)throw new Error(`Download non riuscito (${r.status})`);
   const blob=httpDataToBlob(r.data,type);
   if(!blob.size)throw new Error('File scaricato vuoto');
   return blob;
 }
-export async function downloadOnline(jobId:string,kind:string,signal?:AbortSignal){
+// Ack finale: SOLO dopo aver scaricato e decodificato tutti i file.
+// Il server cancella subito l'intero job. Idempotente, retry brevi,
+// non blocca mai il risultato gia' sul telefono (cleanup 2h di riserva).
+export async function ackOnlineDownload(jobId:string):Promise<boolean>{
+  try{await api(`/api/jobs/${jobId}?action=ack-download`,{method:'POST'},2);return true}
+  catch{return false}
+}
+export async function downloadOnline(jobId:string,kind:string,signal?:AbortSignal,ext='wav'){
   const path=`/api/jobs/${jobId}?action=download&kind=${encodeURIComponent(kind)}`;
   if(!transportOverride&&Capacitor.isNativePlatform()){
     // Download nativo su file cache: WAV grandi non passano come base64 in RAM.
@@ -138,7 +182,7 @@ export async function downloadOnline(jobId:string,kind:string,signal?:AbortSigna
       if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
       try{
         await ensureCacheDir('zeno-online');
-        const file=`zeno-online/${jobId}-${kind}.${kind==='meta'?'json':'wav'}`;
+        const file=`zeno-online/${jobId}-${kind}.${kind==='meta'?'json':ext}`;
         const got=await Filesystem.downloadFile({url:API_URL+path,path:file,directory:Directory.Cache,recursive:true,connectTimeout:30000,readTimeout:180000});
         const info=await Filesystem.stat({path:file,directory:Directory.Cache});
         if(info.type!=='file'||!info.size)throw new Error('File scaricato vuoto');
@@ -147,7 +191,7 @@ export async function downloadOnline(jobId:string,kind:string,signal?:AbortSigna
         if(!r.ok)throw new Error(`Download non riuscito (${r.status})`);
         const blob=await r.blob();
         if(!blob.size||blob.size!==info.size)throw new Error('File scaricato incompleto');
-        return blob;
+        return new Blob([blob],{type:typeForExt(kind==='meta'?'json':ext)});
       }catch(e:any){
         if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
         if(attempt<4)await sleep(1500*(attempt+1),signal);
@@ -156,7 +200,7 @@ export async function downloadOnline(jobId:string,kind:string,signal?:AbortSigna
     // Ultimo ripiego: HTTP nativo in base64, sempre fuori dalla WebView.
     for(let attempt=0;attempt<=2;attempt++){
       if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
-      try{return await downloadNativeFallback(path,kind)}
+      try{return await downloadNativeFallback(path,kind,ext)}
       catch(e:any){
         if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
         if(attempt<2)await sleep(1500*(attempt+1),signal);
@@ -167,7 +211,7 @@ export async function downloadOnline(jobId:string,kind:string,signal?:AbortSigna
   for(let attempt=0;attempt<=4;attempt++){
     try{
       const r=await fetch(API_URL+path,{signal});
-      if(r.ok){const blob=await r.blob();if(!blob.size)throw new Error('File scaricato vuoto');return blob}
+      if(r.ok){const blob=await r.blob();if(!blob.size)throw new Error('File scaricato vuoto');return new Blob([blob],{type:typeForExt(kind==='meta'?'json':ext)})}
       if(r.status<500)throw new Error(DOWNLOAD_ERROR);
     }catch(e:any){
       if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');

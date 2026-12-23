@@ -1,21 +1,36 @@
-import {json,cors,preflight,readBody,publicState,markChunk,uploadComplete,loadState,saveState,dispatchWorker,put,get,list} from '../_lib.mjs';
+import {json,cors,preflight,readBody,publicState,markChunk,uploadComplete,loadState,saveState,dispatchWorker,put,get,list,deleteJob,opportunisticCleanup,storageWarning,OUTPUT_BASE,outputCandidates,contentTypeFor,extFor,expiryFor} from '../_lib.mjs';
 export default async function handler(req,res){
  try{
   if(preflight(req,res)) return;
-  const id=req.query.id; const state=await loadState(id);
-  if(!state||state.expiresAt<Date.now()) return json(res,404,{error:'Lavoro non trovato o scaduto'});
-  const action=req.query.action||'';
+  const id=req.query.id; const action=req.query.action||'';
+  // Ack download: l'app lo manda SOLO dopo aver scaricato e decodificato
+  // tutti i file. Cancella subito l'intero job; idempotente (job gia'
+  // cancellato/scaduto = ok), ma mai su un job non ancora done.
+  if(req.method==='POST'&&action==='ack-download'){
+    const st=await loadState(id).catch(()=>null);
+    if(st&&st.status!=='done') return json(res,409,{error:'Lavoro non ancora pronto'});
+    const deleted=await deleteJob(id);
+    return json(res,200,{ok:true,deleted});
+  }
+  const state=await loadState(id);
+  if(!state) return json(res,404,{error:'Lavoro non trovato o scaduto'});
+  if(state.expiresAt&&state.expiresAt<Date.now()){await deleteJob(id).catch(()=>{});return json(res,404,{error:'Lavoro non trovato o scaduto'})}
   if(req.method==='GET'&&!action){
     if(state.status!=='done'){
       const page=await list({prefix:`jobs/${id}/output/`,limit:100}).catch(()=>({blobs:[]}));
-      const names=new Set(page.blobs.map(b=>b.pathname));
-      if(names.has(`jobs/${id}/output/final.wav`)&&names.has(`jobs/${id}/output/meta.json`)){
-        const map={final:'final.wav',meta:'meta.json',vocals:'stem-vocals.wav',beat:'stem-beat.wav',doppie:'stem-doppie.wav',sporche:'stem-sporche.wav',armonie:'stem-armonie.wav'};
-        state.outputs=Object.fromEntries(Object.entries(map).filter(([,n])=>names.has(`jobs/${id}/output/${n}`)).map(([k,n])=>[k,`jobs/${id}/output/${n}`]));
+      const byName=new Map(page.blobs.map(b=>[b.pathname,b]));
+      const found={};for(const kind of Object.keys(OUTPUT_BASE)){const hit=outputCandidates(id,kind).find(x=>byName.has(x));if(hit)found[kind]=hit}
+      if(found.final&&found.meta){
+        state.outputs=found;
         state.status='done';state.ratio=1;state.phase='Traccia pronta da scaricare';state.updatedAt=Date.now();
+        state.doneAt=state.doneAt||new Date(byName.get(found.final).uploadedAt).getTime()||Date.now();
+        state.expiresAt=expiryFor(state.createdAt||state.doneAt,state.doneAt);
+        state.lyrics='';state.keyText='';
+        await saveState(state).catch(()=>{});
       }
     }
-    return json(res,200,publicState(state));
+    await opportunisticCleanup(id);
+    return json(res,200,publicState(state,storageWarning()));
   }
   if(req.method==='POST'&&action==='chunk'){
     if(state.status!=='upload') return json(res,409,{error:'Produzione già avviata'});
@@ -27,7 +42,8 @@ export default async function handler(req,res){
     await saveState(state); return json(res,200,{received:state.received,chunks:state.chunks});
   }
   if(req.method==='POST'&&action==='start'){
-    if(state.status!=='upload') return json(res,202,publicState(state));
+    await opportunisticCleanup(id);
+    if(state.status!=='upload') return json(res,202,publicState(state,storageWarning()));
     if(!uploadComplete(state)){
       // Vercel Blob get() può restituire state.json stale: i blocchi stessi sono la verità.
       const page=await list({prefix:`jobs/${id}/input/`,limit:1000});
@@ -38,15 +54,23 @@ export default async function handler(req,res){
     }
     state.status='queued';state.phase='In coda sul server gratuito';state.ratio=Math.max(state.ratio,.08);state.updatedAt=Date.now();
     await saveState(state); await dispatchWorker(id);
-    return json(res,202,publicState(state));
+    return json(res,202,publicState(state,storageWarning()));
   }
   if(req.method==='GET'&&action==='download'){
+    await opportunisticCleanup(id); // mai sul job che si sta scaricando
     const kind=String(req.query.kind||'final');
-    const map={final:'final.wav',meta:'meta.json',vocals:'stem-vocals.wav',beat:'stem-beat.wav',doppie:'stem-doppie.wav',sporche:'stem-sporche.wav',armonie:'stem-armonie.wav'};
-    const path=state.outputs?.[kind]||(map[kind]?`jobs/${id}/output/${map[kind]}`:null); if(!path) return json(res,404,{error:'File non pronto'});
+    // Niente cancellazione al singolo GET: l'app puo' dover scaricare
+    // ancora stem/meta. Cancella l'ack finale, o la scadenza 2h.
+    let path=state.outputs?.[kind];
+    if(!path||!path.startsWith(`jobs/${id}/output/`)){
+      const page=await list({prefix:`jobs/${id}/output/`,limit:100}).catch(()=>({blobs:[]}));
+      const names=new Set(page.blobs.map(b=>b.pathname));
+      path=outputCandidates(id,kind).find(x=>names.has(x));
+    }
+    if(!path) return json(res,404,{error:'File non pronto'});
     const r=await get(path,{access:'private'}); if(!r?.stream) return json(res,404,{error:'File scaduto'});
-    cors(res);res.statusCode=200;res.setHeader('content-type',kind==='meta'?'application/json':'audio/wav');
-    res.setHeader('content-disposition',`attachment; filename="zeno-${kind}.${kind==='meta'?'json':'wav'}"`);
+    cors(res);res.statusCode=200;res.setHeader('content-type',contentTypeFor(path));
+    res.setHeader('content-disposition',`attachment; filename="zeno-${kind}.${extFor(path)}"`);
     for await(const chunk of r.stream) res.write(chunk); return res.end();
   }
   return json(res,405,{error:'Operazione non consentita'});

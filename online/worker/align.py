@@ -18,4 +18,4 @@ r=json.loads(rec.FinalResult());out+=r.get('result',[])
 recognized=[{'word':str(x.get('word') or ''),'start':float(x.get('start') or 0),'end':float(x.get('end') or 0),'conf':float(x.get('conf') or 0)} for x in out if isinstance(x,dict) and x.get('word') and x.get('word')!='[unk]']
 unknown=[str(x.get('word')) for x in out if isinstance(x,dict) and x.get('word')=='[unk]']
 json.dump({'words':recognized,'unknownWords':unknown,'engine':'Vosk offline sul worker privato','model':'vosk-model-small-it-0.22'},open(a.out,'w'))
-print(json.dumps({'phase':'Testo collegato alla voce online','ratio':.72,'words':len(recognized)}))
+print(json.dumps({'phase':'Preparo la produzione online','ratio':.72,'words':len(recognized)}))

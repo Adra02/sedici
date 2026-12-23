@@ -47,6 +47,38 @@ describe('gate severi produzione', () => {
       warnings: ['Separazione coerente. Resta possibile un po’ di bleed: gli stem non sono quelli originali dello studio.'],
     }).route).toBe('pulito');
   });
+  it('anti-drop a pari volume: calo uniforme non è veto, pumping sì', () => {
+    const ref = tone(0.4, 8);
+    const uniform = tone(0.4 * 10 ** (-3 / 20), 8); // tutto -3 dB
+    const gateU = antiDropGate(ref, uniform);
+    expect(gateU.veto).toBe(false);
+    expect(Math.abs(gateU.medianDeltaDb + 3)).toBeLessThan(0.2);
+    const pumping = tone(0.4, 8);
+    pumping.channels.forEach(c => {
+      for (let i = 0; i < c.length; i++)
+        if (Math.floor(i / 4000) % 2 === 0) c[i] *= 0.45; // finestre alternate -7 dB
+    });
+    const gateP = antiDropGate(ref, pumping);
+    expect(gateP.pumpingDb).toBeGreaterThan(4);
+    expect(gateP.veto).toBe(true);
+  });
+  it('scala: confidenza 0,6 non è verificata, niente armonie diatoniche', () => {
+    expect(scaleGate({ confidence: 0.6, source: 'beat+voce' }).uncertain).toBe(true);
+    expect(scaleGate({ confidence: 0.6, source: 'beat+voce' }).diatonicHarmoniesAllowed).toBe(false);
+    expect(scaleGate({ confidence: 0.85, source: 'beat+voce' }).diatonicHarmoniesAllowed).toBe(true);
+  });
+  it('calibrazione layer: picco mai oltre 0,78, niente soft-clip', () => {
+    const lead = tone(0.4);
+    const spiky: Pcm = { sampleRate: 8000, channels: [0, 1].map(() => {
+      const c = new Float32Array(16000);
+      for (let i = 0; i < c.length; i += 800) c[i] = 0.9;
+      for (let i = 0; i < c.length; i++) c[i] += 0.01 * Math.sin(2 * Math.PI * 220 * i / 8000);
+      return c;
+    }) };
+    const fixed = calibrateLayer(lead, spiky, 'doppie');
+    const peak = Math.max(...fixed.channels.map(c => Math.max(...[...c].map(Math.abs))));
+    expect(peak).toBeLessThanOrEqual(0.79);
+  });
   it('placement fine frase e fase mono', () => {
     expect(placementGate({ phraseEnd: 1, nextPhraseStart: 1.5, duration: 3 }).throwAllowed).toBe(true);
     expect(placementGate({ phraseEnd: 1, nextPhraseStart: 1.05, duration: 3 }).throwAllowed).toBe(false);

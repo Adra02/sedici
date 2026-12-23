@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AttackAnchor, AudioSource, AutotuneScope, Beat, BeatEdit, Clip, Material, Project, RecordTarget, RhymeEntry, STUDIO_PRESETS, StudioPreset, StudioScale, defaultBeatEdit, normalizeBeatEdit,
+  AttackAnchor, AudioSource, AutotuneScope, Beat, BeatEdit, Clip, Material, ProductionPreset, ProductionSettings, Project, RecordTarget, RhymeEntry, STUDIO_PRESETS, SporcheAmount, StudioPreset, StudioScale, defaultBeatEdit, normalizeBeatEdit, productionPresetSettings,
   TRACK_KINDS, Track, TrackKind, assistantSuggestions, attackKey, barSeconds, defaultStudioSettings,
   autotuneActiveAt, groupAtLine, lastWord, makeBackup, makeTrack, normalizeProject, parseLyrics, peaks,
   replaceLastWordOnLine, searchRhymes, splitClip, studioProcessingActive, syllables, toText, trimClip, uid,
@@ -12,15 +12,14 @@ import {
   type AttackTarget,
 } from './attacks';
 import { detectKey, renderStudioMix, studioCacheKey, type StudioAnalysis } from './studioFx';
-import ProductionChoices from './ProductionChoices';
 import { generateProductionLayers } from './production';
 import { currentMemoryPlan } from './memory';
 import {
-  activeAlignmentBars, applyAlignmentToAttacks, confirmAlignment, defaultRecordTarget,
-  emptyVoiceTraining, forcedAlignTake, grammarForTarget, learnFromConfirmedAlignment,
+  activeAlignmentBars, applyAlignmentToAttacks, defaultRecordTarget,
+  emptyVoiceTraining, forcedAlignTake, grammarForTarget,
   loadVoiceTrainingLocal, normalizeVoiceTraining, parseVoiceTraining, saveVoiceTrainingLocal,
   shiftAlignment, targetForBars, targetMatchesParsed,
-  trainingSummary, type VoiceTrainingProfile,
+  type VoiceTrainingProfile,
 } from './alignment';
 import { alignmentEngineAvailable, cancelAlignment, prepareAlignmentModel, recognizeTargetWords } from './voskNative';
 import { bufferToPcm, encodeMp3, encodeWav, mixPcm, type Pcm } from './audio';
@@ -56,7 +55,17 @@ function PluginControl({ label, hint, value, min=0, max=1, step=.01, reset=.5, f
   </div>;
 }
 
+function EditorToggle({ label, hint, on, disabled, onChange }: {
+  label: string; hint: string; on: boolean; disabled?: boolean; onChange: (on: boolean) => void;
+}) {
+  return <button type="button" className={on ? 'editor-toggle on' : 'editor-toggle'} aria-pressed={on}
+    disabled={disabled} onClick={() => onChange(!on)}>
+    <span><strong>{label}</strong><small>{hint}</small></span><b>{on ? 'ON' : 'OFF'}</b>
+  </button>;
+}
+
 type Tab = 'beat' | 'scrivi' | 'registra' | 'strumenti';
+type EditorPanel = 'autotune' | 'voce' | 'effetti' | 'doppie' | 'sporche' | 'armonie' | 'delay' | 'riverbero' | 'mix' | 'master';
 type WriteView = 'testo' | 'struttura' | 'focus';
 type Tool = 'attacchi' | 'voce' | 'studio' | 'rimario' | 'assistente' | 'materiale' | 'importa' | 'versioni';
 type Version = { id: string; projectId: string; at: number; data: Project; kind?: 'manuale' | 'automatico'; bytes?: number };
@@ -112,11 +121,10 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const [shiftFollowing, setShiftFollowing] = useState(restoredStudio.shiftFollowing ?? false);
   const [attackZoom, setAttackZoom] = useState(restoredStudio.attackZoom ?? Math.max(6, Math.min(22, 340 / Math.max(1, beat.duration))));
   const [attackBusy, setAttackBusy] = useState(false);
-  const [attackNotes, setAttackNotes] = useState<string[]>([]);
   const [recordTarget, setRecordTarget] = useState<RecordTarget | undefined>(restoredStudio.recordTarget as RecordTarget | undefined);
   const [voiceTraining, setVoiceTraining] = useState<VoiceTrainingProfile>(() => emptyVoiceTraining());
-  const [alignmentProgress, setAlignmentProgress] = useState<{ ratio: number; phase: string } | null>(null);
-  const [alignmentCorrections, setAlignmentCorrections] = useState<Record<number, { start: number; end: number }>>(restoredStudio.alignmentCorrections ?? {});
+  const [alignmentProgress, setAlignmentProgress] = useState<{ ratio: number } | null>(null);
+  const [editorPanel, setEditorPanel] = useState<EditorPanel>('autotune');
   const [trainingWord, setTrainingWord] = useState('');
   const [trainingHeard, setTrainingHeard] = useState('');
   const [beatDraft, setBeatDraft] = useState<BeatEdit>(() => normalizeBeatEdit(initial.beatEdit, beat.duration));
@@ -134,7 +142,6 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const selectedLine = parsed.lines[selectedBarLine]?.raw ?? '';
   const track = p.tracks.find(t => t.id === selectedTrack) ?? p.tracks[0];
   const clip = track?.clips.find(c => c.id === selectedClip);
-  const alignmentClip = clip ?? [...(track?.clips ?? [])].reverse().find(c => c.alignment || c.target);
   const beatEdit = normalizeBeatEdit(p.beatEdit, beat.duration);
   const effectiveBeatDuration = editedBeatDuration(beatEdit, beat.duration);
   const duration = Math.max(effectiveBeatDuration, ...p.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1);
@@ -236,7 +243,6 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.id, sources.length]);
   useEffect(() => { setFinalCheck(undefined); }, [p]);
-  useEffect(() => { setAlignmentCorrections(alignmentClip?.alignment ? Object.fromEntries(alignmentClip.alignment.bars.map(b=>[b.bar,{start:b.start,end:b.end}])) : {}); }, [alignmentClip?.id]);
   useEffect(() => {
     if (!recordTarget && parsed.bars) setRecordTarget(defaultRecordTarget(parsed, timelineBarAt(timeline, playhead)?.bar ?? 1));
     if (recordTarget && (recordTarget.bars.some(b => b > parsed.bars) || !targetMatchesParsed(parsed, recordTarget))) setRecordTarget(defaultRecordTarget(parsed, 1));
@@ -289,7 +295,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         monitor, importText, rhymeQuery, includeEnglish, rhymeSyllables,
         selectedAttack, shiftFollowing, attackZoom, abMode,
         scrollY: window.scrollY, scrollByTab: scrollByTabRef.current,
-        recordTarget, alignmentCorrections,
+        recordTarget,
       });
     };
     const id = setTimeout(save, 250);
@@ -301,7 +307,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     document.addEventListener('visibilitychange', onVisible);
     return () => { clearTimeout(id); clearInterval(interval); off(); document.removeEventListener('visibilitychange', onVisible); save(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, writeView, tool, cursorLine, focusGroup, loop, metro, metroVol, countdown, selectedTrack, selectedClip, zoom, showAllTracks, snapOn, punchIn, punchOut, monitor, importText, rhymeQuery, includeEnglish, rhymeSyllables, selectedAttack, shiftFollowing, attackZoom, abMode, recordTarget, alignmentCorrections, p]);
+  }, [tab, writeView, tool, cursorLine, focusGroup, loop, metro, metroVol, countdown, selectedTrack, selectedClip, zoom, showAllTracks, snapOn, punchIn, punchOut, monitor, importText, rhymeQuery, includeEnglish, rhymeSyllables, selectedAttack, shiftFollowing, attackZoom, abMode, recordTarget, p]);
   useEffect(() => {
     // Rientro esatto: scroll, cursore/selezione testo e posizione player.
     const y = restoredStudio.scrollByTab?.[tab] ?? restoredStudio.scrollY;
@@ -354,7 +360,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     setFinalCheck(undefined);
   };
   const change = (fn: (d: Project) => void) => { snap(); edit(fn); };
-  const syncDerived=(proj:Project)=>{ setBeatDraft(normalizeBeatEdit(proj.beatEdit,beat.duration)); setFinalCheck(undefined); setComparePreviewId(undefined); setMixPreviewPreset(undefined); draftPreviewRef.current=undefined; setAbMode('scelto'); setAlignmentCorrections({}); lastSnapRef.current=''; };
+  const syncDerived=(proj:Project)=>{ setBeatDraft(normalizeBeatEdit(proj.beatEdit,beat.duration)); setFinalCheck(undefined); setComparePreviewId(undefined); setMixPreviewPreset(undefined); draftPreviewRef.current=undefined; setAbMode('scelto'); lastSnapRef.current=''; };
   const undo = () => {
     const last = pastRef.current.at(-1); if (!last) return; stopTransport();
     const nextFuture = [structuredClone(pRef.current), ...futureRef.current].slice(0, 50);
@@ -777,7 +783,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       : 'Take salvata, ma questa WebView non riesce a decodificarla: l’originale è nel backup, prova a riaprire il progetto.');
     const savedTrack = pRef.current.tracks.find(t => t.id === info.trackId);
     if (buffer && info.target?.bars.length && (savedTrack?.kind === 'Voce principale' || savedTrack?.kind === 'Cori'))
-      setTimeout(() => { void analyzeTakeAlignment(info.trackId, newClip.id).catch(fail); }, 350);
+      setTimeout(() => { void analyzeTakeAlignment(info.trackId, newClip.id).catch(() => {}); }, 350);
     else if (buffer) setTimeout(() => { void analyzeAttacks(false).catch(() => {}); }, 350);
   }
   function beginRecorder(info: NonNullable<typeof recRef.current>) {
@@ -903,10 +909,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         }
         d.offset = d.attacks.find(a => a.kind === 'beat')?.time ?? d.offset;
       }, true);
-      setAttackNotes(proposal.notes);
-      if (manual) notice(proposal.beat.uncertain
-        ? 'Attacchi analizzati: almeno uno è incerto, controlla i marker gialli o correggili a mano.'
-        : 'Attacchi riconosciuti automaticamente. I marker manuali non sono stati toccati.');
+      if (manual) notice('Attacchi pronti. I marker manuali non sono stati toccati.');
     } finally { setAttackBusy(false); }
   }
 
@@ -915,35 +918,36 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     setVoiceTraining(normalized); voiceTrainingRef.current = normalized;
   }
   async function analyzeTakeAlignment(trackId: string, clipId: string) {
+    // Interno e silenzioso: i dati restano sulla clip per Auto-Tune e
+    // sporche. Se il risultato non è solido non si chiede niente: la
+    // timeline musicale (beat, BPM e attacchi) resta il riferimento.
     const proj = pRef.current;
     const tr = proj.tracks.find(t => t.id === trackId);
     const cl = tr?.clips.find(c => c.id === clipId);
-    if (!tr || !cl?.target?.bars.length) throw new Error('Scegli prima sezione o barre da collegare alla registrazione.');
-    if (tr.kind !== 'Voce principale' && tr.kind !== 'Cori')
-      throw new Error('L’allineamento testo si fa su Voce principale o Cori: doppie, sporche e adlib restano separate.');
+    if (!tr || !cl?.target?.bars.length) return;
+    if (tr.kind !== 'Voce principale' && tr.kind !== 'Cori') return;
     alignmentAbortRef.current?.abort();
     const controller = new AbortController();
     alignmentAbortRef.current = controller;
-    setAlignmentProgress({ ratio: 0.02, phase: 'Preparo la take' });
+    setAlignmentProgress({ ratio: 0.02 });
     const bgJobId = `align-${proj.id}`;
-    void startBackgroundJob(bgJobId, `ZENO collega il testo · ${proj.title}`, 'Allineamento voce/testo', 0.02, { projectId: proj.id });
+    void startBackgroundJob(bgJobId, `ZENO prepara la take · ${proj.title}`, 'Preparo la take', 0.02, { projectId: proj.id });
     try {
       const { sourcePcm } = await decodeAll(proj);
       const full = sourcePcm.get(cl.sourceId);
-      if (!full) throw new Error('Registrazione non leggibile per l’allineamento.');
+      if (!full) return;
       const sr = full.sampleRate;
       const from = Math.max(0, Math.floor(cl.sourceStart * sr));
       const to = Math.min(full.channels[0]?.length ?? 0, Math.ceil((cl.sourceStart + cl.duration) * sr));
       const voicePcm: Pcm = { sampleRate: sr, channels: full.channels.map(c => c.subarray(from, Math.max(from, to))) };
       const projParsed = parseLyrics(proj.text);
-      if (!targetMatchesParsed(projParsed, cl.target))
-        throw new Error('Il testo è cambiato dopo la scelta delle barre: riseleziona la parte da collegare, così ZENO non assegna la take alle barre sbagliate.');
+      if (!targetMatchesParsed(projParsed, cl.target)) return;
       const grammar = grammarForTarget(projParsed, cl.target, voiceTrainingRef.current);
       const recognized = await recognizeTargetWords({
         pcm: voicePcm, grammar, signal: controller.signal,
-        onProgress: (ratio, phase) => { setAlignmentProgress({ ratio, phase }); void updateBackgroundJob(bgJobId, phase, ratio); },
+        onProgress: ratio => { setAlignmentProgress({ ratio }); void updateBackgroundJob(bgJobId, 'Preparo la take', ratio); },
       });
-      setAlignmentProgress({ ratio: 0.94, phase: 'Controllo che nessuna barra sia assegnata male' });
+      setAlignmentProgress({ ratio: 0.94 });
       const alignment = forcedAlignTake({
         parsed: projParsed, target: cl.target, asrWords: recognized.words,
         clipStart: cl.start, clipDuration: cl.duration, sourceStart: 0,
@@ -952,8 +956,10 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         engine: recognized.engine, model: recognized.model,
         unknownWords: recognized.unknownWords,
       });
-      const nowClip=pRef.current.tracks.find(t=>t.id===trackId)?.clips.find(c=>c.id===clipId);
-      if(!nowClip || nowClip.start!==cl.start || nowClip.duration!==cl.duration || nowClip.sourceStart!==cl.sourceStart || !targetMatchesParsed(parseLyrics(pRef.current.text), cl.target)) throw new Error('Take o testo cambiati durante l’analisi: allineamento scartato per non assegnare barre sbagliate. Riprova.');
+      const nowClip = pRef.current.tracks.find(t => t.id === trackId)?.clips.find(c => c.id === clipId);
+      if (!nowClip || nowClip.start !== cl.start || nowClip.duration !== cl.duration
+        || nowClip.sourceStart !== cl.sourceStart
+        || !targetMatchesParsed(parseLyrics(pRef.current.text), cl.target)) return;
       edit(d => {
         const targetClip = d.tracks.find(t => t.id === trackId)?.clips.find(c => c.id === clipId);
         if (targetClip) targetClip.alignment = alignment;
@@ -962,33 +968,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           d.offset = d.attacks.find(a => a.kind === 'beat')?.time ?? d.offset;
         }
       }, true);
-      setSelectedTrack(trackId); setSelectedClip(clipId);
-      setAlignmentCorrections(Object.fromEntries(alignment.bars.map(b => [b.bar, { start: b.start, end: b.end }])));
-      notice(alignment.status === 'pronta'
-        ? `Testo collegato alla take: ${alignment.recognizedWords}/${alignment.expectedWords} parole agganciate, barre applicate alla timeline.`
-        : 'Mi fermo prima di assegnare male una barra: controlla le barre evidenziate, ascolta i candidati e conferma tu.');
-      if (alignment.status === 'da-confermare')
-        void notifyJobProblem('conferma', 'ZENO ha bisogno di te', `Controlla le barre di ${proj.title} e conferma: non assegno niente a caso.`, { projectId: proj.id });
-    } catch (e) {
-      if ((e as Error)?.name === 'AbortError') notice('Analisi allineamento annullata. Take originale intatta.');
-      else { void notifyJobProblem('errore', 'Allineamento ZENO interrotto', 'Riapri il progetto: take, testo e scelte sono salvati.', { projectId: proj.id }); throw e; }
+    } catch {
+      // Fallback musicale silenzioso: take, testo e attacchi restano validi.
     } finally {
       void stopBackgroundJob(bgJobId);
       if (alignmentAbortRef.current === controller) { alignmentAbortRef.current = undefined; setAlignmentProgress(null); }
     }
-  }
-  async function confirmSelectedAlignment() {
-    if (!track || !alignmentClip?.alignment) return;
-    const before = alignmentClip.alignment;
-    const after = confirmAlignment(before, alignmentCorrections);
-    change(d => {
-      const targetClip = d.tracks.find(t => t.id === track.id)?.clips.find(c => c.id === alignmentClip.id);
-      if (targetClip) targetClip.alignment = after;
-      d.attacks = applyAlignmentToAttacks(d.attacks, parseLyrics(d.text), after);
-      d.offset = d.attacks.find(a => a.kind === 'beat')?.time ?? d.offset;
-    });
-    await saveVoiceTraining(learnFromConfirmedAlignment(voiceTrainingRef.current, before, after));
-    notice('Allineamento confermato e salvato. Ho aggiornato il tuo profilo voce sul telefono, senza inviare audio online.');
   }
 
   function previewBeatDraft() {
@@ -1038,7 +1023,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     setBeatDraft(newEdit);
     setLoop(undefined); setPlayhead(0); playheadRef.current = 0;
     notice(removedClips
-      ? `Beat sistemato. ${removedClips} clip cadevano nella parte tagliata e sono state tolte dal montaggio: originali e backup restano recuperabili. Controlla attacchi e allineamento.`
+      ? `Beat sistemato. ${removedClips} clip cadevano nella parte tagliata e sono state tolte dal montaggio: originali e backup restano recuperabili. Controlla gli attacchi.`
       : 'Beat sistemato salvato nel progetto e nel backup. Attacchi e clip sono stati spostati con la nuova struttura; controllali a orecchio.');
     setTimeout(() => { void analyzeAttacks(false).catch(() => {}); }, 500);
   }
@@ -1098,7 +1083,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         d.attacks = applyAlignmentToAttacks(d.attacks, parseLyrics(d.text), chosen.alignment);
     });
     setComparePreviewId(undefined);
-    notice('Take scelta attiva: allineamento, Auto-Tune ed export useranno questa. Le altre restano salvate.');
+    notice('Take scelta attiva. Le altre restano salvate.');
   }
 
   async function exportAudio(kind: 'mix-wav' | 'mix-mp3' | 'voices-wav' | 'voices-mp3' | 'stems') {
@@ -1213,7 +1198,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     }
     setSelectedClip(newClip.id); notice(`Audio importato su ${dest.name} alla posizione ${fmtMs(pos)}.`);
     if (target?.bars.length && (dest.kind === 'Voce principale' || dest.kind === 'Cori'))
-      setTimeout(() => { void analyzeTakeAlignment(dest.id, newClip.id).catch(fail); }, 350);
+      setTimeout(() => { void analyzeTakeAlignment(dest.id, newClip.id).catch(() => {}); }, 350);
     else setTimeout(() => { void analyzeAttacks(false).catch(() => {}); }, 350);
   }
 
@@ -1235,9 +1220,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       const vocalPeak = Math.max(0, ...vocal.channels.map(ch => ch.reduce((m, v) => Math.max(m, Math.abs(v)), 0)));
       if (vocalPeak < 0.0005) throw new Error('La Voce principale è silenziosa: non rigenero una parte vuota fingendo che sia pronta.');
       const key = detectKey({ beat: beatPcm, voices: [vocal], keyText: pRef.current.key, settings: pRef.current.studio });
-      const alignment = mainTracks.flatMap(t => t.clips).find(c => c.active !== false && c.alignment)?.alignment;
+      const storedAlignment = mainTracks.flatMap(t => t.clips).find(c => c.active !== false && c.alignment)?.alignment;
+      const alignment = storedAlignment
+        ? { ...storedAlignment, bars: storedAlignment.bars.filter(b => b.status !== 'da-confermare') }
+        : undefined;
       const layers = generateProductionLayers({
-        vocal, key, bpm: pRef.current.bpm, alignment,
+        vocal, key, bpm: pRef.current.bpm, alignment: alignment?.bars.length ? alignment : undefined,
         chorusRanges: timeline.groups.filter(g => /^ritornello/i.test(g.group.section)).map(g => ({ start: g.start, end: g.end })),
         settings: { ...pRef.current.studio.production, doubles: kind === 'doppie', sporche: kind === 'sporche', harmonies: kind === 'armonie' },
       });
@@ -1326,7 +1314,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   }, [tab, comparableGroups.map(g => g.clips.map(c => `${c.id}:${c.sourceId}:${c.sourceStart}:${c.duration}:${c.start}`).join(',')).join('|')]);
 
   const mixSignature = JSON.stringify([p.bpm, p.offset, p.attacks, p.beatEdit, p.beatVolume, p.beatPan, p.studio, p.key, p.text, metro, metroVol,
-    p.tracks.map(t => [t.volume, t.pan, t.muted, t.solo, t.clips.map(c => [c.start, c.duration, c.sourceStart, c.fadeIn, c.fadeOut, c.active])])]);
+    p.tracks.map(t => [t.kind, t.volume, t.pan, t.muted, t.solo, t.manual, t.clips.map(c => [c.start, c.duration, c.sourceStart, c.fadeIn, c.fadeOut, c.active])])]);
   const firstMix = useRef(true);
   useEffect(() => {
     if (firstMix.current) { firstMix.current = false; return; }
@@ -1375,10 +1363,6 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     : selectedTarget.kind === 'voce' ? (timeline.voiceTime ?? timeline.groups[0]?.start ?? 0)
       : selectedTarget.kind === 'gruppo' ? (timeline.groups[selectedTarget.groupIndex]?.start ?? 0)
         : (timeline.bars.find(b => b.bar === selectedTarget.bar)?.start ?? 0);
-  const selectedAttackConfidence = selectedAnchor?.confidence
-    ?? (selectedTarget.kind === 'gruppo' ? timeline.groups[selectedTarget.groupIndex]?.confidence
-      : selectedTarget.kind === 'barra' ? timeline.bars.find(b => b.bar === selectedTarget.bar)?.confidence
-        : selectedTarget.kind === 'beat' ? timeline.beatConfidence : timeline.voiceConfidence) ?? 0;
   const selectedAttackLabel = selectedTarget.kind === 'beat' ? 'Attacco beat / primo 1'
     : selectedTarget.kind === 'voce' ? 'Prima voce'
       : selectedTarget.kind === 'gruppo'
@@ -1390,23 +1374,19 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       d.offset = d.attacks.find(a => a.kind === 'beat')?.time ?? d.offset;
     });
   };
-  const attackRows: { key: string; label: string; time: number; confidence: number; origin: string; uncertain: boolean }[] = [
+  const attackRows: { key: string; label: string; time: number; origin: string }[] = [
     {
       key: 'beat', label: 'Attacco beat / primo 1', time: timeline.beatTime,
-      confidence: timeline.beatConfidence,
       origin: anchorFor(p.attacks, 'beat')?.origin ?? 'predefinito',
-      uncertain: timeline.beatConfidence < 0.55,
     },
     {
       key: 'voce', label: 'Prima voce', time: timeline.voiceTime ?? timeline.groups[0]?.start ?? 0,
-      confidence: timeline.voiceConfidence ?? 0,
-      origin: anchorFor(p.attacks, 'voce')?.origin ?? 'da riconoscere',
-      uncertain: (timeline.voiceConfidence ?? 0) < 0.55,
+      origin: anchorFor(p.attacks, 'voce')?.origin ?? 'automatico',
     },
     ...timeline.groups.map(tg => ({
       key: `gruppo:${tg.group.index}`,
       label: `${tg.group.section} · ${tg.group.label} · barre ${tg.group.startBar}–${tg.group.endBar}`,
-      time: tg.start, confidence: tg.confidence, origin: tg.origin, uncertain: tg.uncertain,
+      time: tg.start, origin: tg.origin,
     })),
   ];
   const selectedGroupIndex = selectedTarget.kind === 'gruppo' ? selectedTarget.groupIndex
@@ -1415,14 +1395,13 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       : 0;
 
   const alignmentPanel = (
-    <section className="alignment-panel" aria-label="Collega registrazione e testo">
+    <section className="alignment-panel" aria-label="Cosa registri">
       <div className="alignment-head">
         <div>
           <p className="eyebrow">Testo ↔ voce</p>
-          <h3>Prima scegli cosa registri, poi {APP_NAME} collega ogni barra</h3>
-          <p>Riconoscimento italiano offline sul telefono, vincolato al tuo testo. Se le prove confliggono si ferma: non assegna una barra sbagliata in silenzio.</p>
+          <h3>Scegli cosa registri</h3>
+          <p>Tocca una sezione o le singole barre. Al resto pensa {APP_NAME}, in automatico.</p>
         </div>
-        <span className="raw-pill">{alignmentEngineAvailable() ? 'OFFLINE SUL TELEFONO' : 'APP ANDROID'}</span>
       </div>
       <div className="target-picker" aria-label="Sezione o barre da registrare">
         <strong>Registrerai: {recordTarget?.label ?? 'scegli una sezione'}</strong>
@@ -1451,81 +1430,24 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         {!parsed.groups.length && <p className="hint">Scrivi prima il testo: qui sceglierai strofa, ritornello o singole barre.</p>}
       </div>
       {alignmentProgress && <div className="alignment-progress" role="status">
-        <strong>{alignmentProgress.phase}</strong>
+        <strong>Preparo la take…</strong>
         <span><i style={{ width: `${Math.round(alignmentProgress.ratio * 100)}%` }} /></span>
-        <button onClick={() => { alignmentAbortRef.current?.abort(); void cancelAlignment(); }}>Annulla analisi</button>
+        <button onClick={() => { alignmentAbortRef.current?.abort(); void cancelAlignment(); }}>Annulla</button>
       </div>}
-      {alignmentClip?.alignment ? <div className={`alignment-result ${alignmentClip.alignment.status}`}>
-        <div className="alignment-result-head">
-          <div>
-            <strong>{alignmentClip.alignment.status === 'pronta' ? '✓ Barre collegate e applicate'
-              : alignmentClip.alignment.status === 'confermata' ? '✓ Allineamento confermato da te'
-              : '⛔ Mi fermo: serve la tua conferma'}</strong>
-            <small>{alignmentClip.alignment.recognizedWords}/{alignmentClip.alignment.expectedWords} parole agganciate · sicurezza media {Math.round(alignmentClip.alignment.confidence * 100)}% · {alignmentClip.alignment.engine}</small>
-          </div>
-          <button disabled={!!alignmentProgress || recording}
-            onClick={() => track && analyzeTakeAlignment(track.id, alignmentClip.id).catch(fail)}>Rianalizza take</button>
-        </div>
-        {!!alignmentClip.alignment.unknownWords.length && <p className="hint">Parole non riconosciute con sicurezza: {alignmentClip.alignment.unknownWords.join(', ')}. Le ancoro per posizione e con il tuo allenamento, non le invento.</p>}
-        <div className="alignment-bars">
-          {alignmentClip.alignment.bars.map(bar => {
-            const correction = alignmentCorrections[bar.bar] ?? { start: bar.start, end: bar.end };
-            return <article key={bar.bar} className={bar.status}>
-              <div className="alignment-bar-head">
-                <strong>Barra {bar.bar} · {bar.section}</strong>
-                <span>{fmtMs(bar.start)}–{fmtMs(bar.end)} · {Math.round(bar.confidence * 100)}%</span>
-              </div>
-              <p>{bar.text}</p>
-              <div className="alignment-words">
-                {bar.words.map((word, i) => <span key={i} className={word.matched ? 'matched' : 'estimated'}
-                  title={word.heard ? `Sentito: ${word.heard}` : 'Tempo stimato'}>{word.text}</span>)}
-              </div>
-              {!!bar.conflicts.length && <ul>{bar.conflicts.map(c => <li key={c}>{c}</li>)}</ul>}
-              <div className="row">
-                <button onClick={() => { seek(bar.start); void schedule(bar.start); }}>▶ Ascolta barra</button>
-                {bar.candidates?.map(candidate => <button key={`${candidate.label}-${candidate.start}`}
-                  onClick={() => setAlignmentCorrections(prev => ({ ...prev, [bar.bar]: { start: candidate.start, end: candidate.end } }))}>
-                  {candidate.label} {fmtMs(candidate.start)}
-                </button>)}
-              </div>
-              {alignmentClip.alignment?.status === 'da-confermare' && <div className="alignment-correction">
-                <label>Inizio (s)<input type="number" min="0" step="0.01" value={correction.start.toFixed(2)}
-                  onChange={e => setAlignmentCorrections(prev => ({ ...prev, [bar.bar]: { ...correction, start: Math.max(0, +e.target.value || 0) } }))} /></label>
-                <label>Fine (s)<input type="number" min="0" step="0.01" value={correction.end.toFixed(2)}
-                  onChange={e => setAlignmentCorrections(prev => ({ ...prev, [bar.bar]: { ...correction, end: Math.max(correction.start + 0.03, +e.target.value || correction.end) } }))} /></label>
-                <button onClick={() => setAlignmentCorrections(prev => ({ ...prev, [bar.bar]: { start: playhead, end: Math.max(playhead + 0.03, correction.end) } }))}>
-                  L’attacco è qui
-                </button>
-              </div>}
-            </article>;
-          })}
-        </div>
-        {alignmentClip.alignment.status === 'da-confermare' && <button className="primary wide"
-          onClick={() => confirmSelectedAlignment().catch(fail)}>
-          Confermo queste barre e insegno alla mia voce
-        </button>}
-      </div> : alignmentClip ? <div className="alignment-empty">
-        <p>Questa take non è ancora collegata al testo{alignmentClip.target ? ` (${alignmentClip.target.label})` : ''}.</p>
-        <button className="primary" disabled={!!alignmentProgress || recording || !alignmentClip.target}
-          onClick={() => track && analyzeTakeAlignment(track.id, alignmentClip.id).catch(fail)}>
-          Collega take al testo
-        </button>
-        {!alignmentEngineAvailable() && <small>Nell’anteprima web non mando la voce online: il riconoscimento offline funziona nell’APK Android.</small>}
-      </div> : <p className="hint">Registra una take su Voce principale: appena finisci, l’analisi parte da sola.</p>}
     </section>
   );
   const voiceTrainingPanel = (
     <section className="alignment-panel training-panel" aria-label="Allenamento voce personale">
       <p className="eyebrow">Allenamento voce</p>
       <h3>{APP_NAME} impara come pronunci tu</h3>
-      <p>Non è un fine-tuning neurale finto: è adattamento personale locale di pronunce, slang, ritmo, pause e correzioni confermate. La voce resta sul telefono.</p>
-      <ul className="training-summary">{trainingSummary(voiceTraining).map(note => <li key={note}>{note}</li>)}</ul>
+      <p>Non è un fine-tuning neurale finto: è adattamento personale locale di pronunce, slang, ritmo e pause. La voce resta sul telefono.</p>
+      {!!voiceTraining.pronunciations.length && <p className="hint">{voiceTraining.pronunciations.length} pronunce tue salvate sul telefono.</p>}
       <div className="row">
         <button className="primary" onClick={() => {
           const main = p.tracks.find(t => t.kind === 'Voce principale') ?? p.tracks[0];
           if (main) setSelectedTrack(main.id);
           setTab('registra');
-          notice(`Registra ${recordTarget?.label ?? 'la parte scelta'}: poi conferma le barre e ${APP_NAME} impara da quella take.`);
+          notice(`Registra ${recordTarget?.label ?? 'la parte scelta'}.`);
         }}>Registra una frase nota</button>
         <button disabled={!alignmentEngineAvailable()} onClick={() => prepareAlignmentModel()
           .then(() => notice('Modello italiano offline pronto sul telefono.')).catch(fail)}>
@@ -1566,7 +1488,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
             .then(() => notice('Profilo voce importato sul telefono.')).catch(fail);
         }} /></label>
         <button className="danger-ghost" onClick={() => {
-          if (confirm('Cancellare pronunce, ritmo e correzioni imparate? Le take e i progetti restano.'))
+          if (confirm('Cancellare pronunce e ritmo imparati? Le take e i progetti restano.'))
             void saveVoiceTraining(emptyVoiceTraining()).catch(fail);
         }}>Cancella allenamento</button>
       </div>
@@ -1585,12 +1507,6 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           {attackBusy ? 'Analizzo…' : '↻ Riconosci attacchi'}
         </button>
       </div>
-      {timeline.uncertain && <p className="attack-warning" role="status">
-        ⚠ Attacco incerto: controlla i marker gialli. Ascolta, premi <strong>“L’attacco è qui”</strong> nel momento giusto oppure trascina il marker.
-      </p>}
-      {!!attackNotes.length && <ul className="attack-notes">
-        {attackNotes.map((note, i) => <li key={i}>{note}</li>)}
-      </ul>}
 
       <div className="attack-wave-wrap">
         <div className="attack-wave" style={{ width: Math.max(360, duration * attackZoom) }}
@@ -1608,9 +1524,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           </span>)}
           <span className="attack-playhead" style={{ left: playhead * attackZoom }} />
           {attackRows.map(row => <button key={row.key} type="button"
-            className={`attack-marker marker-${row.key.split(':')[0]}${selectedAttack === row.key ? ' on' : ''}${row.uncertain ? ' uncertain' : ''}`}
+            className={`attack-marker marker-${row.key.split(':')[0]}${selectedAttack === row.key ? ' on' : ''}`}
             style={{ left: row.time * attackZoom }}
-            aria-label={`Marker ${row.label} a ${fmtMs(row.time)}${row.uncertain ? ', incerto' : ''}`}
+            aria-label={`Marker ${row.label} a ${fmtMs(row.time)}`}
             aria-pressed={selectedAttack === row.key}
             onClick={e => { e.stopPropagation(); setSelectedAttack(row.key); seek(row.time); }}
             onPointerDown={e => {
@@ -1648,7 +1564,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           aria-pressed={selectedAttack === row.key}
           onClick={() => { setSelectedAttack(row.key); seek(row.time); }}>
           <span><strong>{row.label}</strong>
-            <small>{row.origin} · sicurezza {Math.round(row.confidence * 100)}%{row.uncertain ? ' · attacco incerto' : ''}</small></span>
+            <small>{row.origin === 'manuale' ? 'Segnato da te' : 'Automatico'}</small></span>
           <b>{fmtMs(row.time)}</b>
         </button>)}
         {!parsed.groups.length && <p className="hint">Scrivi il testo: qui compariranno strofe, ritornelli e gruppi con i loro attacchi.</p>}
@@ -1671,12 +1587,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
 
       <div className="attack-editor">
         <strong>{selectedAttackLabel} · {fmtMs(selectedAttackTime)}</strong>
-        <small>
-          {selectedAnchor
-            ? `${selectedAnchor.origin}${selectedAnchor.locked ? ' · bloccato' : ''} · sicurezza ${Math.round(selectedAttackConfidence * 100)}%`
-            : `derivato · sicurezza ${Math.round(selectedAttackConfidence * 100)}%`}
-          {selectedAttackConfidence < 0.55 ? ' · attacco incerto' : ''}
-        </small>
+        <small>{selectedAnchor?.origin === 'manuale' ? 'Segnato da te' : 'Automatico'}{selectedAnchor?.locked ? ' · bloccato' : ''}</small>
         <button className="primary wide attack-here" disabled={recording}
           onClick={() => {
             setAttackTime(selectedTarget, playheadRef.current);
@@ -1688,7 +1599,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         <div className="row">
           {[-0.1, -0.01, 0.01, 0.1].map(delta => <button key={delta}
             onClick={() => setAttackTime(selectedTarget, selectedAttackTime + delta)}>
-            {delta < 0 ? '−' : '+'}{Math.abs(delta * 1000)} ms
+            {delta === -0.1 ? '− molto' : delta === -0.01 ? '− poco' : delta === 0.01 ? '+ poco' : '+ molto'}
           </button>)}
           <button onClick={() => setAttackTime(selectedTarget,
             selectedTarget.kind === 'beat' ? selectedAttackTime : snapToTimeline(selectedAttackTime, timeline, 'beat'))}>
@@ -1718,7 +1629,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           </button>
         </div>
         {!!selectedAnchor?.candidates?.length && <div className="attack-candidates">
-          <small>Altri attacchi possibili riconosciuti:</small>
+          <small>Altri punti da provare:</small>
           <div className="row tight">
             {selectedAnchor.candidates.map(candidate => <button key={candidate} className="chip"
               onClick={() => setAttackTime(selectedTarget, candidate)}>{fmtMs(candidate)}</button>)}
@@ -1746,20 +1657,27 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       <span className="badge">{JSON.stringify(beatDraft)!==JSON.stringify(beatEdit)?'Bozza non applicata · ':''}{fmt(editedBeatDuration(beatDraft,beat.duration))} anteprima</span></div>
     <small>Originale intoccabile. Anteprima immediata; quando applichi, attacchi e clip si spostano con la nuova struttura.</small>
     <div className="settings-grid">
-      <label>Taglia intro da (s)<input type="number" min="0" max={beat.duration} step="0.1" value={beatDraft.trimStart}
-        onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, trimStart: Number(e.target.value) }, beat.duration))} /></label>
-      <label>Taglia outro a (s)<input type="number" min="0" max={beat.duration} step="0.1" value={beatDraft.trimEnd ?? beat.duration}
-        onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, trimEnd: Number(e.target.value) }, beat.duration))} /></label>
-      <label>Ripeti da (s)<input type="number" min="0" max={beat.duration} step="0.1" value={beatDraft.repeatStart ?? ''}
-        placeholder="—" onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, repeatStart: e.target.value === '' ? undefined : Number(e.target.value), repeatCount: beatDraft.repeatCount || 1 }, beat.duration))} /></label>
-      <label>Ripeti fino a (s)<input type="number" min="0" max={beat.duration} step="0.1" value={beatDraft.repeatEnd ?? ''}
-        placeholder="—" onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, repeatEnd: e.target.value === '' ? undefined : Number(e.target.value) }, beat.duration))} /></label>
-      <label>Copie extra<input type="number" min="0" max="16" step="1" value={beatDraft.repeatCount}
-        onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, repeatCount: Number(e.target.value) }, beat.duration))} /></label>
-      <label>Fade in (s)<input type="number" min="0" max="30" step="0.1" value={beatDraft.fadeIn}
-        onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, fadeIn: Number(e.target.value) }, beat.duration))} /></label>
-      <label>Fade out (s)<input type="number" min="0" max="30" step="0.1" value={beatDraft.fadeOut}
-        onChange={e => setBeatDraft(normalizeBeatEdit({ ...beatDraft, fadeOut: Number(e.target.value) }, beat.duration))} /></label>
+      <PluginControl label="Intro finisce a" hint="Tocca o trascina" min={0} max={beat.duration} step={0.1}
+        value={beatDraft.trimStart} reset={0} format={fmtMs}
+        onChange={v => setBeatDraft(normalizeBeatEdit({ ...beatDraft, trimStart: v }, beat.duration))} />
+      <PluginControl label="Outro finisce a" hint="Tocca o trascina" min={0} max={beat.duration} step={0.1}
+        value={beatDraft.trimEnd ?? beat.duration} reset={beat.duration} format={fmtMs}
+        onChange={v => setBeatDraft(normalizeBeatEdit({ ...beatDraft, trimEnd: v }, beat.duration))} />
+      <PluginControl label="Ripeti da" hint="Parte da ripetere" min={0} max={beat.duration} step={0.1}
+        value={beatDraft.repeatStart ?? beatDraft.trimStart} reset={beatDraft.trimStart} format={fmtMs}
+        onChange={v => setBeatDraft(normalizeBeatEdit({ ...beatDraft, repeatStart: v, repeatCount: beatDraft.repeatCount || 1 }, beat.duration))} />
+      <PluginControl label="Ripeti fino a" hint="Fine della parte ripetuta" min={0} max={beat.duration} step={0.1}
+        value={beatDraft.repeatEnd ?? beatDraft.trimEnd ?? beat.duration} reset={beat.duration} format={fmtMs}
+        onChange={v => setBeatDraft(normalizeBeatEdit({ ...beatDraft, repeatEnd: v, repeatCount: beatDraft.repeatCount || 1 }, beat.duration))} />
+      <PluginControl label="Copie extra" hint="Quante volte si ripete" min={0} max={16} step={1}
+        value={beatDraft.repeatCount} reset={0} format={v => `${Math.round(v)}`}
+        onChange={v => setBeatDraft(normalizeBeatEdit({ ...beatDraft, repeatCount: Math.round(v) }, beat.duration))} />
+      <PluginControl label="Fade in" hint="Entrata dolce del beat" min={0} max={30} step={0.5}
+        value={beatDraft.fadeIn} reset={0} format={fmtMs}
+        onChange={v => setBeatDraft(normalizeBeatEdit({ ...beatDraft, fadeIn: v }, beat.duration))} />
+      <PluginControl label="Fade out" hint="Uscita dolce del beat" min={0} max={30} step={0.5}
+        value={beatDraft.fadeOut} reset={0} format={fmtMs}
+        onChange={v => setBeatDraft(normalizeBeatEdit({ ...beatDraft, fadeOut: v }, beat.duration))} />
     </div>
     <div className="row wrap-row">
       <button onClick={() => setBeatDraft(d => normalizeBeatEdit({ ...d, trimStart: playhead }, beat.duration))}>Intro finisce qui {fmtMs(playhead)}</button>
@@ -1769,6 +1687,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     <div className="row wrap-row">
       <button onClick={previewBeatDraft}>▶ Anteprima</button>
       <button className="primary" disabled={JSON.stringify(beatDraft)===JSON.stringify(beatEdit)} onClick={applyBeatEdit}>Applica al progetto</button>
+      <button onClick={() => setBeatDraft(d => normalizeBeatEdit({ ...d, repeatStart: undefined, repeatEnd: undefined, repeatCount: 0 }, beat.duration))}>Niente ripetizione</button>
       <button onClick={() => setBeatDraft(defaultBeatEdit())}>Beat intero</button>
     </div>
     <small>Durata anteprima: {fmt(editedBeatDuration(beatDraft, beat.duration))}. BPM e testo non cambiano; se tagli una parte con clip, ZENO te lo dice.</small>
@@ -1783,8 +1702,6 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         {group.clips.map((clip, index) => {
           const metric = compareMetrics[clip.id];
           const source = sources.find(x => x.id === clip.sourceId);
-          const expected = clip.alignment?.bars[0]?.start;
-          const delay = expected !== undefined && metric?.firstVoiceOffset !== undefined ? (clip.start + metric.firstVoiceOffset) - expected : undefined;
           return <article className={`compare-take ${comparePreviewId === clip.id ? 'previewing' : ''} ${clip.active !== false ? 'chosen' : ''}`} key={clip.id}>
             <div className="row spread"><strong>{String.fromCharCode(65 + index)} · {clip.name}</strong>
               {clip.active !== false && <span className="badge">attiva</span>}</div>
@@ -1795,9 +1712,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
               <span>{metric ? `Picco ${Number.isFinite(metric.peakDb) ? metric.peakDb.toFixed(1) : '−∞'} dB` : 'Livello…'}</span>
               <span>{metric ? `Media ${Number.isFinite(metric.rmsDb) ? metric.rmsDb.toFixed(1) : '−∞'} dB` : ''}</span>
               <span className={metric?.clippingSamples ? 'metric-bad' : ''}>{metric?.clippingSamples ? `Clipping ${metric.clippingSamples}` : 'Niente clipping'}</span>
-              <span>{metric?.firstVoiceOffset !== undefined ? `Voce dopo ${metric.firstVoiceOffset.toFixed(2)} s` : 'Voce non rilevata'}</span>
-              <span>{clip.alignment ? `Allineamento ${clip.alignment.status} ${Math.round(clip.alignment.confidence * 100)}%` : 'Allineamento —'}</span>
-              {delay !== undefined && <span>Ritardo {Math.round(delay * 1000)} ms</span>}
+              <span>{metric?.firstVoiceOffset !== undefined ? `Voce da ${fmtMs(metric.firstVoiceOffset)}` : 'Voce non rilevata'}</span>
             </div>
             <div className="row">
               <button className="grow" onClick={() => previewTake(group.trackId, clip.id).catch(fail)}>▶ Ascolta {String.fromCharCode(65 + index)}</button>
@@ -1830,62 +1745,100 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     </>}
   </section>;
 
+
+  const applyProduction = (production: ProductionSettings) => {
+    const previousPreset = pRef.current.studio.production.preset;
+    change(d => {
+      d.studio.production = production;
+      d.studio.enabled = true;
+      if (production.preset !== previousPreset
+        && (production.preset === 'naturale' || production.preset === 'trap' || production.preset === 'tutto' || production.preset === 'solo-mix-master')) {
+        const preset = production.preset === 'trap' ? 'trap'
+          : production.preset === 'naturale' ? 'naturale' : 'professionale';
+        d.studio.preset = preset; Object.assign(d.studio, STUDIO_PRESETS[preset]);
+      }
+    });
+    if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
+  };
+  const productionToggle = (
+    key: 'clean' | 'doubles' | 'sporche' | 'harmonies' | 'adlibEnhance' | 'voiceEffects' | 'delay' | 'reverb' | 'balanceDucking' | 'mix' | 'master' | 'finalCheck',
+    label: string, hint: string,
+  ) => <EditorToggle key={key} label={label} hint={hint} on={p.studio.production[key]} disabled={recording}
+    onChange={on => applyProduction({ ...p.studio.production, [key]: on, preset: 'personalizzato' })} />;
+  const productionSlider = (
+    key: 'doublesAmount' | 'doublesWidth' | 'harmoniesAmount', label: string, hint: string, reset: number,
+  ) => <PluginControl key={key} label={label} hint={hint} value={p.studio.production[key]} reset={reset}
+    onStart={snap} onChange={v => edit(d => {
+      d.studio.enabled = true;
+      d.studio.production = { ...d.studio.production, [key]: v, preset: 'personalizzato' };
+    })} />;
+  const manualSlider = (
+    key: 'clean' | 'presence' | 'compression' | 'saturation' | 'delay' | 'reverb' | 'width' | 'tuneAmount',
+    label: string, hint: string,
+  ) => !track ? null
+    : track.manual?.generatedKind === 'originale'
+      ? <p key={key} className="hint">Originale intoccabile: seleziona un’altra traccia per {label.toLowerCase()}.</p>
+      : <PluginControl key={key} label={`${label} · ${track.name}`} hint={hint}
+    value={(track.manual?.[key] ?? (key === 'tuneAmount' ? p.studio.tuneAmount : .5)) as number}
+    reset={key === 'tuneAmount' ? p.studio.tuneAmount : .5}
+    onStart={snap} onChange={v => edit(d => {
+      d.studio.enabled = true;
+      const t = d.tracks.find(x => x.id === track.id); if (!t) return;
+      const touched = new Set(t.manual?.touched ?? []); touched.add(key);
+      t.manual = { ...t.manual, [key]: v, touched: [...touched] };
+      if (t.manual.generatedKind && t.manual.generatedKind !== 'originale') t.manual.locked = true;
+    })} />;
+  const generatedTrack = (kind: 'doppie' | 'sporche' | 'armonie') =>
+    p.tracks.find(t => t.manual?.generatedKind === kind);
+  const regenerateButton = (kind: 'doppie' | 'sporche' | 'armonie', label: string) => {
+    const existing = generatedTrack(kind);
+    return existing
+      ? <button disabled={recording} onClick={() => regenerateTrack(existing.id).catch(fail)}>Rigenera {label} con queste scelte</button>
+      : <small className="hint">Si crea nel render e negli stem con queste scelte.</small>;
+  };
+  const editorPanels: [EditorPanel, string][] = [
+    ['autotune', 'Auto-Tune'], ['voce', 'Voce'], ['effetti', 'Effetti'],
+    ['doppie', 'Doppie'], ['sporche', 'Sporche'], ['armonie', 'Armonie'],
+    ['delay', 'Delay'], ['riverbero', 'Riverbero'], ['mix', 'Mix'], ['master', 'Master'],
+  ];
+
   const studioPanel = (
-    <section className={p.studio.enabled ? 'studio-plugin on' : 'studio-plugin'} aria-label="Studio automatico">
+    <section className={p.studio.enabled ? 'studio-plugin on editor-zeno' : 'studio-plugin editor-zeno'} aria-label="Editor ZENO">
       <div className="studio-plugin-head">
         <div>
-          <p className="eyebrow">Unico plugin · analisi sul telefono</p>
-          <h3>Studio automatico</h3>
-          <p>Tu decidi se e dove usare l’Auto-Tune, anche barra per barra. Mix e master sono separati. Nessun cloud: l’analisi avviene qui, gli originali restano intoccabili.</p>
+          <p className="eyebrow">Dopo la produzione · tocca e ascolta</p>
+          <h3>Editor {APP_NAME}</h3>
+          <p>Ogni pannello cambia davvero ascolto ed export. Gli originali restano intoccabili.</p>
         </div>
         <button className={p.studio.enabled ? 'studio-power on' : 'studio-power'} aria-pressed={p.studio.enabled}
           onClick={() => {
             const next = !p.studio.enabled;
             change(d => { d.studio.enabled = next; });
             notice(next
-              ? 'Produzione automatica accesa: valgono le spunte qui sotto. Auto-Tune resta come lo hai scelto tu.'
-              : 'Produzione automatica spenta: niente pulizia, doppie, sporche, armonie, effetti, mix o master automatici. Auto-Tune resta come lo hai scelto tu.');
+              ? 'Produzione accesa: valgono le scelte qui sotto. Auto-Tune resta come lo hai scelto tu.'
+              : 'Produzione spenta. Auto-Tune resta come lo hai scelto tu.');
             if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
           }}>
           {p.studio.enabled ? '● PRODUZIONE ON' : '○ PRODUZIONE OFF'}
         </button>
       </div>
-      <ProductionChoices value={p.studio.production} autotune={p.studio.autotuneEnabled}
-        context="studio" showSeparate={false} showResult={false} disabled={recording}
-        onAutotuneChange={next => {
-          change(d => { d.studio.autotuneEnabled = next; });
-          notice(next ? 'Auto-Tune acceso dove hai scelto tu.' : 'Auto-Tune spento ovunque. Le altre spunte non cambiano.');
-          if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
-        }}
-        onChange={production => {
-          const previousPreset = pRef.current.studio.production.preset;
-          change(d => {
-            d.studio.production = production;
-            d.studio.enabled = true;
-            // Solo un cambio preset esplicito cambia gli slider Studio.
-            // Modificare una spunta diventa Personalizzato e non li tocca.
-            if (production.preset !== previousPreset
-              && (production.preset === 'naturale' || production.preset === 'trap' || production.preset === 'tutto' || production.preset === 'solo-mix-master')) {
-              const preset = production.preset === 'trap' ? 'trap'
-                : production.preset === 'naturale' ? 'naturale' : 'professionale';
-              d.studio.preset = preset; Object.assign(d.studio, STUDIO_PRESETS[preset]);
-            }
-          });
-          if (playing) setTimeout(() => void schedule(playheadRef.current, loop), 60);
-        }} />
+      <div className="editor-history" role="group" aria-label="Annulla e ripeti">
+        <button onClick={undo} disabled={!past.length || recording}>↩ Annulla</button>
+        <button onClick={redo} disabled={!future.length || recording}>↪ Ripeti</button>
+      </div>
       <div className="studio-ab" role="group" aria-label="Confronto A B">
         <button aria-pressed={abMode === 'scelto'} className={abMode === 'scelto' ? 'on' : ''} onClick={() => {
           draftPreviewRef.current = undefined; setAbMode('scelto');
           notice('Ascolti come hai scelto tu. Le impostazioni salvate non sono cambiate.');
           void schedule(playheadRef.current, loop);
-        }}>Come ho scelto</button>
+        }}>A · Come ho scelto</button>
         <button aria-pressed={abMode === 'grezzo'} className={abMode === 'grezzo' ? 'on' : ''} onClick={() => {
           const draft = structuredClone(pRef.current);
           draft.studio = { ...draft.studio, enabled: false, autotuneEnabled: false };
           draftPreviewRef.current = draft; setAbMode('grezzo');
           notice('Anteprima tutto grezzo: non cambia le tue impostazioni salvate.');
           void schedule(playheadRef.current, loop);
-        }}>Tutto grezzo</button>
+        }}>B · Tutto grezzo</button>
         {p.tracks.some(t => t.manual?.generatedKind === 'originale') && <button
           aria-pressed={abMode === 'originale'} className={abMode === 'originale' ? 'on' : ''}
           onClick={() => {
@@ -1912,14 +1865,36 @@ export default function Studio({ initial, beat, back, fail, notice }: {
             </div>)}
         </div>
       </div>
-      <div className="studio-presets" role="group" aria-label="Preset Studio automatico">
+      <h4>Preset produzione</h4>
+      <div className="preset-grid editor-presets" role="group" aria-label="Preset produzione">
+        {([['tutto', 'Tutto professionale'], ['naturale', 'Naturale'], ['trap', 'Trap forte'],
+          ['solo-mix-master', 'Solo mix e master'], ['personalizzato', 'Personalizzato']] as [ProductionPreset, string][]).map(([preset, label]) =>
+          <button key={preset} type="button" disabled={recording} aria-pressed={p.studio.production.preset === preset}
+            className={p.studio.production.preset === preset ? 'on' : ''}
+            onClick={() => {
+              if (preset === p.studio.production.preset) return;
+              if (preset !== 'personalizzato' && p.studio.production.preset === 'personalizzato'
+                && !confirm(`Usare “${label}”? Sostituisce le scelte fatte a mano. Puoi annullare.`)) return;
+              applyProduction(preset === 'personalizzato'
+                ? { ...p.studio.production, preset }
+                : productionPresetSettings(preset));
+            }}><strong>{label}</strong></button>)}
+      </div>
+      <h4>Preset suono</h4>
+      <div className="studio-presets" role="group" aria-label="Preset suono">
         {([['naturale', 'Naturale', 'Correzione dolce'], ['professionale', 'Professionale', 'Consigliato'], ['trap', 'Trap forte', 'Auto-Tune evidente']] as [StudioPreset, string, string][]).map(([preset, label, hint]) =>
           <button key={preset} className={!studioCustom && p.studio.preset === preset ? 'on' : ''} onClick={() => applyPreset(preset)}>
             <strong>{label}</strong><small>{hint}</small>
           </button>)}
       </div>
       {studioCustom && <p className="studio-custom">Impostazioni personalizzate: restano salvate nel progetto e nel backup.</p>}
+      <nav className="editor-nav" aria-label="Pannelli editor">
+        {editorPanels.map(([key, label]) =>
+          <button key={key} type="button" aria-pressed={editorPanel === key}
+            className={editorPanel === key ? 'on' : ''} onClick={() => setEditorPanel(key)}>{label}</button>)}
+      </nav>
 
+      {editorPanel === 'autotune' && <div className="editor-panel" aria-label="Pannello Auto-Tune">
       <div className="autotune-box">
         <div className="autotune-head">
           <div><strong>Auto-Tune</strong><small>Decidi tu: acceso/spento, in quali barre e in quali tracce.</small></div>
@@ -1987,12 +1962,11 @@ export default function Studio({ initial, beat, back, fail, notice }: {
             </button>)}</div>
         </div>
       </div>
-      <h4>Plugin dopo la produzione</h4><p className="hint">Auto-Tune, Mix e Master si toccano qui con precisione. Le modifiche si salvano; anteprima con Play o “Analizza e prepara”, senza render pesante a ogni movimento.</p><div className="studio-sliders">
-        {studioSlider('Intensità Auto-Tune', 'Quanto porta ogni nota nella scala', 'tuneAmount')}
-        {studioSlider('Velocità', 'Bassa naturale, alta effetto trap', 'tuneSpeed')}
-        {studioSlider('Mix & Master', 'Pulizia, presenza, compressione e loudness', 'mixMaster')}
-        {studioSlider('Spazio', 'Riverbero e delay a tempo del beat', 'space')}
-      </div>
+        <div className="studio-sliders">
+          {studioSlider('Intensità Auto-Tune', 'Quanto porta ogni nota nella scala', 'tuneAmount')}
+          {studioSlider('Velocità', 'Bassa naturale, alta effetto trap', 'tuneSpeed')}
+          {manualSlider('tuneAmount', 'Auto-Tune traccia', 'Solo per la traccia selezionata')}
+        </div>
       <div className="settings-grid studio-key-grid">
         <label>Tonalità
           <select value={p.studio.keyMode} onChange={e => change(d => { d.studio.keyMode = e.target.value as 'automatica' | 'manuale'; })}>
@@ -2017,9 +1991,149 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           </select>
         </label>
       </div>
+      </div>}
+
+      {editorPanel === 'voce' && <div className="editor-panel" aria-label="Pannello Voce">
+        <div className="editor-toggles">
+          {productionToggle('clean', 'Pulisci la voce', 'Rumore, respiri forti e sibilanti dure')}
+          {productionToggle('voiceEffects', 'Effetti voce', 'Presenza, corpo e compressione')}
+          {productionToggle('adlibEnhance', 'Valorizza adlib', 'Adlib già presenti, più chiari e larghi')}
+        </div>
+        <div className="studio-sliders">
+          {manualSlider('clean', 'Pulizia', 'Solo per la traccia selezionata')}
+          {manualSlider('presence', 'Presenza / EQ', 'Solo per la traccia selezionata')}
+          {manualSlider('compression', 'Compressione', 'Solo per la traccia selezionata')}
+        </div>
+      </div>}
+
+      {editorPanel === 'effetti' && <div className="editor-panel" aria-label="Pannello Effetti">
+        <div className="editor-toggles">
+          {productionToggle('voiceEffects', 'Effetti voce', 'Presenza, corpo e compressione')}
+          {productionToggle('adlibEnhance', 'Valorizza adlib', 'Adlib già presenti, più chiari e larghi')}
+          {productionToggle('delay', 'Delay a tempo', 'Eco agganciata ai BPM')}
+          {productionToggle('reverb', 'Riverbero', 'Spazio intorno alla voce')}
+        </div>
+        <div className="studio-sliders">
+          {manualSlider('saturation', 'Saturazione', 'Solo per la traccia selezionata')}
+          {manualSlider('width', 'Larghezza', 'Solo per la traccia selezionata')}
+          {studioSlider('Spazio', 'Delay e riverbero insieme', 'space')}
+        </div>
+      </div>}
+
+      {editorPanel === 'doppie' && <div className="editor-panel" aria-label="Pannello Doppie">
+        <div className="editor-toggles">
+          {productionToggle('doubles', 'Crea doppia voce', 'Due copie della tua voce a sinistra e destra')}
+        </div>
+        <div className="studio-sliders">
+          {productionSlider('doublesAmount', 'Quantità doppie', 'Quanto si sentono', .65)}
+          {productionSlider('doublesWidth', 'Larghezza doppie', 'Quanto sono aperte L/R', .75)}
+          {manualSlider('width', 'Larghezza traccia', 'Solo per la traccia selezionata')}
+        </div>
+        {regenerateButton('doppie', 'doppie')}
+      </div>}
+
+      {editorPanel === 'sporche' && <div className="editor-panel" aria-label="Pannello Sporche">
+        <div className="editor-toggles">
+          {productionToggle('sporche', 'Crea le sporche', 'Dai finali reali della tua voce')}
+        </div>
+        <div className="segmented" role="group" aria-label="Quantità sporche">
+          {(['poche', 'normali', 'tante'] as SporcheAmount[]).map(amount =>
+            <button key={amount} type="button" disabled={recording}
+              aria-pressed={p.studio.production.sporcheAmount === amount}
+              className={p.studio.production.sporcheAmount === amount ? 'on' : ''}
+              onClick={() => applyProduction({ ...p.studio.production, sporche: true, sporcheAmount: amount, preset: 'personalizzato' })}>
+              {amount[0].toUpperCase() + amount.slice(1)}
+            </button>)}
+        </div>
+        {regenerateButton('sporche', 'sporche')}
+      </div>}
+
+      {editorPanel === 'armonie' && <div className="editor-panel" aria-label="Pannello Armonie">
+        <div className="editor-toggles">
+          {productionToggle('harmonies', 'Crea armonie / cori', 'Voci in tonalità sopra la tua')}
+        </div>
+        <div className="studio-sliders">
+          {productionSlider('harmoniesAmount', 'Quantità armonie', 'Quanto si sentono', .45)}
+          {manualSlider('width', 'Larghezza traccia', 'Solo per la traccia selezionata')}
+        </div>
+        {regenerateButton('armonie', 'armonie')}
+      </div>}
+
+      {editorPanel === 'delay' && <div className="editor-panel" aria-label="Pannello Delay">
+        <div className="editor-toggles">
+          {productionToggle('delay', 'Delay a tempo', 'Eco musicale agganciata ai BPM del beat')}
+        </div>
+        <div className="studio-sliders">
+          {studioSlider('Spazio', 'Delay e riverbero insieme', 'space')}
+          {manualSlider('delay', 'Delay traccia', 'Solo per la traccia selezionata')}
+        </div>
+      </div>}
+
+      {editorPanel === 'riverbero' && <div className="editor-panel" aria-label="Pannello Riverbero">
+        <div className="editor-toggles">
+          {productionToggle('reverb', 'Riverbero', 'Spazio intorno alla voce, senza coprirla')}
+        </div>
+        <div className="studio-sliders">
+          {studioSlider('Spazio', 'Delay e riverbero insieme', 'space')}
+          {manualSlider('reverb', 'Riverbero traccia', 'Solo per la traccia selezionata')}
+        </div>
+      </div>}
+
+      {editorPanel === 'mix' && <div className="editor-panel" aria-label="Pannello Mix">
+        <div className="editor-toggles">
+          {productionToggle('mix', 'Mix professionale', 'Volumi, panoramica e larghezza insieme')}
+          {productionToggle('balanceDucking', 'Bilancia voce e beat', 'La voce resta davanti al beat')}
+        </div>
+        <div className="studio-sliders">
+          {studioSlider('Mix & Master', 'Pulizia, presenza, compressione e loudness', 'mixMaster')}
+          <PluginControl label="Volume beat" hint="Solo il beat" min={0} max={1.2} step={.01}
+            value={p.beatVolume} reset={.9} onStart={snap}
+            onChange={v => edit(d => { d.beatVolume = v; })} />
+          <PluginControl label="Pan beat" hint="Sinistra, centro o destra" min={-1} max={1} step={.01}
+            value={p.beatPan} reset={0} onStart={snap}
+            format={v => v === 0 ? 'centro' : v < 0 ? `L ${Math.round(-v * 100)}` : `R ${Math.round(v * 100)}`}
+            onChange={v => edit(d => { d.beatPan = v; })} />
+        </div>
+        <h4>Tracce</h4>
+        <div className="editor-tracks">
+          {p.tracks.filter(tr => tr.clips.length || tr.id === track?.id).map(tr =>
+            <div key={tr.id} className={track?.id === tr.id ? 'editor-track on' : 'editor-track'}>
+              <div className="row spread">
+                <button type="button" className="editor-track-name" onClick={() => { setSelectedTrack(tr.id); setSelectedClip(undefined); }}>
+                  <strong>{tr.name}</strong><small>{tr.kind}</small>
+                </button>
+                <span className="row tight">
+                  <button type="button" className={tr.muted ? 'toggle on' : 'toggle'} aria-pressed={tr.muted}
+                    onClick={() => updateTrack(tr.id, t => { t.muted = !t.muted; }, true)}>Mute</button>
+                  <button type="button" className={tr.solo ? 'toggle on' : 'toggle'} aria-pressed={tr.solo}
+                    onClick={() => updateTrack(tr.id, t => { t.solo = !t.solo; }, true)}>Solo</button>
+                </span>
+              </div>
+              <div className="studio-sliders">
+                <PluginControl label={`Volume · ${tr.name}`} min={0} max={1.5} step={.01}
+                  value={tr.volume} reset={.9} onStart={snap}
+                  onChange={v => updateTrack(tr.id, t => { t.volume = v; })} />
+                <PluginControl label={`Pan · ${tr.name}`} min={-1} max={1} step={.01}
+                  value={tr.pan} reset={0} onStart={snap}
+                  format={v => v === 0 ? 'centro' : v < 0 ? `L ${Math.round(-v * 100)}` : `R ${Math.round(v * 100)}`}
+                  onChange={v => updateTrack(tr.id, t => { t.pan = v; })} />
+              </div>
+            </div>)}
+          {!p.tracks.some(tr => tr.clips.length) && <p className="hint">Registra o importa una voce: qui regoli volume, pan, mute e solo di ogni traccia.</p>}
+        </div>
+      </div>}
+
+      {editorPanel === 'master' && <div className="editor-panel" aria-label="Pannello Master">
+        <div className="editor-toggles">
+          {productionToggle('master', 'Master professionale', 'Volume finale pronto, senza distorsione')}
+          {productionToggle('finalCheck', 'Controllo finale', 'Volume, picchi e clipping prima di esportare')}
+        </div>
+        <div className="studio-sliders">
+          {studioSlider('Mix & Master', 'Pulizia, presenza, compressione e loudness', 'mixMaster')}
+        </div>
       <div className="studio-metrics" aria-live="polite">
         {studioInfo ? <>
-          <span><small>Tonalità</small><strong>{studioInfo.analysis.key.label}</strong><em>{Math.round(studioInfo.analysis.key.confidence * 100)}% sicurezza</em></span>
+          <span><small>Tonalità</small><strong>{studioInfo.analysis.key.label}</strong><em>dal beat e dalla voce</em></span>
           <span><small>Note corrette</small><strong>{studioInfo.analysis.correctedNotes}/{studioInfo.analysis.notes}</strong><em>mediana {Math.round(studioInfo.analysis.medianCorrectionCents)} cent</em></span>
           <span><small>Master</small><strong>{studioInfo.lufs.toFixed(1)} LUFS</strong><em>picco {studioInfo.truePeakDb.toFixed(1)} dBTP</em></span>
         </> : <p>Premi “Analizza e prepara” oppure Play: rilevo tonalità e note, poi preparo lo stesso render per ascolto ed export.</p>}
@@ -2029,16 +2143,25 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         <small>{renderProgress.phase} · {Math.round(renderProgress.ratio * 100)}%</small>
         <button onClick={cancelStudioRender}>Annulla</button>
       </div>}
-      <div className="row">
-        <button className="primary" disabled={recording || !!renderProgress}
-          onClick={() => ensureStudioRender('mix').then(() => notice('Studio automatico pronto: ascolto ed export useranno questo render.')).catch(e => { if ((e as Error)?.name !== 'AbortError') fail(e); })}>
-          Analizza e prepara
-        </button>
-        <button disabled={recording} onClick={() => { if (!confirm('Riportare Studio automatico alle impostazioni consigliate? Puoi annullare.')) return; change(d => { d.studio = defaultStudioSettings(); }); notice('Studio automatico riportato alle impostazioni consigliate.'); }}>
-          Reset automatico
-        </button>
-      </div>
-      <small className="studio-note">L’analisi corregge nota per nota solo dove hai acceso l’Auto-Tune: non decide lei di metterlo nel ritornello o renderlo più forte. Ai confini delle barre la transizione è ammorbidita per evitare click.</small>
+        <div className="row">
+          <button className="primary" disabled={recording || !!renderProgress}
+            onClick={() => ensureStudioRender('mix').then(() => notice('Pronto: ascolto ed export useranno questo render.')).catch(e => { if ((e as Error)?.name !== 'AbortError') fail(e); })}>
+            Analizza e prepara
+          </button>
+          <button disabled={recording} onClick={() => { if (!confirm('Riportare le impostazioni consigliate? Puoi annullare.')) return; change(d => { d.studio = defaultStudioSettings(); }); notice('Impostazioni consigliate ripristinate.'); }}>
+            Reset automatico
+          </button>
+        </div>
+        <h4>Export</h4>
+        <div className="row">
+          <button className="primary" disabled={recording} onClick={() => exportAudio('mix-wav').catch(fail)}>Mix WAV</button>
+          <button disabled={recording} onClick={() => exportAudio('mix-mp3').catch(fail)}>Mix MP3</button>
+          <button disabled={recording} onClick={() => exportAudio('voices-wav').catch(fail)}>Sole voci WAV</button>
+          <button disabled={recording} onClick={() => exportAudio('voices-mp3').catch(fail)}>Sole voci MP3</button>
+          <button disabled={recording} onClick={() => exportAudio('stems').catch(fail)}>Stem per traccia</button>
+        </div>
+      </div>}
+      <small className="studio-note">Le modifiche si salvano da sole. Anteprima con Play; export con le stesse scelte.</small>
     </section>
   );
 
@@ -2073,14 +2196,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           {beat.peaks.map((v, i) => <rect key={i} x={i} y={36 - v * 34} width=".72" height={Math.max(1, v * 68)} className={(i / 240) * beat.duration <= playhead ? 'played' : ''} />)}
         </svg>
         <div className="row spread"><strong className="wrap">{beat.name}</strong><span>{fmt(beat.duration)}</span></div>
-        <small>BPM stimato {beat.bpm} · confidenza {beat.confidence > 0.4 ? 'alta' : beat.confidence > 0.2 ? 'media' : 'bassa'} · controllalo a orecchio</small>
+        <small>BPM {beat.bpm} · controllalo a orecchio</small>
       </div>
       <div className="settings-grid">
         <label>BPM<input type="number" min="40" max="240" step="0.5" key={p.bpm} defaultValue={p.bpm}
           onBlur={e => { const v = +e.target.value; if (v >= 40 && v <= 240 && v !== p.bpm) change(d => { d.bpm = v; }); }} /></label>
         <label>Tonalità (vuota = automatica)<input placeholder="es. La minore" value={p.key} onFocus={snap} onChange={e => edit(d => { d.key = e.target.value; })} /></label>
-        <label>Attacco beat / primo 1 (secondi)<input type="number" min="0" step="0.01" key={p.offset} defaultValue={Number(p.offset.toFixed(3))}
-          onBlur={e => { const v = Math.max(0, +e.target.value || 0); if (Math.abs(v - p.offset) > 0.0005) setAttackTime({ kind: 'beat' }, v); }} /></label>
         <label>Volume beat<input type="range" min="0" max="1.2" step="0.01" value={p.beatVolume} onChange={e => edit(d => { d.beatVolume = +e.target.value; })} /></label>
         <label>Pan beat<input type="range" min="-1" max="1" step="0.01" value={p.beatPan} onChange={e => edit(d => { d.beatPan = +e.target.value; })} /></label>
       </div>
@@ -2109,7 +2230,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           {parsed.groups.map(g => <button key={g.index} className={currentGroup?.index === g.index ? 'group-chip on' : 'group-chip'}
             onClick={() => { setCursorLine(g.startLine); setFocusGroup(g.index);
               const ta = lyricsRef.current; if (ta) { const off = p.text.split('\n').slice(0, g.startLine).join('\n').length + (g.startLine ? 1 : 0); ta.focus(); ta.setSelectionRange(off, off); } }}>
-            {g.section} · {g.label}<small>barre {g.startBar}–{g.endBar} · attacco {fmtMs(timeline.groups[g.index]?.start ?? 0)}{timeline.groups[g.index]?.uncertain ? ' · incerto' : ''}</small></button>)}
+            {g.section} · {g.label}<small>barre {g.startBar}–{g.endBar} · attacco {fmtMs(timeline.groups[g.index]?.start ?? 0)}</small></button>)}
           {!parsed.groups.length && <span className="hint">Scrivi la prima barra qui sotto.</span>}
         </div>
         <textarea ref={lyricsRef} className="lyrics" aria-label="Testo libero del brano" spellCheck={false} value={p.text}
@@ -2127,7 +2248,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       {writeView === 'struttura' && <div className="structure-list">
         {!parsed.groups.length && <p className="empty">Nessun gruppo: scrivi nel Testo e separa i gruppi con una riga vuota.</p>}
         {parsed.groups.map(g => <article key={g.index} className="structure-row">
-          <div className="min0"><small>{g.section} · attacco {fmtMs(timeline.groups[g.index]?.start ?? 0)}{timeline.groups[g.index]?.uncertain ? ' · incerto' : ''}</small><strong>{g.label} · barre {g.startBar}–{g.endBar}</strong>
+          <div className="min0"><small>{g.section} · attacco {fmtMs(timeline.groups[g.index]?.start ?? 0)}</small><strong>{g.label} · barre {g.startBar}–{g.endBar}</strong>
             <span className="wrap">{g.lines[0]?.text}</span></div>
           <div className="row tight">
             <button onClick={() => { setCursorLine(g.startLine); setWriteView('testo'); }}>Scrivi</button>
@@ -2203,7 +2324,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       </div>
 
       {takeComparePanel}
-      <details className="advanced-panel"><summary>Barre da registrare, allineamento e attacchi</summary>
+      <details className="advanced-panel"><summary>Barre da registrare e attacchi</summary>
         {alignmentPanel}{attackPanel}
       </details>
       {studioPanel}
@@ -2221,7 +2342,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           <div className="playhead-line" style={{ left: `calc(var(--head) + ${playhead * zoom}px)` }} />
           {punchIn !== undefined && punchOut !== undefined && punchOut > punchIn && <div className="punch-region" style={{ left: `calc(var(--head) + ${punchIn * zoom}px)`, width: (punchOut - punchIn) * zoom }} />}
           {loop && <div className="loop-region" style={{ left: `calc(var(--head) + ${loop.start * zoom}px)`, width: (loop.end - loop.start) * zoom }} />}
-          {timeline.groups.map(tg => <span key={`attack-${tg.group.index}`} className={tg.uncertain ? 'timeline-attack uncertain' : 'timeline-attack'}
+          {timeline.groups.map(tg => <span key={`attack-${tg.group.index}`} className="timeline-attack"
             style={{ left: `calc(var(--head) + ${tg.start * zoom}px)` }} title={`${tg.group.section} ${fmtMs(tg.start)}`}>
             <small>{tg.group.section}</small>
           </span>)}
@@ -2293,9 +2414,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
             {([['clean','Voce · Pulizia'],['presence','Voce · Presenza / EQ'],['compression','Voce · Compressione'],['saturation','Voce · Saturazione'],['delay','Delay'],['reverb','Riverbero'],['width','Doppie/Armonie · Larghezza'],['tuneAmount','Auto-Tune traccia']] as const).map(([key,label]) =>
               <PluginControl key={key} label={label} value={(track.manual?.[key] ?? .5) as number} reset={.5}
                 hint="Anteprima al Play/Applica, nessun render a ogni movimento"
-                onStart={snap} onChange={v => updateTrack(track.id, t => {
+                onStart={snap} onChange={v => edit(d => {
+                  d.studio.enabled = true;
+                  const t = d.tracks.find(x => x.id === track.id); if (!t) return;
                   const touched = new Set(t.manual?.touched ?? []); touched.add(key);
                   t.manual = { ...t.manual, [key]: v, touched: [...touched] };
+                  if (t.manual.generatedKind && t.manual.generatedKind !== 'originale') t.manual.locked = true;
                 })} />)}
           </div>
           <div className="row">
@@ -2311,7 +2435,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           <small>Per registrare sopra questa traccia: selezionala in “Registri su” e premi Registra. Solo/muta, volume, pan, sposta/taglia/divide/duplica/elimina/fade sono qui sotto.</small>
         </div>
         {clip ? <div className="clip-editor">
-          <strong>Clip: {clip.name}</strong><small>Inizio {fmtMs(clip.start)} · durata {clip.duration.toFixed(2)}s · {clip.active === false ? 'take muta (non suona)' : 'take attiva'} · originale intoccabile</small>
+          <strong>Clip: {clip.name}</strong><small>Inizio {fmtMs(clip.start)} · durata {fmtMs(clip.duration)} · {clip.active === false ? 'take muta (non suona)' : 'take attiva'} · originale intoccabile</small>
           <div className="row">
             <button onClick={() => updateClip(c => { const next = Math.max(0, snapOn ? snapToTimeline(c.start - 60 / p.bpm, timeline, 'beat') : c.start - 0.1); c.alignment = shiftAlignment(c.alignment, next - c.start); c.start = next; })}>← Sposta</button>
             <button onClick={() => updateClip(c => { const next = snapOn ? snapToTimeline(c.start + 60 / p.bpm, timeline, 'beat') : c.start + 0.1; c.alignment = shiftAlignment(c.alignment, next - c.start); c.start = next; })}>Sposta →</button>
@@ -2336,8 +2460,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
             }}>Elimina clip</button>
           </div>
           <div className="settings-grid">
-            <label>Fade in {clip.fadeIn.toFixed(2)}s<input type="range" min="0" max="2" step="0.01" value={clip.fadeIn} onChange={e => updateClip(c => { c.fadeIn = +e.target.value; }, false)} /></label>
-            <label>Fade out {clip.fadeOut.toFixed(2)}s<input type="range" min="0" max="2" step="0.01" value={clip.fadeOut} onChange={e => updateClip(c => { c.fadeOut = +e.target.value; }, false)} /></label>
+            <label>Fade in {fmtMs(clip.fadeIn)}<input type="range" min="0" max="2" step="0.01" value={clip.fadeIn} onChange={e => updateClip(c => { c.fadeIn = +e.target.value; }, false)} /></label>
+            <label>Fade out {fmtMs(clip.fadeOut)}<input type="range" min="0" max="2" step="0.01" value={clip.fadeOut} onChange={e => updateClip(c => { c.fadeOut = +e.target.value; }, false)} /></label>
           </div>
         </div> : <p className="hint">Tocca una clip per tagliarla, dividerla, duplicarla o darle fade. Trascinala per spostarla.</p>}
       </div>}

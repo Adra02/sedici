@@ -1,3 +1,9 @@
+# ZENO 2.4.0 — pronta per pubblicazione parent (2026-12-23)
+- Alignment UI tecnica rimossa/silenzioso; editor touch completo; DSP anti-drop/lead asciutta/throw vuoti; watcher nativo notifica; auto-update GitHub con firma stabile; Blob ack/2h/75%/FLAC.
+- Versione 2.4.0/versionCode 17/tag v2.4.0. Test app 188/188, backend online 9/9, build OK.
+- Pubblicare worker privato + backend Vercel + app; 2.4.0 va installata una volta a mano, auto-update vale dalle successive. Backup prima se firma release precedenti diversa: workflow impone fingerprint ci/debug.keystore a91f75e6…3c8f e secret deve coincidere.
+- Limiti telefono vero: qualità DSP A/B, FLAC WebView, foreground service OEM, permesso installazione/notifiche.
+
 ## ZENO 2.2.9 — gate armonie parziale (2026-12-23)
 
 - Stem mischiato/bleed o voce separata debole non bloccano più l'intera produzione: armonie saltate con avviso in note/meta, doppie ridotte, sporche sempre create se spuntate, mix/master completati.

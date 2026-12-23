@@ -12,6 +12,7 @@ import { APP_NAME, APP_TAGLINE } from './branding';
 import * as db from './db';
 import { installSessionFlush, loadSession, patchAppSession } from './session';
 import { consumeNotificationTarget, onNotificationTarget } from './background';
+import { startUpdateChecker, type UpdateController, type UpdateUiState } from './update';
 import './style.css';
 
 type Version = { id: string; projectId: string; at: number; data: Project; kind?: 'manuale' | 'automatico'; bytes?: number };
@@ -39,6 +40,15 @@ function App() {
   const [sharedBusy, setSharedBusy] = useState(false);
   const [remixSharedFile, setRemixSharedFile] = useState<File>();
   const [remixMounted, setRemixMounted] = useState(restored.app.tab === 'remix' || !!restored.remix.job || !!restored.remix.demoName);
+  const [update, setUpdate] = useState<UpdateUiState>({ kind: 'idle' });
+  const updateRef = useRef<UpdateController | null>(null);
+  useEffect(() => {
+    // Aggiornamento automatico: controllo all'avvio, ogni 6 ore e al
+    // ritorno in primo piano; download in background, banner unico.
+    const controller = startUpdateChecker(setUpdate);
+    updateRef.current = controller;
+    return () => { controller.stop(); updateRef.current = null; };
+  }, []);
   const autoBackupDone = useRef(false); const uploadBusy = useRef(false);
   const fail = (e: unknown) => setMsg((e as Error)?.name === 'QuotaExceededError'
     ? 'Spazio esaurito sul dispositivo: esporta backup e testi, poi libera memoria.'
@@ -346,6 +356,27 @@ function App() {
       {msg && <p className="alert" role="alert"><span>{msg}</span><button aria-label="Chiudi avviso" onClick={()=>setMsg('')}>✕</button></p>}
       {ok && <p className="notice" role="status"><span>{ok}</span><button aria-label="Chiudi avviso" onClick={()=>setOk('')}>✕</button></p>}
     </div>
+    {update.kind !== 'idle' && !update.snoozed && <section className="update-banner" role="status" aria-label="Aggiornamento ZENO">
+      <div className="update-banner-text">
+        <p className="eyebrow">Aggiornamento ZENO {update.version}</p>
+        {update.kind === 'available' && <p><strong>Nuova versione disponibile.</strong> La scarico da solo in background.</p>}
+        {update.kind === 'downloading' && <>
+          <p><strong>Scarico l’aggiornamento… {update.percent ?? 0}%</strong> Puoi continuare a usare ZENO.</p>
+          <div className="update-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={update.percent ?? 0}>
+            <span style={{ width: `${update.percent ?? 0}%` }} /></div>
+        </>}
+        {update.kind === 'ready' && <p><strong>Aggiornamento pronto.</strong> Android ti chiederà un ultimo tocco su Installa. Non disinstallare: progetti e dati restano.</p>}
+        {update.kind === 'needs-permission' && <p><strong>Manca un permesso Android.</strong> Nella schermata che si apre, consenti a ZENO di installare app, poi torna qui e tocca Aggiorna ora. Non disinstallare: progetti e dati restano.</p>}
+        {(update.kind === 'blocked' || update.kind === 'error') && <p><strong>Aggiornamento non installato.</strong> {update.message}</p>}
+      </div>
+      <div className="update-banner-actions">
+        {update.kind !== 'blocked' && <button className="primary" disabled={update.kind === 'downloading'}
+          onClick={() => updateRef.current?.installNow().catch(fail)}>
+          {update.kind === 'downloading' ? `Scaricamento ${update.percent ?? 0}%`
+            : update.kind === 'needs-permission' ? 'Apri impostazioni Android' : 'Aggiorna ora'}</button>}
+        <button onClick={() => updateRef.current?.later()}>Più tardi</button>
+      </div>
+    </section>}
     {openId && loading
       ? <p className="empty">Riapro esattamente il tuo progetto…</p>
       : current && beat

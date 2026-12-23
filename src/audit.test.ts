@@ -180,3 +180,50 @@ describe('regressioni audit 2.2.1', () => {
     expect(parts[1].fadeIn).toBe(0);
   });
 });
+
+describe('editor UI: niente avvisi tecnici, pannelli reali', () => {
+  it('Studio/Remix non mostrano alignment da confermare né input secondi tecnici', async () => {
+    const { readFileSync } = await import('node:fs');
+    const studio = readFileSync('src/Studio.tsx', 'utf8');
+    const remix = readFileSync('src/Remix.tsx', 'utf8');
+    const css = readFileSync('src/style.css', 'utf8');
+    for (const src of [studio, remix]) {
+      expect(src).not.toContain('parole agganciate');
+      expect(src).not.toContain('Testo collegato:');
+      expect(src).not.toContain('Inizio (s)');
+      expect(src).not.toContain('Inizio (secondi)');
+      expect(src).not.toContain('Fine (secondi)');
+      expect(src).not.toContain('serve la tua conferma');
+      expect(src).not.toContain('Attacco incerto');
+      expect(src).not.toContain('alignment-result');
+      expect(src).not.toContain('confirmAndRender');
+      expect(src).not.toContain('confirmSelectedAlignment');
+      // I dati alignment restano interni per Auto-Tune/sporche.
+      expect(src).toContain('forcedAlignTake');
+      expect(src).toContain("b.status !== 'da-confermare'");
+    }
+    // Pannelli touch evidenti, tutti collegati a settings/manual reali.
+    for (const label of ['Auto-Tune', 'Voce', 'Effetti', 'Doppie', 'Sporche',
+      'Armonie', 'Delay', 'Riverbero', 'Mix', 'Master'])
+      expect(studio).toContain(`'${label}'`);
+    for (const field of ['doublesAmount', 'doublesWidth', 'harmoniesAmount',
+      'sporcheAmount', 'balanceDucking', 'finalCheck', 'tuneAmount', 'tuneSpeed',
+      'mixMaster', 'space', 'beatVolume', 'beatPan'])
+      expect(studio).toContain(field);
+    for (const manual of ['clean', 'presence', 'compression', 'saturation',
+      'delay', 'reverb', 'width', 'tuneAmount'])
+      expect(studio).toContain(`manualSlider('${manual}'`);
+    expect(studio).toContain('↩ Annulla');
+    expect(studio).toContain('↪ Ripeti');
+    expect(studio).toContain('A · Come ho scelto');
+    expect(studio).toContain('B · Tutto grezzo');
+    expect(studio).toContain("exportAudio('mix-wav')");
+    expect(studio).toContain("exportAudio('stems')");
+    // Overflow mobile 320/390: nav scorrevole e griglie che non sforano.
+    expect(css).toContain('.editor-nav{display:flex');
+    expect(css).toContain('overflow-x:auto');
+    expect(css).toContain('grid-template-columns:repeat(2,minmax(0,1fr))');
+    expect(css).toContain('@media(max-width:360px)');
+    expect(css).not.toContain('alignment-result');
+  });
+});

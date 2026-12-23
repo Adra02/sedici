@@ -67,9 +67,14 @@ export function stemRoute(metrics?: {
 
 export function scaleGate(key: { confidence: number; source: string }) {
   const manual = key.source === 'manuale' || key.source === 'testo';
-  const uncertain = !manual && key.confidence < 0.55;
+  // Scala "verificata" = scelta dall'utente/testo oppure rilevamento
+  // davvero convincente. Sotto 0,68 il chroma di un beat trap (808,
+  // pochi accordi) sbaglia spesso relativa maggiore/minore: Auto-Tune
+  // forte sulla nota cromatica più vicina, niente armonie diatoniche.
+  const uncertain = !manual && key.confidence < 0.68;
   return {
     uncertain,
+    diatonicHarmoniesAllowed: !uncertain,
     action: uncertain ? 'cromatica-prudente' as const : 'scala' as const,
     message: uncertain
       ? 'Scala incerta: Auto-Tune forte sulla nota più vicina, senza forzare una tonalità inventata dal beat. Conferma la tonalità nei plugin manuali per armonie diatoniche.'
@@ -111,7 +116,10 @@ export function layerGate(lead: Pcm, layer: Pcm, kind: 'doppie' | 'sporche' | 'a
     leadDb, layerDb, belowDb: below, targetBelow,
     audible: Number.isFinite(below) && below <= maxBelow,
     covering: Number.isFinite(below) && below < minBelow,
-    gainDb: Number.isFinite(below) ? Math.max(-12, Math.min(36, below - targetBelow)) : 0,
+    // Boost limitato e poi limitato dal picco in calibrateLayer: un
+    // layer derivato dalla voce può stare molto sotto (amount basso,
+    // PSOLA armonie) e va riportato al target, ma non all'infinito.
+    gainDb: Number.isFinite(below) ? Math.max(-18, Math.min(36, below - targetBelow)) : 0,
     verdict: !Number.isFinite(below) ? 'bocciato: layer assente'
       : below > maxBelow ? 'bocciato: layer inudibile, alza verso target'
       : below < minBelow ? 'bocciato: layer copre la lead, abbassa'
@@ -121,17 +129,19 @@ export function layerGate(lead: Pcm, layer: Pcm, kind: 'doppie' | 'sporche' | 'a
 export function calibrateLayer(lead: Pcm, layer: Pcm, kind: 'doppie' | 'sporche' | 'armonie'): Pcm {
   const gate = layerGate(lead, layer, kind);
   if (!Number.isFinite(gate.gainDb) || Math.abs(gate.gainDb) < 0.25) return layer;
-  const gain = 10 ** (gate.gainDb / 20);
+  let gain = 10 ** (gate.gainDb / 20);
   let peak = 0;
-  for (const c of layer.channels) for (const v of c) peak = Math.max(peak, Math.abs(v * gain));
+  for (const c of layer.channels) for (const v of c) peak = Math.max(peak, Math.abs(v));
+  // Picco controllato in lineare: un layer con crest alto non deve
+  // arrivare al master già clippato in tanh (distorsione + pumping del
+  // limiter). Se il picco impedisce il target RMS, si accetta un layer
+  // un po' più basso invece di schiacciarlo.
+  if (peak * gain > 0.78) gain = Math.min(gain, 0.78 / Math.max(peak, 1e-9));
   return {
     sampleRate: layer.sampleRate,
     channels: layer.channels.map(c => {
       const out = new Float32Array(c.length);
-      for (let i = 0; i < c.length; i++) {
-        const v = c[i] * gain;
-        out[i] = peak > 0.92 ? Math.tanh(v / 0.92) * 0.92 : v;
-      }
+      for (let i = 0; i < c.length; i++) out[i] = c[i] * gain;
       return out;
     }),
   };
@@ -143,24 +153,36 @@ export function antiDropGate(reference: Pcm, processed: Pcm, sections: SectionRa
   const ranges = sections.length ? sections : Array.from({ length: Math.max(1, Math.ceil(duration / 8)) }, (_, i) => ({
     label: `sezione ${i + 1}`, start: i * 8, end: Math.min(duration, (i + 1) * 8),
   }));
-  const rows = ranges.map(s => {
+  const rawRows = ranges.map(s => {
     const refDb = pcmRmsDb(reference, s.start, s.end);
     const outDb = pcmRmsDb(processed, s.start, s.end);
     return { ...s, refDb, outDb, deltaDb: outDb - refDb };
   }).filter(r => Number.isFinite(r.refDb) && r.refDb > -55);
-  const worst = rows.reduce((a, r) => r.deltaDb < a.deltaDb ? r : a, rows[0] ?? { label: 'vuoto', start: 0, end: 0, refDb: -Infinity, outDb: -Infinity, deltaDb: 0 });
-  const windows: { start: number; deltaDb: number }[] = [];
+  const rawWindows: { start: number; deltaDb: number }[] = [];
   for (let t = 0; t + 0.5 <= duration; t += 0.5) {
     const refDb = pcmRmsDb(reference, t, t + 0.5);
-    if (refDb > -42) windows.push({ start: t, deltaDb: pcmRmsDb(processed, t, t + 0.5) - refDb });
+    if (refDb > -42) rawWindows.push({ start: t, deltaDb: pcmRmsDb(processed, t, t + 0.5) - refDb });
   }
+  // A/B a pari volume: un master uniformemente più piano/forte non è un
+  // "calo di sezione". Si sottrae la mediana dei delta di finestra e si
+  // giudicano solo gli scostamenti relativi (drop/pumping veri).
+  const sortedDeltas = rawWindows.map(w => w.deltaDb).filter(Number.isFinite).sort((a, b) => a - b);
+  const medianDeltaDb = sortedDeltas.length
+    ? sortedDeltas[Math.floor(sortedDeltas.length / 2)] : 0;
+  const rows = rawRows.map(r => ({ ...r, deltaDb: r.deltaDb - medianDeltaDb }));
+  const windows = rawWindows.map(w => ({ ...w, deltaDb: w.deltaDb - medianDeltaDb }));
+  const worst = rows.reduce((a, r) => r.deltaDb < a.deltaDb ? r : a, rows[0] ?? { label: 'vuoto', start: 0, end: 0, refDb: -Infinity, outDb: -Infinity, deltaDb: 0 });
   const worstWindow = windows.reduce((a, w) => w.deltaDb < a.deltaDb ? w : a, windows[0] ?? { start: 0, deltaDb: 0 });
-  const veto = worst.deltaDb < -1.25 || worstWindow.deltaDb < -4;
+  const winDeltas = windows.map(w => w.deltaDb).sort((a, b) => a - b);
+  const pct = (q: number) => winDeltas.length
+    ? winDeltas[Math.min(winDeltas.length - 1, Math.floor(q * winDeltas.length))] : 0;
+  const pumpingDb = winDeltas.length >= 8 ? pct(0.9) - pct(0.1) : 0;
+  const veto = worst.deltaDb < -1.25 || worstWindow.deltaDb < -4 || pumpingDb > 5;
   return {
-    rows, worst, worstWindow, veto,
+    rows, worst, worstWindow, veto, medianDeltaDb, pumpingDb,
     verdict: veto
-      ? `Bocciato anti-drop: ${worst.label} cala ${Math.abs(worst.deltaDb).toFixed(2)} dB; finestra peggiore ${worstWindow.deltaDb.toFixed(2)} dB a ${worstWindow.start.toFixed(1)}s.`
-      : 'Anti-drop provvisorio ok: nessun calo sezione/finestra oltre soglia; A/B pari volume resta obbligatorio.',
+      ? `Bocciato anti-drop (pari volume): ${worst.label} cala ${Math.abs(worst.deltaDb).toFixed(2)} dB relativi; finestra peggiore ${worstWindow.deltaDb.toFixed(2)} dB a ${worstWindow.start.toFixed(1)}s; pumping p90-p10 ${pumpingDb.toFixed(2)} dB.`
+      : 'Anti-drop provvisorio ok a pari volume: nessun calo relativo sezione/finestra oltre soglia; A/B a orecchio resta obbligatorio.',
   };
 }
 
@@ -182,9 +204,12 @@ export function placementGate(args: {
   const gap = (args.nextPhraseStart ?? args.duration) - args.phraseEnd;
   return {
     gap,
-    throwAllowed: gap >= 0.18,
-    sporcaAllowed: gap >= 0.14 || !!args.chorus,
-    reason: gap >= 0.18 ? 'vuoto sufficiente dopo fine frase'
+    // Throw solo in un vuoto vero: sotto ~0,28 s la coda cade sulla
+    // consonante della frase dopo (guerra). La sporca può stare in un
+    // vuoto più corto perché è un frammento secco pannato, non una coda.
+    throwAllowed: gap >= 0.28,
+    sporcaAllowed: gap >= 0.16 || (!!args.chorus && gap >= 0.1),
+    reason: gap >= 0.28 ? 'vuoto sufficiente dopo fine frase'
       : 'niente throw sopra la frase successiva: send chiuso o sporca pannata prudente',
   };
 }

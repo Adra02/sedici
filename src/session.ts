@@ -10,6 +10,7 @@ export type ProductionJob = {
   startedAt: number; updatedAt: number; projectId?: string; demoName?: string;
   settings?: unknown; lyrics?: string; keyText?: string; error?: string;
   resultProjectId?: string; notifiedAt?: number; onlineJobId?: string;
+  onlineWatchStatus?: 'watching' | 'done' | 'error';
 };
 export type StudioSession = {
   tab?: string; writeView?: string; tool?: string; cursorLine?: number;
@@ -105,6 +106,25 @@ export function patchRemixSession(patch: RemixSession): ZenoSession {
 }
 export function shouldResumeJob(job?: ProductionJob): boolean {
   return !!job && (job.status === 'in-corso' || job.status === 'errore');
+}
+/** Applica al job salvato lo stato del watcher nativo online (background):
+ * done resta "in-corso" finché JS non ha scaricato e salvato il risultato,
+ * così la ripresa dopo processo ucciso scarica invece di ricominciare. */
+export function applyOnlineWatchState(job: ProductionJob, watch?: {
+  jobId?: string; status?: string; phase?: string; ratio?: number;
+  error?: string; updatedAt?: number;
+}): ProductionJob {
+  if (!watch?.status) return job;
+  const base = { ...job, onlineJobId: watch.jobId ?? job.onlineJobId, updatedAt: watch.updatedAt || Date.now() };
+  if (watch.status === 'done') {
+    return { ...base, onlineWatchStatus: 'done', phase: watch.phase || 'Traccia pronta da scaricare', ratio: 1 };
+  }
+  if (watch.status === 'error') {
+    return { ...base, onlineWatchStatus: 'error', status: 'errore',
+      phase: 'Produzione online interrotta', error: watch.error ?? job.error };
+  }
+  return { ...jobProgress(base, watch.phase || job.phase, watch.ratio ?? job.ratio),
+    onlineWatchStatus: 'watching' };
 }
 export function jobProgress(job: ProductionJob, phase: string, ratio: number): ProductionJob {
   return { ...job, phase, ratio: Math.max(job.ratio || 0, Math.min(1, Math.max(0, ratio))), updatedAt: Date.now(), status: 'in-corso' };

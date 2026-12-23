@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { jobProgress, loadSession, normalizeSession, saveSession, shouldResumeJob, type ProductionJob } from './session';
+import { applyOnlineWatchState, jobProgress, loadSession, normalizeSession, saveSession, shouldResumeJob, type ProductionJob } from './session';
 import { readFileSync } from 'node:fs';
 
 const fakeStorage = () => { const m = new Map<string,string>(); return { getItem:(k:string)=>m.get(k)??null, setItem:(k:string,v:string)=>{m.set(k,v)}, map:m }; };
@@ -33,12 +33,28 @@ describe('sessione ZENO: rientro esatto dopo cambio app/processo ucciso', () => 
     const wf = readFileSync('.github/workflows/android.yml','utf8');
     const svc = readFileSync('native/android/app/src/main/java/app/sedici/rap/ZenoBackgroundService.java','utf8');
     const plugin = readFileSync('native/android/app/src/main/java/app/sedici/rap/ZenoBackgroundPlugin.java','utf8');
-    for (const marker of ['INTERNET','ACCESS_NETWORK_STATE','POST_NOTIFICATIONS','FOREGROUND_SERVICE_DATA_SYNC','FOREGROUND_SERVICE_MICROPHONE','WAKE_LOCK','singleTask','configChanges','ZenoBackgroundService','versionCode 16','v2.3.0']) expect(wf).toContain(marker);
+    for (const marker of ['INTERNET','ACCESS_NETWORK_STATE','POST_NOTIFICATIONS','FOREGROUND_SERVICE_DATA_SYNC','FOREGROUND_SERVICE_MICROPHONE','WAKE_LOCK','singleTask','configChanges','ZenoBackgroundService','versionCode 17','v2.4.0']) expect(wf).toContain(marker);
     expect(svc).toContain('startForeground'); expect(svc).toContain('PARTIAL_WAKE_LOCK'); expect(svc).toContain('Annulla');
+    expect(svc).toContain('zeno-online-watch'); expect(svc).toContain('START_STICKY');
     expect(plugin).toContain('requestNotificationPermission'); expect(plugin).toContain('consumeNotificationTarget');
+    expect(plugin).toContain('watchOnlineJob'); expect(plugin).toContain('onlineWatchState');
     const remix = readFileSync('src/Remix.tsx','utf8');
     expect(remix).toContain('notifyTrackReady'); expect(remix).toContain('demo-current'); expect(remix).toContain('shouldResumeJob');
     const studio = readFileSync('src/Studio.tsx','utf8');
     expect(studio).toContain('partial-take:'); expect(studio).toContain('notifyTrackReady');
+  });
+});
+
+describe('watcher nativo applicato al job salvato', () => {
+  const job: ProductionJob = {id:'j',kind:'demo',title:'Come',status:'in-corso',phase:'In coda',ratio:.2,startedAt:1,updatedAt:1,onlineJobId:'online-1'};
+  it('done nativo: pronta da scaricare, ripresa attiva finché JS non salva', () => {
+    const next = applyOnlineWatchState(job, {jobId:'online-1',status:'done',phase:'Traccia pronta da scaricare',ratio:1,updatedAt:99});
+    expect(next).toMatchObject({status:'in-corso',onlineWatchStatus:'done',ratio:1,onlineJobId:'online-1'});
+    expect(shouldResumeJob(next)).toBe(true);
+  });
+  it('errore nativo e progresso monotono in watching', () => {
+    expect(applyOnlineWatchState(job, {status:'error',error:'fallita'})).toMatchObject({status:'errore',onlineWatchStatus:'error',error:'fallita'});
+    expect(applyOnlineWatchState({...job,ratio:.8}, {status:'watching',phase:'Mix',ratio:.3}).ratio).toBe(.8);
+    expect(applyOnlineWatchState(job, undefined)).toBe(job);
   });
 });
