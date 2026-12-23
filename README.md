@@ -1,3 +1,9 @@
+## ZENO 2.8.0 — controlli live veri, layout Voloco (2026-12-23)
+- Fix difetto Alessandro: Amount globale vince sul preset, Key Auto non bloccata, Scale sempre modificabile.
+- Anteprima live 18s intorno al playhead: cambio Auto-Tune/plugin udibile subito, render completo background per export.
+- Layout Voloco: timeline Voce1-4+Beat, preset bar, Vocal Controls FX/Compressor/EQ/Echo/Reverb in basso, Volume in Mix.
+- Test controlli PCM/pitch + demo privata Piano piano; versione 2.8.0/versionCode 21/release v2.8.0.
+
 ## ZENO 2.7.0 — dopo la home, Voloco Pro (2026-12-23)
 - Home invariata; blocco note+rimario extra. Registra/Editor come Voloco: timeline Voce 1-4 + Beat, menu layer FX & Volume/Time Shift/Fade/Copy/Denoise Voice/Remove.
 - Preset Modern Rap I/II, Jazz, Custom (+ tutti i preset vocali), catena visibile FX/Compressor/EQ/Echo/Reverb/Volume.

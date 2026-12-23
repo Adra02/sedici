@@ -1833,15 +1833,14 @@ export function processVoiceClip(args: {
   const manualTouched = (key: string, value?: number, neutral = 0.5) =>
     !!track.manual && (track.manual.touched?.includes(key)
       || (value !== undefined && Math.abs(value - neutral) > 0.0001));
-  const manualTune = track.manual?.tuneAmount;
-  const tuneAmount = manualTouched('tuneAmount', manualTune, 0.92)
-    && (!generatedKind || track.manual?.locked || track.manual?.touched?.includes('tuneAmount'))
-    ? manualTune! : settings.tuneAmount;
+  // ZENO 2.8: Pitch Correction Strength globale (slider Voloco) vince
+  // sempre. Il vecchio manual.tuneAmount del preset non deve annullare
+  // lo slider: era il difetto "cambio Auto-Tune e non cambia niente".
+  const tuneAmount = settings.tuneAmount;
   const uncertainScale = scaleGate(args.key).uncertain;
   const effectiveKey: DetectedKey = uncertainScale
     ? { ...args.key, scale: 'cromatica', label: `${args.key.label} · incerta, non forzata` }
     : args.key;
-  const manualTuneWins = manualTouched('tuneAmount', manualTune, 0.92);
   const tuned = generatedKind === 'originale' || generatedKind === 'armonie'
     ? { pcm: extracted, analysis: { notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 } }
     : autotunePcm(extracted, {
@@ -2899,7 +2898,7 @@ export function studioCacheKey(args: {
 }): string {
   const p = args.project;
   const payload = JSON.stringify({
-    v: 'zeno-studio-2.7.0-vocal-presets-no-editor-generation',
+    v: 'zeno-studio-2.8.0-live-controls',
     mode: args.mode, onlyTrackId: args.onlyTrackId ?? null,
     sourceIds: [...args.sourceIds].sort(),
     beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text, beatEdit: p.beatEdit ?? null,

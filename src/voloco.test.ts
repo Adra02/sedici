@@ -127,7 +127,7 @@ describe('render background latest-wins cancellabile', () => {
   });
 });
 
-describe('ZENO 2.7 editor Voloco Pro, home intatta', () => {
+describe('ZENO 2.8 editor Voloco Pro, home intatta', () => {
   it('timeline Voce 1-4 + Beat, menu layer Voloco, niente generati/punch/generi/tecnica', () => {
     for (const label of ['Timeline multitraccia Voce 1-4 e Beat', 'Voce ${i + 1}', '>Beat<',
       'FX &amp; Volume', 'Time Shift', 'Fade', 'Copy', 'Denoise Voice', 'Remove',
@@ -141,7 +141,7 @@ describe('ZENO 2.7 editor Voloco Pro, home intatta', () => {
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
     // Auto-Tune visibile: Key/Scale auto+manuale, Amount 100, Hard/Natural, Retune.
     for (const label of ['Key &amp; Scale', 'Key · Tonalità', 'Scale · Scala', 'Automatica ·',
-      'Pitch Correction', 'Hard', 'Natural', 'Amount · Intensità', 'Retune · Velocità',
+      'Pitch Correction', 'Hard', 'Natural', 'Pitch Correction Strength · Amount', 'Retune · Velocità',
       'Auto Mix', 'Auto Master', 'Livelli', 'Mute', 'Solo'])
       expect(studio, label).toContain(label);
     // Export Voloco WAV/AAC/Stem, un solo pannello.
@@ -162,12 +162,15 @@ describe('ZENO 2.7 editor Voloco Pro, home intatta', () => {
     // Integrazione DSP: preset veri da vocalPresets, fx creativi mai
     // strippati, slider catena cancellano chain+vocalPreset.
     expect(studio).toContain("from './vocalPresets'");
-    expect(studio).toContain('applyDspPreset(d, preset.dspId, fxTrack.id)');
+    expect(studio).toContain('applyDspPreset(d, preset.dspId, t.id)');
     expect(studio).toContain('isChainFxKey(key)');
-    expect(studio).toContain('chain: undefined, vocalPreset: undefined');
+    expect(studio).toContain('Modifica proporzionale della chain');
     expect(studio).toContain('vocoder, chorus, talkbox');
     expect(css).toContain('.voloco-timeline .track-row{grid-template-columns:104px 1fr');
     expect(css).toContain('.preset-list{display:grid');
+    expect(studio).toContain('vocal-controls');
+    expect(studio).toContain('preset-bar');
+    expect(css).toContain('.vocal-chain{display:grid;grid-template-columns:repeat(5');
     expect(css).toContain('.record-controls{display:grid;grid-template-columns:1fr auto 1fr');
   });
 

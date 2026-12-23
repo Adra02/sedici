@@ -80,7 +80,7 @@ function PluginControl({ label, hint, value, min=0, max=1, step=.01, reset=.5, f
         onPointerDown={e=>{draggingRef.current=true;onStart?.();e.currentTarget.setPointerCapture?.(e.pointerId);}}
         onPointerUp={()=>{draggingRef.current=false;cancelAnimationFrame(rafRef.current);rafRef.current=0;
           if(pendingRef.current!==undefined){changeRef.current(pendingRef.current);pendingRef.current=undefined;}}}
-        onPointerCancel={()=>{draggingRef.current=false;setLocal(value);}}
+        onPointerCancel={()=>{draggingRef.current=false;cancelAnimationFrame(rafRef.current);rafRef.current=0;if(pendingRef.current!==undefined){changeRef.current(pendingRef.current);pendingRef.current=undefined;}}}
         onChange={e=>{const v=clamp(+e.target.value);setLocal(v);commit(v);}} />
       <button type="button" aria-label={`Aumenta ${label}`} onClick={()=>{onStart?.();const v=clamp(shown+step);setLocal(v);onChange(v);}}>+</button>
     </div>
@@ -141,7 +141,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const abGainRef = useRef(1);
   const lyricsLiveRef = useRef<HTMLDivElement>(null);
   const lyricsManualScrollRef = useRef(0);
-  const [vocalPresetId, setVocalPresetId] = useState('modern-rap-1');
+  const [vocalPresetId, setVocalPresetId] = useState(() => p.tracks.find(t=>t.manual?.vocalPreset)?.manual?.vocalPreset ?? 'custom');
   const [beatMutedFrom, setBeatMutedFrom] = useState<number>();
   const [presetName, setPresetName] = useState('');
   const [phonePresets, setPhonePresets] = useState(() => loadPhonePresets());
@@ -198,7 +198,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const rafRef = useRef(0);
   const streamRef = useRef<MediaStream>();
   const recorderRef = useRef<MediaRecorder>();
-  const micPromiseRef = useRef<Promise<MediaStream>>(); const meterRafRef = useRef(0); const micNodesRef = useRef<AudioNode[]>([]); const takeSeqRef = useRef(0); const latestTakeSeqRef = useRef(new Map<string, number>()); const selectedTrackRef = useRef(selectedTrack); selectedTrackRef.current = selectedTrack; const monitorRef = useRef(monitor); monitorRef.current = monitor; const warnedSourcesRef = useRef(new Set<string>()); const renderPromiseRef = useRef(new Map<string, Promise<{pcm:Pcm;buffer?:AudioBuffer;info:{analysis:StudioAnalysis;lufs:number;truePeakDb:number}}>>());
+  const micPromiseRef = useRef<Promise<MediaStream>>(); const meterRafRef = useRef(0); const micNodesRef = useRef<AudioNode[]>([]); const takeSeqRef = useRef(0); const latestTakeSeqRef = useRef(new Map<string, number>()); const selectedTrackRef = useRef(selectedTrack); selectedTrackRef.current = selectedTrack; const monitorRef = useRef(monitor); monitorRef.current = monitor; const warnedSourcesRef = useRef(new Set<string>()); const renderPromiseRef = useRef(new Map<string, Promise<{pcm:Pcm;buffer?:AudioBuffer;offset?:number;info:{analysis:StudioAnalysis;lufs:number;truePeakDb:number}}>>());
+  const renderMetaRef = useRef(new Map<string,{quiet:boolean;controller:AbortController}>());
   const recRef = useRef<{ trackId: string; startPos: number; loop?: LoopRange; takeGroup: string; target?: RecordTarget; seq?: number }>();
   const alignmentAbortRef = useRef<AbortController>();
   const voiceTrainingRef = useRef(voiceTraining); voiceTrainingRef.current = voiceTraining;
@@ -212,7 +213,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const scheduleTokenRef = useRef(0);
   const playheadRef = useRef(restoredStudio.playhead ?? 0);
   const lyricsRef = useRef<HTMLTextAreaElement>(null);
-  const studioCacheRef = useRef(new Map<string, { pcm: Pcm; buffer?: AudioBuffer; info: { analysis: StudioAnalysis; lufs: number; truePeakDb: number } }>());
+  const studioCacheRef = useRef(new Map<string, { pcm: Pcm; buffer?: AudioBuffer; offset?: number; info: { analysis: StudioAnalysis; lufs: number; truePeakDb: number } }>());
+  const [liveRenderState,setLiveRenderState]=useState<'pronto'|'aggiorno'|'errore'>('pronto');
   const renderAbortRef = useRef<AbortController>();
   const renderControllersRef = useRef(new Map<string, AbortController>());
   const failRef = useRef(fail); failRef.current = fail;
@@ -563,11 +565,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     buffer.getChannelData(1).set(pcm.channels[1] ?? pcm.channels[0]);
     return buffer;
   }
-  function studioRenderKey(mode: 'mix' | 'voices' | 'stem', onlyTrackId: string | undefined, proj: Project) {
+  function studioRenderKey(mode: 'mix' | 'voices' | 'stem', onlyTrackId: string | undefined, proj: Project, win?: {start:number;duration:number}) {
     const sourceIds = [...new Set(proj.tracks.flatMap(t => t.clips.map(c => c.sourceId)))]
       .map(id => `${id}:${sourceSigRef.current.get(id) ?? sources.find(src => src.id === id)?.blob.size ?? '?'}`);
-    return studioCacheKey({ project: proj, mode, onlyTrackId, sourceIds });
+    return studioCacheKey({ project: proj, mode, onlyTrackId, sourceIds }) + (win ? `:win${win.start.toFixed(2)}:${win.duration}` : ':full');
   }
+  const previewWindow = (center: number) => {
+    const dur = Math.min(18, Math.max(4, duration));
+    const start = Math.max(0, Math.min(Math.max(0, duration - dur), center - 2));
+    return { start, duration: dur };
+  };
   // ZENO 2.7 come Voloco: nel render entrano solo Voce 1-4 + Beat,
   // preset vocali, catena FX/Compressore/EQ/Echo/Riverbero/Volume e
   // Auto-Tune globale. Layer generati ed effetti extra di vecchi
@@ -587,21 +594,43 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     }
     return proj;
   };
-  async function ensureStudioRender(mode: 'mix' | 'voices' | 'stem' = 'mix', onlyTrackId?: string, projIn = pRef.current, quiet = false) {
-    const proj = volocoProject(projIn);
+  async function ensureStudioRender(mode: 'mix' | 'voices' | 'stem' = 'mix', onlyTrackId?: string, projIn = pRef.current, quiet = false, win?: {start:number;duration:number}) {
+    let proj = volocoProject(projIn);
+    if (win) {
+      // Anteprima live Voloco: render breve intorno al playhead, non
+      // tutta la canzone. Il cambio si sente in secondi; il render
+      // completo resta per export e sostituisce l'anteprima dopo.
+      proj = structuredClone(proj);
+      proj.offset -= win.start;
+      proj.attacks = (proj.attacks ?? []).map(a => ({...a, time: a.time - win.start}));
+      for (const t of proj.tracks) t.clips = t.clips.flatMap(c => {
+        const start = Math.max(c.start, win.start), end = Math.min(c.start + c.duration, win.start + win.duration);
+        if (end <= start) return [];
+        return [{...c, start: start - win.start, duration: end - start,
+          sourceStart: c.sourceStart + (start - c.start), fadeIn: start > c.start ? 0 : c.fadeIn,
+          fadeOut: end < c.start + c.duration ? 0 : c.fadeOut, alignment: undefined}];
+      });
+    }
     // Cache prima di decode/PCM: Play con render pronto non copia audio.
-    const key = studioRenderKey(mode, onlyTrackId, proj);
+    const key = studioRenderKey(mode, onlyTrackId, projIn, win);
     const cached = studioCacheRef.current.get(key);
-    if (cached) { setStudioInfo(cached.info); return cached; }
+    if (cached) { studioCacheRef.current.delete(key); studioCacheRef.current.set(key,cached); setStudioInfo(cached.info); return cached; }
     const existing = renderPromiseRef.current.get(key);
-    if (existing) return existing;
-    const { beatPcm, sourcePcm } = await decodeAll(proj);
+    const existingMeta = renderMetaRef.current.get(key);
+    if (existing && existingMeta && !existingMeta.controller.signal.aborted
+      && (quiet || !existingMeta.quiet)) return existing;
+    if (existingMeta?.quiet && !quiet) existingMeta.controller.abort();
+    // Token/controller PRIMA del decode: ordine latest-wins = ordine
+    // di chiamata, un vecchio decode lento non uccide il nuovo.
     const controller = new AbortController();
-    // Latest-wins: un nuovo render di anteprima (slider/plugin) annulla
-    // davvero quello precedente (terminate del worker). Export e A/B
-    // espliciti (quiet=false) non vengono uccisi dagli slider.
     if (quiet) previewRenderRef.current.adopt(controller);
     renderControllersRef.current.set(key, controller);
+    renderMetaRef.current.set(key,{quiet,controller});
+    let beatPcm: Pcm, sourcePcm: Map<string,Pcm>;
+    try { ({ beatPcm, sourcePcm } = await decodeAll(proj)); }
+    catch(e){ renderMetaRef.current.delete(key); renderControllersRef.current.delete(key); throw e; }
+    if (controller.signal.aborted) { renderMetaRef.current.delete(key); renderControllersRef.current.delete(key);
+      const e=new Error('Render annullato.'); e.name='AbortError'; throw e; }
     renderAbortRef.current = controller;
     if (!quiet) setRenderProgress({ phase: 'Analisi automatica sul telefono', ratio: 0 });
     const bgJobId = `studio-${pRef.current.id}`;
@@ -610,9 +639,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     }, 2500);
     const offBgCancel = onBackgroundCancel(bgJobId, () => controller.abort());
     const job = (async () => {
+      const beatForRender = win ? { sampleRate: beatPcm.sampleRate,
+        channels: beatPcm.channels.map(c => c.slice(Math.round(win.start*beatPcm.sampleRate),
+          Math.round((win.start+win.duration)*beatPcm.sampleRate))) } : beatPcm;
       const renderArgs = {
-        project: proj, beat: beatPcm, sources: sourcePcm,
-        duration: Math.max(editedBeatDuration(normalizeBeatEdit(proj.beatEdit, beat.duration), beat.duration), ...proj.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1), mode, onlyTrackId,
+        project: proj, beat: beatForRender, sources: sourcePcm,
+        duration: win ? win.duration : Math.max(editedBeatDuration(normalizeBeatEdit(proj.beatEdit, beat.duration), beat.duration), ...proj.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1), mode, onlyTrackId,
       };
       const onProgress = (progress: { phase: string; ratio: number }) => {
         const now = performance.now();
@@ -633,7 +665,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         result = await renderStudioMix({ ...renderArgs, signal: controller.signal, onProgress });
       }
       const info = { analysis: result.analysis, lufs: result.loudness.after.lufs, truePeakDb: result.loudness.after.truePeakDb };
-      const entry: { pcm: Pcm; buffer?: AudioBuffer; info: typeof info } = { pcm: result.pcm, info };
+      const entry: { pcm: Pcm; buffer?: AudioBuffer; offset?: number; info: typeof info } = { pcm: result.pcm, offset: win?.start ?? 0, info };
       studioCacheRef.current.set(key, entry);
       // Cache limitata anche in byte: 8 render lunghi sul telefono
       // possono occupare centinaia di MB e far chiudere la WebView.
@@ -644,7 +676,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       while (studioCacheRef.current.size > 1
         && (studioCacheRef.current.size > plan.maxCachedRenders || cacheBytes() > plan.cacheBytes))
         studioCacheRef.current.delete(studioCacheRef.current.keys().next().value!);
-      if (studioRenderKey(mode, onlyTrackId, pRef.current) === key || proj !== pRef.current) setStudioInfo(info);
+      if (studioRenderKey(mode, onlyTrackId, pRef.current, win) === key) setStudioInfo(info);
       // Buffer pronto in idle: il passaggio al render è istantaneo.
       const warmBuffer = () => { if (ctxRef.current && !entry.buffer) entry.buffer = pcmToBuffer(ctxRef.current, entry.pcm); };
       if ('requestIdleCallback' in window) requestIdleCallback(warmBuffer, { timeout: 1200 });
@@ -655,6 +687,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     try { return await job; }
     finally {
       clearTimeout(bgTimer); offBgCancel(); void stopBackgroundJob(bgJobId);
+      if (renderMetaRef.current.get(key)?.controller===controller) renderMetaRef.current.delete(key);
       renderPromiseRef.current.delete(key);
       renderControllersRef.current.delete(key);
       if (renderAbortRef.current === controller) renderAbortRef.current = undefined;
@@ -702,13 +735,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       || ['clean','delay','reverb'].some(k => Math.abs((t.manual as any)[k] - 0.5) > 0.001)
     ));
     const studioWanted = studioProcessingActive(proj.studio) || manualWanted;
+    const win = previewWindow(safeFrom);
     const renderCached = studioWanted
-      ? studioCacheRef.current.has(studioRenderKey('mix', undefined, proj)) : false;
+      ? studioCacheRef.current.has(studioRenderKey('mix', undefined, proj))
+        || studioCacheRef.current.has(studioRenderKey('mix', undefined, proj, win)) : false;
     const mode = transportStartMode(studioWanted, renderCached);
     if (mode === 'studio') {
-      const cachedRender = studioCacheRef.current.get(studioRenderKey('mix', undefined, proj));
+      const cachedRender = studioCacheRef.current.get(studioRenderKey('mix', undefined, proj))
+        ?? studioCacheRef.current.get(studioRenderKey('mix', undefined, proj, win));
       if (cachedRender) { startPlayback(ctx, safeFrom, loopRange, token, cachedRender); setPreparing(false); return; }
-      const rendered = await ensureStudioRender('mix', undefined, proj).catch(() => undefined);
+      const rendered = await ensureStudioRender('mix', undefined, proj, true, win).catch(() => undefined);
       if (token !== scheduleTokenRef.current) return;
       if (rendered) { startPlayback(ctx, safeFrom, loopRange, token, rendered); setPreparing(false); return; }
     }
@@ -716,12 +752,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     startPlayback(ctx, safeFrom, loopRange, token);
     setPreparing(false);
     if (mode === 'raw-now-render-later') {
-      void ensureStudioRender('mix', undefined, proj, true).then(rendered => {
+      void ensureStudioRender('mix', undefined, proj, true, win).then(rendered => {
         if (!shouldSwitchToStudioRender({
           tokenAtStart: token, currentToken: scheduleTokenRef.current,
           playing: playingRef.current, recording: stateRef.current.recording,
         })) return;
         switchToRender(rendered);
+        void ensureStudioRender('mix', undefined, proj, true).then(full => {
+          if (shouldSwitchToStudioRender({tokenAtStart: token, currentToken: scheduleTokenRef.current,
+            playing: playingRef.current, recording: stateRef.current.recording})) switchToRender(full);
+        }).catch(()=>{});
       }).catch(e => {
         if ((e as Error)?.name !== 'AbortError' && token === scheduleTokenRef.current)
           notice('Studio automatico non pronto: continuo con l’audio grezzo, senza fermare il beat.');
@@ -742,7 +782,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   // Live preview: il play non si ferma mai per una modifica. Il nuovo
   // render entra alla posizione corrente con micro-rampa anti-click;
   // finché non è pronto continua a suonare quello precedente.
-  function switchToRender(rendered: { pcm: Pcm; buffer?: AudioBuffer }) {
+  function switchToRender(rendered: { pcm: Pcm; buffer?: AudioBuffer; offset?: number }) {
     const ctx = ctxRef.current;
     if (!ctx || !playingRef.current || stateRef.current.recording) return;
     const pos = playbackPosition(playRef.current, ctx.currentTime, playheadRef.current, duration);
@@ -773,9 +813,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     if (!ctx || !playingRef.current || stateRef.current.recording) return;
     const proj = pRef.current;
     if (renderedModeRef.current) {
-      const pos = playbackPosition(playRef.current, ctx.currentTime, playheadRef.current, duration);
+      // Mai tornare grezzo per volume/mute: resta Auto-Tune/plugin,
+      // l'anteprima finestra aggiornata entra appena pronta.
       playbackProjectRef.current = proj;
-      startPlayback(ctx, pos, playRef.current?.loop, scheduleTokenRef.current);
       return;
     }
     const now = ctx.currentTime;
@@ -792,14 +832,14 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   }
   function startPlayback(
     ctx: AudioContext, from: number, loopRange: LoopRange | undefined, token: number,
-    rendered?: { pcm: Pcm; buffer?: AudioBuffer },
+    rendered?: { pcm: Pcm; buffer?: AudioBuffer; offset?: number },
   ) {
     if (token !== scheduleTokenRef.current) return;
     stopNodes(true);
     if (masterGainRef.current) masterGainRef.current.gain.value = abGainRef.current;
     const proj = playbackProjectRef.current ?? stateRef.current.p;
     from = clampTime(from);
-    const renderedEnd = rendered ? Math.max(duration, rendered.pcm.channels[0].length / rendered.pcm.sampleRate) : duration;
+    const renderedEnd = rendered ? (rendered.offset ?? 0) + rendered.pcm.channels[0].length / rendered.pcm.sampleRate : duration;
     const end = loopRange ? Math.min(duration, Math.max(from + 0.01, loopRange.end)) : Math.max(from + 0.01, renderedEnd);
     const t0 = ctx.currentTime + PLAY_LEAD_SEC;
     renderedModeRef.current = !!rendered;
@@ -822,7 +862,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     };
     if (rendered) {
       rendered.buffer ??= pcmToBuffer(ctx, rendered.pcm);
-      addBuffer(rendered.buffer, from, from, Math.min(rendered.buffer.duration, end) - from, 1, 0);
+      addBuffer(rendered.buffer, from, from - (rendered.offset ?? 0), Math.min(renderedEnd, end) - from, 1, 0);
     } else {
       const editedBuffer = getEditedBeatBuffer(ctx, proj);
       const editedDuration = editedBeatDuration(normalizeBeatEdit(proj.beatEdit, beat.duration), beat.duration);
@@ -870,7 +910,10 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         void schedule(pr.loop.start, pr.loop, true);
         return;
       }
-      if (pos >= end + 0.05) { stopTransport(); setPlayhead(0); playheadRef.current = 0; paintPlayhead(0); return; }
+      if (pos >= end + 0.05) {
+        if (rendered && end < duration - 0.1) { void schedule(end, pr.loop); return; }
+        stopTransport(); setPlayhead(0); playheadRef.current = 0; paintPlayhead(0); return;
+      }
       if (stateRef.current.metro && pos > metroUntilRef.current - 4 && metroUntilRef.current < end)
         scheduleClicks(metroUntilRef.current, metroUntilRef.current + 20);
       const clamped = Math.max(0, Math.min(duration, pos));
@@ -1362,7 +1405,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   [p, selectedLine, rhymeIndex]);
   const importParsed = useMemo(() => importText.trim() ? parseLyrics(importText) : null, [importText]);
   const mixSignature = JSON.stringify([p.bpm, p.offset, p.attacks, p.beatEdit, p.beatVolume, p.beatPan, p.studio, p.key, p.text, metro, metroVol,
-    p.tracks.map(t => [t.kind, t.volume, t.pan, t.muted, t.solo, t.manual, t.clips.map(c => [c.start, c.duration, c.sourceStart, c.fadeIn, c.fadeOut, c.active])])]);
+    p.tracks.map(t => [t.kind, t.volume, t.pan, t.muted, t.solo, t.manual, t.clips.map(c => [c.sourceId, c.start, c.duration, c.sourceStart, c.fadeIn, c.fadeOut, c.active, c.alignment])])]);
   const firstMix = useRef(true);
   const livePreviewSeqRef = useRef(0);
   useEffect(() => {
@@ -1376,23 +1419,31 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     // In pausa scalda solo la cache: Play parte subito già processato.
     const seq = ++livePreviewSeqRef.current;
     const id = setTimeout(() => {
-      const proj = draftPreviewRef.current ?? pRef.current;
+      const proj = volocoProject(draftPreviewRef.current ?? pRef.current);
       const manualWanted = proj.studio.enabled && proj.tracks.some(t => t.manual
         && (t.manual.touched?.length ?? 0) > 0);
       if (!studioProcessingActive(proj.studio) && !manualWanted) {
         if (playingRef.current) void schedule(playheadRef.current, loop);
         return;
       }
-      const key = studioRenderKey('mix', undefined, proj);
-      const cached = studioCacheRef.current.get(key);
-      if (cached) { if (playingRef.current) switchToRender(cached); return; }
-      if (!playingRef.current && tab !== 'editor') return;
-      void ensureStudioRender('mix', undefined, proj, true).then(rendered => {
-        if (seq !== livePreviewSeqRef.current) return; // modifica più recente vince
-        if (studioRenderKey('mix', undefined, draftPreviewRef.current ?? pRef.current) !== key) return;
+      const win = previewWindow(playheadRef.current);
+      const key = studioRenderKey('mix', undefined, proj, win);
+      const cached = studioCacheRef.current.get(key)
+        ?? studioCacheRef.current.get(studioRenderKey('mix', undefined, proj));
+      if (cached) { setLiveRenderState('pronto'); if (playingRef.current) switchToRender(cached); return; }
+      if (!playingRef.current && tab !== 'editor' && tab !== 'registra') return;
+      setLiveRenderState('aggiorno');
+      void ensureStudioRender('mix', undefined, proj, true, win).then(rendered => {
+        if (seq !== livePreviewSeqRef.current) return;
+        if (studioRenderKey('mix', undefined, volocoProject(draftPreviewRef.current ?? pRef.current), win) !== key) return;
+        setLiveRenderState('pronto');
         if (playingRef.current) switchToRender(rendered);
-      }).catch(() => { /* il play continua col render precedente */ });
-    }, playing ? 180 : 350);
+        // Completo in background per export/continuazione oltre finestra.
+        void ensureStudioRender('mix', undefined, proj, true).then(full => {
+          if (seq === livePreviewSeqRef.current && playingRef.current) switchToRender(full);
+        }).catch(()=>{});
+      }).catch(e => { if ((e as Error)?.name !== 'AbortError') setLiveRenderState('errore'); });
+    }, playing ? 120 : 250);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mixSignature]);
@@ -1517,7 +1568,10 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       return;
     }
     change(d => {
-      if (preset.dspId) applyDspPreset(d, preset.dspId, fxTrack.id);
+      if (preset.dspId) {
+        const active = d.tracks.filter(t=>t.clips.some(c=>c.active!==false));
+        for (const t of (active.length?active:[fxTrack])) applyDspPreset(d, preset.dspId, t.id);
+      }
       d.studio.enabled = true;
       d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto';
       d.studio.production = { ...d.studio.production, delay: true, reverb: true,
@@ -1555,52 +1609,60 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   };
   const chainSlider = (key: 'delay' | 'reverb', label: string, hint: string) => !fxTrack ? null :
     <PluginControl key={key} label={label} hint={hint}
-      value={fxTrack.manual?.[key] ?? .5} reset={.5} onStart={snap}
+      value={fxTrack.manual?.chain ? Math.min(1,(key==='delay'?fxTrack.manual.chain.echoMix:fxTrack.manual.chain.reverbMix)/.55) : fxTrack.manual?.[key] ?? .5}
+      reset={.5} onStart={snap}
       onChange={v => { setVocalPresetId('custom'); edit(d => {
         d.studio.enabled = true;
-        d.studio.production = { ...d.studio.production, [key]: true };
+        d.studio.production = { ...d.studio.production, [key]: v > .01 };
         const t = d.tracks.find(x => x.id === fxTrack.id); if (!t) return;
         const touched = new Set(t.manual?.touched ?? []); touched.add(key);
-        // Slider catena a mano: la chain del preset non vince più.
-        const cancelChain = isChainFxKey(key === 'delay' ? 'delayType' : 'reverbType');
-        t.manual = { ...t.manual, [key]: v, touched: [...touched],
-          ...(cancelChain ? { chain: undefined, vocalPreset: undefined } : {}) };
+        // Modifica proporzionale della chain, mai cancellazione totale:
+        // un piccolo movimento = piccolo cambio di suono.
+        const chain = t.manual?.chain ? { ...t.manual.chain,
+          ...(key==='delay' ? { echoMix: v*.55 } : { reverbMix: v*.55 }) } : undefined;
+        t.manual = { ...t.manual, [key]: v, touched: [...touched], chain, vocalPreset: undefined };
       }); }} />;
   const fxChainSlider = (key: PluginFxKey, label: string, hint: string) => !fxTrack ? null :
     <PluginControl key={key} label={label} hint={hint}
-      value={normalizePluginFx(fxTrack.manual?.fx)[key]} reset={.5} onStart={snap}
+      value={fxTrack.manual?.chain && key==='compressor' ? Math.min(1,Math.max(0,(fxTrack.manual.chain.compRatio-1)/7))
+        : fxTrack.manual?.chain && key==='eq' ? Math.min(1,Math.max(0,(fxTrack.manual.chain.eqHighMidDb+6)/12))
+        : normalizePluginFx(fxTrack.manual?.fx)[key]} reset={.5} onStart={snap}
       onChange={v => { if (isChainFxKey(key)) setVocalPresetId('custom'); edit(d => {
         d.studio.enabled = true;
         const t = d.tracks.find(x => x.id === fxTrack.id); if (!t) return;
+        let chain = t.manual?.chain ? { ...t.manual.chain } : undefined;
+        if (chain && key==='compressor') chain = { ...chain,
+          compRatio: 1+v*7, compMakeupDb: v*6, compThresholdDb: -12-v*12 };
+        if (chain && key==='eq') chain = { ...chain,
+          eqLowDb: -(v-.5)*6, eqLowMidDb: -(v-.5)*8, eqMidDb: (v-.5)*4,
+          eqHighMidDb: (v-.5)*12, eqHighDb: (v-.5)*10 };
         t.manual = { ...t.manual,
           fx: { ...normalizePluginFx(t.manual?.fx), [key]: v }, fxPreset: 'personalizzato',
-          // Slider catena a mano: cancella chain+vocalPreset, gli fx
-          // creativi (vocoder/chorus/talkbox/pitch/formant) restano.
-          ...(isChainFxKey(key) ? { chain: undefined, vocalPreset: undefined } : {}) };
+          chain, vocalPreset: isChainFxKey(key) ? undefined : t.manual?.vocalPreset };
       }); }} />;
   const pitchCorrection = (
-    <div className="pitch-correction">
+    <div className="pitch-correction"><small className="live-render-state" role="status">{liveRenderState === 'aggiorno' ? '● Aggiorno suono…' : liveRenderState === 'errore' ? 'Aggiornamento non riuscito: riprova' : '● Suono aggiornato'}</small>
       <div className="row spread">
         <strong>Pitch Correction</strong>
         <span className="segmented hard-natural" role="group" aria-label="Hard o Natural">
           <button type="button" aria-pressed={p.studio.tuneSpeed >= .8}
             className={p.studio.tuneSpeed >= .8 ? 'on' : ''}
-            onClick={() => change(d => { d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneSpeed = .96; })}>Hard</button>
+            onClick={() => {setVocalPresetId('custom');change(d => { d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneSpeed = .96; });}}>Hard</button>
           <button type="button" aria-pressed={p.studio.tuneSpeed < .8}
             className={p.studio.tuneSpeed < .8 ? 'on' : ''}
-            onClick={() => change(d => { d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneSpeed = .38; })}>Natural</button>
+            onClick={() => {setVocalPresetId('custom');change(d => { d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneSpeed = .38; });}}>Natural</button>
         </span>
       </div>
-      <PluginControl label="Amount · Intensità" hint="100 = correzione piena"
+      <PluginControl label="Pitch Correction Strength · Amount" hint="100 = correzione piena, senti subito il cambio"
         value={p.studio.tuneAmount} reset={1} format={v => `${Math.round(v * 100)}`}
-        onStart={snap} onChange={v => edit(d => {
+        onStart={snap} onChange={v => {setVocalPresetId('custom');edit(d => {
           d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneAmount = v;
-        })} />
+        });}} />
       <PluginControl label="Retune · Velocità" hint="Alta = effetto Hard, bassa = Natural"
         value={p.studio.tuneSpeed} reset={.96} format={v => `${Math.round(v * 100)}`}
-        onStart={snap} onChange={v => edit(d => {
+        onStart={snap} onChange={v => {setVocalPresetId('custom');edit(d => {
           d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneSpeed = v;
-        })} />
+        });}} />
     </div>
   );
   const presetButtons = (className: string) => (
@@ -1815,7 +1877,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         <label>Key · Tonalità
           <select aria-label="Key tonalità" value={p.studio.keyMode === 'manuale' ? String(p.studio.root) : 'auto'}
             onChange={e => change(d => {
-              if (e.target.value === 'auto') d.studio.keyMode = 'automatica';
+              if (e.target.value === 'auto') { d.studio.keyMode = 'automatica'; d.key = ''; }
               else { d.studio.keyMode = 'manuale'; d.studio.root = +e.target.value;
                 d.key = `${NOTE_NAMES[d.studio.root]} ${d.studio.scale}`; }
             })}>
@@ -1824,8 +1886,9 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           </select></label>
         <label>Scale · Scala
           <select aria-label="Scale scala" value={p.studio.scale}
-            disabled={p.studio.keyMode !== 'manuale'}
-            onChange={e => change(d => { d.studio.scale = e.target.value as StudioScale;
+            onChange={e => change(d => { d.studio.keyMode = 'manuale';
+              if (p.studio.keyMode !== 'manuale' && studioInfo?.analysis.key) d.studio.root = studioInfo.analysis.key.root;
+              d.studio.scale = e.target.value as StudioScale;
               d.key = `${NOTE_NAMES[d.studio.root]} ${d.studio.scale}`; })}>
             {SCALE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>
@@ -1920,6 +1983,30 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     </section>
   );
 
+
+  const vocalControls = (
+    <div className="vocal-controls" aria-label="Vocal Controls">
+      <button type="button" className="preset-bar" onClick={()=>document.getElementById('fx-volume')?.scrollIntoView({behavior:'smooth'})}>
+        <span>{VOCAL_PRESETS.find(x=>x.id===vocalPresetId)?.label ?? DSP_PRESETS[vocalPresetId as VocalPresetId]?.label ?? 'Custom'}</span>
+        <small>FX · Compressor · EQ · Echo · Reverb</small><b>›</b>
+      </button>
+      <div className="vocal-chain">
+        {([
+          ['FX', p.studio.tuneSpeed>=.8?'Hard Tune':'Natural Tune', p.studio.autotuneEnabled, 'auto-tune'],
+          ['Compressor', `${Math.round(normalizePluginFx(fxTrack?.manual?.fx).compressor*100)}%`, p.studio.production.voiceEffects, 'fx-volume'],
+          ['EQ', `${Math.round(normalizePluginFx(fxTrack?.manual?.fx).eq*100)}%`, p.studio.production.voiceEffects, 'fx-volume'],
+          ['Echo', `${Math.round((fxTrack?.manual?.delay??.5)*100)}%`, p.studio.production.delay, 'fx-volume'],
+          ['Reverb', `${Math.round((fxTrack?.manual?.reverb??.5)*100)}%`, p.studio.production.reverb, 'fx-volume'],
+        ] as [string,string,boolean,string][]).map(([label,value,on,id]) =>
+          <button key={label} type="button" className={on?'chain-slot on':'chain-slot off'} aria-pressed={on}
+            onClick={()=>{setTab('editor');setTimeout(()=>document.getElementById(id)?.scrollIntoView({behavior:'smooth',block:'start'}),60);}}>
+            <span aria-hidden="true">{label==='FX'?'♫':label==='Compressor'?'◉':label==='EQ'?'≋':label==='Echo'?'◌':'☁'}</span>
+            <strong>{label}</strong><small>{value}</small>
+          </button>)}
+      </div>
+    </div>
+  );
+
   const rimarioPanel = <div className="tool-panel">
         <h3>Rimario offline</h3>
         <p className="hint">{rhymeIndex ? `${rhymeIndex.length.toLocaleString('it-IT')} parole reali nell’indice` : 'Carico l’indice…'} · barra corrente: <strong>{selectedLine || 'nessuna'}</strong></p>
@@ -2012,6 +2099,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         : '🎧 Cuffie consigliate: il beat non rientra nella voce. Tocca Voce 1-4 per scegliere dove registrare: doppie e sporche le registri tu.'}</small>
       {presetButtons('preset-strip')}
       {pitchCorrection}
+      {vocalControls}
       <div className="record-controls">
         <label className="check record-side"><input type="checkbox" checked={countdown}
           onChange={e => setCountdown(e.target.checked)} /> Conta 4 battiti</label>
@@ -2056,6 +2144,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         <span className="count-pill">Voce 1-4 + Beat</span></div>
       {multitrackTimeline}
       {clipMenu}
+      {vocalControls}
       {fxPanel}
       {autotunePanel}
       {autoMixMasterPanel}
