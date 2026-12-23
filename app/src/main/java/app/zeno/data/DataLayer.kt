@@ -1,0 +1,169 @@
+package app.zeno.data
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+/**
+ * Implementazioni delle interfacce di [DataInterfaces] + factory unica.
+ * La UI dipende solo da [ZenoData]; il motore usa anche
+ * [OnlineSeparationClient], [NotesStore] e [Rimario] direttamente.
+ */
+
+/**
+ * Blocco note a testo unico (contratto UI): file in filesDir, scrittura
+ * atomica con backup, debounce 400 ms su thread dedicato: [saveNote] non
+ * blocca mai la UI anche se chiamata a ogni tasto. [loadNote] legge da
+ * disco (file piccolo, ok anche dal main thread alla prima composizione);
+ * se c'è una scrittura in attesa ritorna il testo più recente in memoria.
+ */
+class FileNotesRepository(context: Context) : NotesRepository {
+    private val dir = File(context.applicationContext.filesDir, "zeno-data").apply { mkdirs() }
+    private val file = File(dir, "blocco-note.txt")
+    private val backup = File(dir, "blocco-note.txt.bak")
+    private val scheduler: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "zeno-notes").apply { isDaemon = true }
+        }
+    private val lock = Any()
+    @Volatile private var pendingText: String? = null
+    private var pendingWrite: ScheduledFuture<*>? = null
+
+    override fun loadNote(): String {
+        pendingText?.let { return it }
+        return read(file) ?: read(backup) ?: ""
+    }
+
+    override fun saveNote(text: String) {
+        synchronized(lock) {
+            pendingText = text
+            pendingWrite?.cancel(false)
+            pendingWrite = scheduler.schedule({ flush() }, 400, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /** Scrive subito l'eventuale testo in attesa (es. onPause dell'activity). */
+    fun flush() {
+        val text: String
+        synchronized(lock) {
+            text = pendingText ?: return
+            pendingWrite?.cancel(false)
+            pendingWrite = null
+        }
+        writeAtomically(text)
+        synchronized(lock) { if (pendingText == text) pendingText = null }
+    }
+
+    private fun read(f: File): String? =
+        if (f.isFile) runCatching { f.readText(Charsets.UTF_8) }.getOrNull() else null
+
+    private fun writeAtomically(text: String) {
+        runCatching {
+            val tmp = File(dir, "blocco-note.txt.tmp")
+            FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (file.isFile) file.copyTo(backup, overwrite = true)
+            if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }
+        }
+    }
+}
+
+/**
+ * Rimario per la UI: carica/indicizza l'asset una volta su thread dedicato
+ * (le prime richieste aspettano in coda), poi risponde con rime piene
+ * seguite da assonanze, inglesismi inclusi. Callback su thread worker.
+ */
+class OfflineRhymingDictionary(context: Context) : RhymingDictionary {
+    private val appContext = context.applicationContext
+    private val executor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "zeno-rimario").apply { isDaemon = true }
+    }
+
+    override fun rhymesFor(word: String, limit: Int, onResult: (List<String>) -> Unit) {
+        executor.execute {
+            val words = try {
+                val result = Rimario.load(appContext).search(word, limit = limit)
+                (result.exact + result.assonant).map { it.word }.take(limit)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            onResult(words)
+        }
+    }
+
+    /** Precarica l'indice in background (es. all'avvio) per risposte immediate. */
+    fun preload() {
+        executor.execute { runCatching { Rimario.load(appContext) } }
+    }
+}
+
+/** Stato connessione via ConnectivityManager (minSdk 26: callback di rete). */
+class AndroidConnectivityMonitor(context: Context) : ConnectivityMonitor {
+    private val cm = context.applicationContext
+        .getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val listeners = mutableSetOf<() -> Unit>()
+    private val lock = Any()
+
+    @Volatile
+    override var isOnline: Boolean = currentOnline()
+        private set
+
+    init {
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = update()
+                override fun onLost(network: Network) = update()
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = update()
+            })
+        }
+    }
+
+    private fun currentOnline(): Boolean {
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun update() {
+        val now = currentOnline()
+        val toNotify: List<() -> Unit>
+        synchronized(lock) {
+            if (now == isOnline) return
+            isOnline = now
+            toNotify = listeners.toList()
+        }
+        toNotify.forEach { runCatching { it() } }
+    }
+
+    override fun addListener(listener: () -> Unit) {
+        synchronized(lock) { listeners += listener }
+    }
+
+    override fun removeListener(listener: () -> Unit) {
+        synchronized(lock) { listeners -= listener }
+    }
+}
+
+/** Crea tutte le dipendenze dati per la UI, già collegate alle implementazioni vere. */
+fun createZenoData(context: Context): ZenoData {
+    val rhymes = OfflineRhymingDictionary(context).also { it.preload() }
+    return ZenoData(
+        notes = FileNotesRepository(context),
+        rhymes = rhymes,
+        updates = GitHubUpdateChecker(context),
+        connectivity = AndroidConnectivityMonitor(context),
+    )
+}

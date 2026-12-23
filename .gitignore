@@ -1,9 +1,0 @@
-node_modules/
-dist/
-/android/
-screenshots/
-ci/debug.keystore
-*.log
-.DS_Store
-ci/*.b64
-assets/*.b64

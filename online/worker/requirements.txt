@@ -1,4 +1,0 @@
-numpy
-onnxruntime
-soundfile
-vosk
