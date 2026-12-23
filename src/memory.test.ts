@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { memoryPlan, isMemoryError } from './memory';
 import { encodeWav } from './audio';
 import { generateProductionLayers } from './production';
@@ -27,12 +27,11 @@ describe('crash memoria produzione', () => {
     expect(isMemoryError(new RangeError('Array buffer allocation failed'))).toBe(true);
   });
   it('prima produzione solo cliccabile: niente slider/select/percentuali', () => {
-    const choices = readFileSync('src/ProductionChoices.tsx', 'utf8');
+    // Pannello scelte morto eliminato in 2.6: produzione automatica.
+    expect(existsSync('src/ProductionChoices.tsx')).toBe(false);
     const remix = readFileSync('src/Remix.tsx', 'utf8');
-    expect(choices).not.toMatch(/type="range"|<select|Math\.round\([^)]*\* 100\)%|Quantità|Quante sporche/);
     const beforeResult = remix.slice(0, remix.indexOf('{result &&'));
     expect(beforeResult).not.toMatch(/type="range"|<select|Intensità Auto-Tune|Volume voce|Volume beat|Tonalità se la sai/);
-    expect(choices).toMatch(/Tutto professionale|Trap forte|Personalizzato/);
     expect(remix).toContain('Produci tutto automaticamente');
     expect(remix).not.toMatch(/_layerSources/);
   });

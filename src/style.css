@@ -684,3 +684,61 @@ body.keyboard-open .studio{padding-bottom:24px}
 .note-graph{width:100%;height:150px;background:rgba(255,255,255,.04);border-radius:10px;touch-action:manipulation}
 .note-graph .note-off{fill:#8a94a3;cursor:pointer}
 .note-graph .note-on{fill:var(--lime,#b7ff2e);cursor:pointer}
+
+/* ZENO 2.6 — editor semplice tipo Voloco Pro, UI leggera.
+   Home intatta: qui solo Studio/transport/plugin. Niente blur pesante,
+   niente animazioni continue, pannelli fuori schermo non renderizzati. */
+.studio{--playhead-ratio:0;--playhead-x:0px}
+.studio .screen,.studio .tool-panel,.studio .record-panel,.studio .track-editor,
+.studio .export-box,.studio .studio-plugin{animation:none}
+.transport,.bottom-nav{backdrop-filter:none;-webkit-backdrop-filter:none;
+  background:rgba(10,11,14,.97);box-shadow:0 6px 18px rgba(0,0,0,.45)}
+.bottom-nav{grid-template-columns:repeat(3,minmax(0,1fr))}
+.bottom-nav button:nth-child(3).on{background:linear-gradient(135deg,#e8eaee,var(--lime));color:#0a0c05}
+.transport .play{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.playhead-line{left:calc(var(--head) + var(--playhead-x))}
+.meter span{transition:none;will-change:width}
+.voloco-wave{border:1px solid rgba(183,255,46,.35);border-radius:22px;padding:14px;
+  margin:12px 0;background:#101216;contain:layout paint}
+.voloco-wave-body{position:relative;display:flex;align-items:center;gap:1px;height:132px;
+  touch-action:none;cursor:pointer;background:rgba(255,255,255,.04);border-radius:14px;
+  padding:8px;overflow:hidden}
+.voloco-wave-bar{flex:1;min-width:1px;background:#6b7482;border-radius:2px;position:relative;z-index:1}
+.voloco-wave-progress{position:absolute;inset:0 auto 0 0;z-index:0;
+  width:calc(var(--playhead-ratio) * 100%);background:rgba(183,255,46,.13)}
+.voloco-wave-head{position:absolute;top:0;bottom:0;z-index:2;width:3px;border-radius:2px;
+  left:calc(var(--playhead-ratio) * 100%);background:var(--lime);
+  box-shadow:0 0 10px rgba(183,255,46,.8);pointer-events:none}
+.voloco-editor{display:flex;flex-direction:column;gap:12px}
+.voloco-editor:before{display:none}
+.preset-strip{display:flex;gap:8px;overflow-x:auto;overflow-y:hidden;padding:4px 2px 8px;
+  scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.preset-strip::-webkit-scrollbar{display:none}
+.preset-strip button{flex:0 0 auto;min-width:118px;min-height:62px;display:grid;gap:2px;
+  align-content:center;text-align:left;border-radius:18px;background:rgba(255,255,255,.05)}
+.preset-strip button.on{border-color:var(--lime);background:rgba(183,255,46,.12)}
+.preset-strip small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.plugin-dock{order:50;position:sticky;bottom:calc(150px + env(safe-area-inset-bottom));
+  z-index:12;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;
+  padding:8px;border:1px solid rgba(183,255,46,.35);border-radius:22px;
+  background:rgba(10,11,14,.97);overflow:visible}
+.plugin-dock button{flex:none;min-width:0;min-height:64px;display:grid;place-items:center;gap:1px;
+  padding:7px 2px;border-radius:16px;font-size:.78rem;white-space:normal}
+.plugin-dock button span{font-size:1.55rem;line-height:1}
+.voloco-editor .studio-metrics,.voloco-editor .render-progress,
+.voloco-editor .studio-note{order:40}
+.advanced{border:1px solid var(--line);border-radius:16px;padding:10px 12px;background:rgba(0,0,0,.22)}
+.advanced>summary{cursor:pointer;font-weight:850;min-height:44px;display:flex;align-items:center;color:var(--dim)}
+.advanced[open]>summary{color:var(--ink);margin-bottom:10px}
+.editor-screen .timeline,.editor-screen .track-editor,.editor-screen .export-box,
+.editor-screen .take-compare{content-visibility:auto;contain-intrinsic-size:auto 320px}
+@media(max-width:560px){
+  .voloco-wave-body{height:112px}
+  .plugin-dock{bottom:calc(142px + env(safe-area-inset-bottom))}
+  .plugin-dock button{min-height:60px;font-size:.72rem}
+  .plugin-dock button span{font-size:1.4rem}
+}
+@media(max-width:360px){
+  .plugin-dock button{font-size:.66rem;padding-inline:1px}
+  .preset-strip button{min-width:104px}
+}

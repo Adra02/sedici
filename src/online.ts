@@ -81,16 +81,22 @@ async function produceOnlineInner(args:{file:File;settings:RemixSettings;lyrics:
     jobId=created.jobId;onJobId?.(jobId);try{localStorage.setItem(JOB_KEY,JSON.stringify({fp,jobId,at:Date.now()}))}catch{}
     await registerWatcher(jobId);
     const chunkBytes=created.chunkBytes as number;
+    // Upload blocchi in parallelo (3 alla volta): stessa demo, meno attesa.
+    // Il server verifica i blocchi veri allo start, niente blocchi persi.
     let received=0;
     for(let round=0;round<12&&received<created.chunks;round++){
-      for(let n=0;n<created.chunks;n++){
-        if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
-        const part=file.slice(n*chunkBytes,Math.min(file.size,(n+1)*chunkBytes));
-        const ack=await api(`/api/jobs/${jobId}?action=chunk&n=${n}`,{method:'POST',signal,headers:{'content-type':'application/octet-stream'},blob:part});
-        received=Math.max(received,Number(ack?.received??(n+1)));
-        onProgress(.08*Math.min(1,received/created.chunks),`Carico la demo online · blocco ${Math.min(created.chunks,received||n+1)}/${created.chunks}`);
-        if(received>=created.chunks)break;
-      }
+      const missing=Array.from({length:created.chunks},(_,n)=>n);
+      let cursor=0;
+      await Promise.all(Array.from({length:Math.min(3,missing.length)},async()=>{
+        while(cursor<missing.length){
+          if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
+          const n=missing[cursor++];
+          const part=file.slice(n*chunkBytes,Math.min(file.size,(n+1)*chunkBytes));
+          await api(`/api/jobs/${jobId}?action=chunk&n=${n}`,{method:'POST',signal,headers:{'content-type':'application/octet-stream'},blob:part});
+          received++;
+          onProgress(.08*Math.min(1,received/created.chunks),`Carico la demo online · blocco ${Math.min(created.chunks,received)}/${created.chunks}`);
+        }
+      }));
       if(received<created.chunks)await sleep(3000,signal);
     }
     for(let attempt=0;;attempt++){
@@ -220,4 +226,20 @@ export async function downloadOnline(jobId:string,kind:string,signal?:AbortSigna
     if(attempt<4)await sleep(1500*(attempt+1),signal);
   }
   throw new Error(DOWNLOAD_ERROR);
+}
+
+/** Download final/stem in parallelo (max 3): FLAC lossless, stessa qualità. */
+export async function downloadManyOnline(
+  jobId:string, kinds:string[], formats:Record<string,string>, signal?:AbortSignal,
+  onDone?:(done:number,total:number,kind:string)=>void,
+):Promise<Record<string,Blob>>{
+  const blobs:Record<string,Blob>={}; let cursor=0,done=0;
+  await Promise.all(Array.from({length:Math.min(3,kinds.length)},async()=>{
+    while(cursor<kinds.length){
+      const kind=kinds[cursor++];
+      blobs[kind]=await downloadOnline(jobId,kind,signal,formats[kind]??'wav');
+      onDone?.(++done,kinds.length,kind);
+    }
+  }));
+  return blobs;
 }

@@ -26,7 +26,8 @@ import { APP_NAME, APP_SLUG } from './branding';
 import { installSessionFlush, jobProgress, loadSession, patchRemixSession, shouldResumeJob, type ProductionJob } from './session';
 import { notifyJobProblem, notifyTrackReady, onBackgroundCancel, startBackgroundJob, stopBackgroundJob, updateBackgroundJob } from './background';
 import { stemRoute } from './qualityGate';
-import { ackOnlineDownload, downloadOnline, produceOnline } from './online';
+import { ackOnlineDownload, downloadManyOnline, downloadOnline, produceOnline } from './online';
+import { WorkerUnavailableError, renderInWorker } from './renderClient';
 
 type LoadedTrack = { file: File; pcm: Pcm; duration: number; url: string };
 type RemixResult = {
@@ -148,7 +149,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
 
   async function loadFile(file: File, restoring = false) {
     const token=++loadTokenRef.current; validateRemixFile(file);
-    const ctx = new AudioContext();
+    const ctx = new AudioContext({ latencyHint: 'interactive' });
     try {
       const buffer = await ctx.decodeAudioData(await file.arrayBuffer()); if(token!==loadTokenRef.current) return;
       validateRemixFile(file, buffer.duration);
@@ -279,17 +280,22 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     }
     layerSourcesRef.current.set(project.id, layerSources);
     reportProgress({ ratio: 0.94, phase: 'Effetti, Auto-Tune solo voce, mix e master' });
-    const rendered = await renderStudioMix({
-      project, beat: separation.beat, sources: layerSources,
-      duration, mode: 'mix', signal,
-      onProgress: p => reportProgress({ ratio: 0.94 + p.ratio * 0.04, phase: `Produzione · ${p.phase}` }),
-    });
+    const renderArgs = { project, beat: separation.beat, sources: layerSources, duration, mode: 'mix' as const };
+    const onRenderProgress = (p: { phase: string; ratio: number }) =>
+      reportProgress({ ratio: 0.94 + p.ratio * 0.04, phase: `Produzione · ${p.phase}` });
+    let rendered;
+    try { rendered = await renderInWorker(renderArgs, signal, onRenderProgress); }
+    catch (e) {
+      if ((e as Error)?.name === 'AbortError' || !(e instanceof WorkerUnavailableError)) throw e;
+      rendered = await renderStudioMix({ ...renderArgs, signal, onProgress: onRenderProgress });
+    }
     // Una sola versione in RAM: le altre si creano on-demand quando
     // Alessandro le chiede, sostituendo l'alternativa precedente.
+    const finalWav = encodeWav(rendered.pcm);
     const versions: NonNullable<RemixResult['versions']> = [{
       preset: activeSettings.preset,
       label: activeSettings.preset === 'trap' ? 'Trap forte' : activeSettings.preset[0].toUpperCase()+activeSettings.preset.slice(1),
-      pcm: rendered.pcm, url: URL.createObjectURL(encodeWav(rendered.pcm)),
+      pcm: rendered.pcm, url: URL.createObjectURL(finalWav),
     }];
     await yieldToUi();
     const finalCheck = activeSettings.production.finalCheck ? analyzeFinalExport({
@@ -314,7 +320,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     });
     resultSettingsRef.current = snapshot.settingsKey;
     // Risultato persistente: rientrando trovi audio/progetto, non una pagina vuota.
-    void db.putIn('jobs', { id: 'demo-result', name: `${loaded.file.name.replace(/\.[^.]+$/, '')}-zeno.wav`, blob: encodeWav(rendered.pcm), projectId: project.id, at: Date.now() }).catch(() => {});
+    void db.putIn('jobs', { id: 'demo-result', name: `${loaded.file.name.replace(/\.[^.]+$/, '')}-zeno.wav`, blob: finalWav, projectId: project.id, at: Date.now() }).catch(() => {});
     patchRemixSession({ result: { projectId: project.id, title: project.title, selectedPreset: activeSettings.preset, at: Date.now() } });
     notice(snapshot.separated
       ? 'Demo già fatta: ascolta A/B, modifica e scarica la traccia. Il progetto non si apre da solo.'
@@ -327,10 +333,15 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     ...input, quality: 'professionale', autotuneEnabled: true, autotuneScope: 'tutto',
     production: defaultProductionSettings(true),
   });
+  const downloadCacheRef = useRef<{ pcm: Pcm; blobs: Partial<Record<'wav' | 'mp3', Blob>> }>();
   async function downloadTrack(format: 'wav' | 'mp3') {
     const current = resultRef.current;
     if (!current || current.stale) return;
-    const blob = format === 'mp3' ? await encodeMp3(current.finalPcm) : encodeWav(current.finalPcm);
+    if (downloadCacheRef.current?.pcm !== current.finalPcm)
+      downloadCacheRef.current = { pcm: current.finalPcm, blobs: {} };
+    const cachedBlob = downloadCacheRef.current.blobs[format];
+    const blob = cachedBlob ?? (format === 'mp3' ? await encodeMp3(current.finalPcm) : encodeWav(current.finalPcm));
+    downloadCacheRef.current.blobs[format] = blob;
     const verified = assertExportFile(blob, current.finalPcm, format);
     const delivered = await deliverFile(`${baseName}-traccia-${APP_SLUG}.${format}`, blob);
     if (delivered === 'cancelled') { notice('Scaricamento annullato.'); return; }
@@ -448,15 +459,19 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       const meta = JSON.parse(await blobs.meta.text());
       const formats: Record<string,string> = meta.formats ?? {};
       const kinds = ['final','vocals','beat','doppie','sporche','armonie'].filter(k => done.state.outputs?.[k]);
-      for (const kind of kinds) blobs[kind] = await downloadOnline(done.jobId, kind, abortRef.current.signal, formats[kind] ?? 'wav');
+      // Final e stem in parallelo (FLAC lossless): niente coda seriale.
+      Object.assign(blobs, await downloadManyOnline(done.jobId, kinds, formats, abortRef.current.signal,
+        (doneCount, total) => reportProgress({ ratio: .97 + .02 * doneCount / Math.max(1, total), phase: `Scarico traccia e stem · ${doneCount}/${total}` })));
+      const decodeCtx = new AudioContext({ latencyHint: 'interactive' });
       const decode = async (blob?: Blob): Promise<Pcm> => {
         if (!blob) return { sampleRate: 44100, channels: [new Float32Array(0), new Float32Array(0)] };
-        const ctx = new AudioContext();
-        try { return bufferToPcm(await ctx.decodeAudioData(await blob.arrayBuffer())); }
-        finally { await ctx.close().catch(() => {}); }
+        return bufferToPcm(await decodeCtx.decodeAudioData(await blob.arrayBuffer()));
       };
-      const [finalPcm, vocals, beat, doppie, sporche, armonie] = await Promise.all([
-        decode(blobs.final), decode(blobs.vocals), decode(blobs.beat), decode(blobs.doppie), decode(blobs.sporche), decode(blobs.armonie)]);
+      let finalPcm: Pcm, vocals: Pcm, beat: Pcm, doppie: Pcm, sporche: Pcm, armonie: Pcm;
+      try {
+        [finalPcm, vocals, beat, doppie, sporche, armonie] = await Promise.all([
+          decode(blobs.final), decode(blobs.vocals), decode(blobs.beat), decode(blobs.doppie), decode(blobs.sporche), decode(blobs.armonie)]);
+      } finally { await decodeCtx.close().catch(() => {}); }
       const project = meta.project as Project;
       const separation: SeparationResult = { vocals, beat: meta.separated ? beat : loaded.pcm, original441: loaded.pcm,
         cacheKey: `online-${done.jobId}`, chunks: 0, reusedChunks: 0, engine: meta.engine, metrics: meta.metrics };
@@ -510,11 +525,16 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
         const altProject = structuredClone(current.project);
         altProject.studio = { ...altProject.studio, preset, ...STUDIO_PRESETS[preset], production: current.settings.production };
         const sources = layerSourcesRef.current.get(current.project.id) ?? new Map();
-        const alt = await renderStudioMix({
-          project: altProject, beat: current.separation.beat, sources,
-          duration: pcmDuration(current.separation.beat), mode: 'mix', signal: abortRef.current.signal,
-          onProgress: p => reportProgress({ ratio: 0.1 + p.ratio * 0.85, phase: `Versione ${preset} · ${p.phase}` }),
-        });
+        const altArgs = { project: altProject, beat: current.separation.beat, sources,
+          duration: pcmDuration(current.separation.beat), mode: 'mix' as const };
+        const onAltProgress = (p: { phase: string; ratio: number }) =>
+          reportProgress({ ratio: 0.1 + p.ratio * 0.85, phase: `Versione ${preset} · ${p.phase}` });
+        let alt;
+        try { alt = await renderInWorker(altArgs, abortRef.current.signal, onAltProgress); }
+        catch (e) {
+          if ((e as Error)?.name === 'AbortError' || !(e instanceof WorkerUnavailableError)) throw e;
+          alt = await renderStudioMix({ ...altArgs, signal: abortRef.current.signal, onProgress: onAltProgress });
+        }
         version = { preset, label: preset === 'trap' ? 'Trap forte' : preset[0].toUpperCase()+preset.slice(1), pcm: alt.pcm, url: URL.createObjectURL(encodeWav(alt.pcm)) };
         // Tieni scelta precedente + nuova alternativa: mai tre mix completi.
         const keep = current.versions?.find(v => v.preset === current.selectedPreset);

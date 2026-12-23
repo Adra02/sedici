@@ -1,4 +1,12 @@
-## ZENO 2.5.0 — home 3 scelte, plugin, punch, preset suoi (2026-12-23)
+## ZENO 2.6.0 — editor Voloco, play istantaneo, tutto fluido (2026-12-23)
+- Home invariata. Dopo: registrazione/editor/plugin semplici tipo Voloco Pro. Editor una schermata: waveform grande toccabile, preset in alto, plugin in basso con icone grandi Auto-Tune/Voce/Effetti/Armonie/Mix, controlli essenziali, avanzate richiudibili, un solo export e un solo A/B a pari volume. Pannelli morti e duplicazioni visibili eliminati, bottom nav 3 sezioni corretta.
+- Play/pausa su pointerdown istantanei: pre-decode parallelo beat/voci, buffer pronti, AudioContext latencyHint interactive, start a +8 ms, pausa sincrona, playhead/meter/progresso fuori da React (DOM/CSS var + stato throttled), niente re-render monolite a ogni frame/pixel di slider.
+- Render background cancellabile latest-wins in Web Worker (terminate reale sugli slider, fallback inline con yield+abort): UI libera, volume/pan/mute/solo live via gain node per traccia senza aspettare il render.
+- Velocità stessa qualità: cache separazione/render/export, FLAC lossless, upload blocchi e download final/stem paralleli, stem paralleli, niente render inutili (prewarm solo in Editor), UI leggera senza blur pesante né animazioni continue, separazione online con STFT vettorizzata.
+- Funzioni approvate mantenute: blocco note/rimario, registra/demo separazione, punch-in, doppie/sporche/armonie tue, preset, download WAV/MP3/stem verificati.
+- Versione 2.6.0/versionCode 19/release v2.6.0.
+
+## ZENO 2.5.1 — home 3 scelte, plugin, punch, preset suoi (2026-12-23)
 - Plugin effetti reali per traccia, stesso render ascolto live/export/worker online: throw delay/reverb solo nei vuoti, backverb, stutter a tempo nei vuoti, doubler, chorus, distorsione/saturazione compensata, radio/telefono, ottava sotto, formante, pitch ±12, EQ, compressore, de-esser, gate, larghezza M/S mono-compatibile. Preset semplici Pulita/Trap/Telefonica/Oscura/Spaziale/Stutter + controlli touch; default sicuri: creativi spenti, neutri a metà, paralleli con tetto anti-drop/no guerra, voce secca davanti.
 - Punch-in scelto: parte/gruppo, singola barra, clip o In/Out manuali; conta 4 battiti spegnibile e salvato, una barra di pre-ascolto, registra solo lì, crossfade 40 ms sovrapposto, ascolto immediato, originale conservato e ripristinabile, annulla/ripristina grandi con storico salvato sul telefono.
 - Doppie, sporche e armonie registrate da Alessandro: tracce separate sopra beat+voce, volume/pan/mute/solo, plugin e Auto-Tune propri, punch-in; coppia armonie L/R. Distinte da doppie/sporche/armonie create da ZENO in ogni elenco.
@@ -9,7 +17,7 @@
 - Confronto originale/modificata un tocco a pari volume (loudness pareggiata), nome traccia scelto prima del download WAV/MP3 e salvato; testo blocco note sempre visibile in Registra (punch/doppie/sporche/armonie), scorribile a mano senza coprire i controlli.
 - Preset pronti Trap/Melodic/Dark/R&B professionali, vocoder/voce robot, pulizia professionale rumori/respiri/sibilanti, chorus/flanger/phaser/tremolo/reverse/mezza velocità, formante/cambio voce, armonizzatore completo (terza/quinta/ottava/quarta sotto), riverberi (stanza/plate/hall/cattedrale/spring) e delay a tempo BPM (ottavo puntato/quarto/ottavo/sedicesimo/slapback/ping-pong), larghezza stereo mono-safe. Editor semplice: Auto-Tune, Voce, Effetti, Armonie, Mix/Master integrati, niente sezioni plugin generiche duplicate.
 - Grafico note Auto-Tune modificabile nota per nota, EQ professionale 5 bande e compressore professionale touch (soglia/ratio/attacco/rilascio), tonalità/scale manuali complete (modi, pentatoniche, blues), master finale anti-drop con spinta loudness e tetto limiter touch, presenza/aria/saturazione professionali con de-esser di guardia anti-sibilanti. Ascolto immediato live e salvataggio automatico ovunque.
-- Versione 2.5.0/versionCode 18/release v2.5.0.
+- Versione 2.5.1/versionCode 19/release v2.5.1.
 
 ## ZENO 2.4.0 — editor, DSP, notifica, update e Blob (2026-12-23)
 - Rimossa UI tecnica alignment: niente da-confermare, parole agganciate, barre incerte o secondi decimali; alignment interno silenzioso, fallback musicale se incerto.

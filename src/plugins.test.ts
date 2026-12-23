@@ -139,14 +139,14 @@ describe('plugin effetti 2.5', () => {
     const studio = readFileSync('src/Studio.tsx', 'utf8') + readFileSync('src/core.ts', 'utf8');
     for (const label of ['Throw delay/reverb', 'Backverb', 'Stutter', 'Doubler', 'Chorus',
       'Distorsione / saturazione', 'Radio / telefono', 'Ottava sotto', 'Formante', 'Pitch',
-      'EQ', 'Compressore', 'De-esser', 'Gate', 'Larghezza', 'Preset plugin',
+      'EQ', 'Compressore', 'De-esser', 'Gate', 'Larghezza', 'Preset rapidi',
       'Punch-in scelto', 'Singola barra', 'Ripristina originale', 'Riascolta punch',
       'Doppia registrata', 'Sporche registrate', 'applyPunchTake', 'restorePunchOriginal',
       'Riparti dal punto scelto', 'Registra dal punto', 'Punch dal punto', 'Niente loop automatico',
       'pari volume, un tocco', 'Nome traccia', 'Testo sempre visibile', 'lyrics-live-scroll',
-      'Preset pronti professionali', 'Trap professionale', 'Melodic', 'Dark', 'R&B',
+      'GENRE_PRESETS', 'Trap professionale', 'Melodic', 'Dark', 'R&B',
       'Vocoder / voce robot', 'Armonizzatore completo', 'Cambio voce', 'Grafico note Auto-Tune',
-      'Delay BPM', 'Ping-pong lungo', 'Cattedrale', 'Mix/Master',
+      'Delay BPM', 'Ping-pong lungo', 'Cattedrale', 'Mix & Master',
       'Presenza professionale', 'Aria professionale', 'Saturazione professionale',
       'Master spinta loudness', 'Master tetto limiter', 'pentatonica-minore', 'blues'])
       expect(studio, label).toContain(label);

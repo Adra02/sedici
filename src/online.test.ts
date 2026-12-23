@@ -154,7 +154,7 @@ describe('Blob 2.4.0: ack download, FLAC, scadenza 2 ore',()=>{
     expect(client).toContain('action=ack-download');expect(client).toContain('audio/flac');
     expect(client).toContain('per 2 ore');expect(client).not.toContain('24 ore');
     expect(remix).toContain('scadenza automatica di 2 ore');expect(remix).not.toContain('24 ore');
-    expect(remix.indexOf("downloadOnline(done.jobId, 'meta'")).toBeLessThan(remix.indexOf('for (const kind of kinds)'));
+    expect(remix.indexOf("downloadOnline(done.jobId, 'meta'")).toBeLessThan(remix.indexOf('downloadManyOnline(done.jobId, kinds'));
     expect(remix).toContain('meta.formats');expect(remix).toContain('stemsAvailable');
     // Ack solo dopo decode e salvataggio locale, mai al singolo download.
     expect(remix.indexOf('ackOnlineDownload(done.jobId)')).toBeGreaterThan(remix.indexOf('await db.putIn'));

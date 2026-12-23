@@ -7,6 +7,8 @@ const escapeXml = (s: string) => s.replace(/[<>&'"]/g, c =>
   ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]!));
 
 export default defineConfig({
+  // Render DSP in Web Worker module (code-splitting con production).
+  worker: { format: 'es' },
   test: { exclude: ['**/node_modules/**', 'online/**'] },
   plugins: [{
     name: 'zeno-branding-html',

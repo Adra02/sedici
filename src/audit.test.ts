@@ -203,7 +203,7 @@ describe('editor UI: niente avvisi tecnici, pannelli reali', () => {
       expect(src).toContain("b.status !== 'da-confermare'");
     }
     // Pannelli touch evidenti, tutti collegati a settings/manual reali.
-    for (const label of ['Auto-Tune', 'Voce', 'Effetti', 'Armonie', 'Mix/Master'])
+    for (const label of ['Auto-Tune', 'Voce', 'Effetti', 'Armonie', 'Mix'])
       expect(studio).toContain(`'${label}'`);
     for (const label of ['Doppie', 'Sporche', 'Delay', 'Riverbero', 'Mix', 'Master'])
       expect(studio).toContain(label);
@@ -216,8 +216,8 @@ describe('editor UI: niente avvisi tecnici, pannelli reali', () => {
       expect(studio).toContain(`manualSlider('${manual}'`);
     expect(studio).toContain('↩ Annulla');
     expect(studio).toContain('↪ Ripristina');
-    expect(studio).toContain('A · Come ho scelto');
-    expect(studio).toContain('B · Tutto grezzo');
+    expect(studio).toContain('Ascolta originale');
+    expect(studio).toContain('Torna alla modificata');
     expect(studio).toContain("exportAudio('mix-wav')");
     expect(studio).toContain("exportAudio('stems')");
     // Overflow mobile 320/390: nav scorrevole e griglie che non sforano.
