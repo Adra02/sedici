@@ -689,21 +689,25 @@ export function segmentNotes(
  * automatico, la scelta è di chi canta/produce.
  */
 const pitchCache = new WeakMap<Pcm, { mono: Float32Array; track: PitchTrack }>();
+const pitchKeyCache = new Map<string,{mono:Float32Array;track:PitchTrack}>();
+const markCache = new Map<string, number[]>();
 export function autotunePcm(pcm: Pcm, args: {
   key: DetectedKey; amount: number; speed: number;
   sectionAt?: (time: number) => string;
   autotuneAt?: (time: number, section: string) => boolean;
   amountAt?: (time: number, section: string) => number;
   speedAt?: (time: number, section: string) => number;
-  trackKind?: TrackKind; harmonySteps?: number;
+  trackKind?: TrackKind; harmonySteps?: number; pitchCacheKey?: string;
 }): { pcm: Pcm; analysis: Omit<StudioAnalysis, 'key'> } {
   const amount = clamp01(args.amount);
   const speed = clamp01(args.speed);
   const sr = pcm.sampleRate;
   const frames = pcm.channels[0]?.length ?? 0;
   if (amount <= 0 || !frames) return { pcm: clonePcm(pcm), analysis: { notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 } };
-  let cachedPitch = pitchCache.get(pcm);
-  if (!cachedPitch) { const mono = monoOf(pcm); cachedPitch = { mono, track: analyzePitchTrack(mono, sr) }; pitchCache.set(pcm, cachedPitch); }
+  let cachedPitch = pitchCache.get(pcm) ?? (args.pitchCacheKey ? pitchKeyCache.get(args.pitchCacheKey) : undefined);
+  if (!cachedPitch) { const mono = monoOf(pcm); cachedPitch = { mono, track: analyzePitchTrack(mono, sr) }; pitchCache.set(pcm, cachedPitch);
+    if (args.pitchCacheKey) { pitchKeyCache.set(args.pitchCacheKey, cachedPitch);
+      while (pitchKeyCache.size > 6) pitchKeyCache.delete(pitchKeyCache.keys().next().value!); } }
   const { mono, track } = cachedPitch;
   const segments = segmentNotes(track, sr, args.key);
   const hopSec = track.hop / sr;
@@ -887,6 +891,8 @@ export function autotunePcm(pcm: Pcm, args: {
   };
 
   const out = clonePcm(pcm);
+  const monoEnergy = new Float64Array(frames + 1);
+  for (let i = 0; i < frames; i++) monoEnergy[i + 1] = monoEnergy[i] + mono[i] * mono[i];
   // Tratti da sintetizzare: dove la maschera è > 0 (note attive + transizioni).
   let i = 0;
   while (i < frames) {
@@ -899,9 +905,12 @@ export function autotunePcm(pcm: Pcm, args: {
     // Posizione ideale CUMULATIVA: ancorare ogni mark al precedente
     // intero accumulava deriva (mark ogni 48 invece di 48,46 campioni
     // = nota corretta ~17 cent calante). L'ideale avanza in float.
-    const marks: number[] = [runStart];
+    const markKey = args.pitchCacheKey
+      ? `${args.pitchCacheKey}:${args.key.root}:${args.key.scale}:${args.trackKind ?? ''}:${runStart}:${runEnd}` : '';
+    const cachedMarks = markKey ? markCache.get(markKey) : undefined;
+    const marks: number[] = cachedMarks ? [...cachedMarks] : [runStart];
     let ideal = runStart;
-    for (;;) {
+    for (; !cachedMarks;) {
       const prev = marks[marks.length - 1];
       const period = periodAt(Math.round(ideal));
       ideal += period;
@@ -909,23 +918,21 @@ export function autotunePcm(pcm: Pcm, args: {
       if (expected >= runEnd) break;
       const search = Math.round(period * 0.28);
       const half = Math.min(Math.round(period / 2), 256);
-      let refEnergy = 0;
-      for (let k = -half; k < half; k++) { const ref = mono[prev + k] ?? 0; refEnergy += ref * ref; }
+      const refEnergy = monoEnergy[Math.min(frames, prev + half)] - monoEnergy[Math.max(0, prev - half)];
       let best = Math.round(expected); let bestScore = -Infinity;
       for (let cand = Math.round(expected) - search; cand <= Math.round(expected) + search; cand++) {
         if (cand <= prev + period * 0.45 || cand >= frames) continue;
-        let dot = 0; let energy = 0;
-        for (let k = -half; k < half; k++) {
-          const ref = mono[prev + k] ?? 0;
-          const val = mono[cand + k] ?? 0;
-          dot += ref * val; energy += val * val;
-        }
+        let dot = 0;
+        const energy = monoEnergy[Math.min(frames, cand + half)] - monoEnergy[Math.max(0, cand - half)];
+        for (let k = -half; k < half; k++) dot += (mono[prev + k] ?? 0) * (mono[cand + k] ?? 0);
         const score = dot / Math.sqrt(refEnergy * energy + 1e-12);
         if (score > bestScore) { bestScore = score; best = cand; }
       }
       marks.push(best);
       if (marks.length > frames) break;
     }
+    if (markKey && !cachedMarks) { markCache.set(markKey, [...marks]);
+      while (markCache.size > 24) markCache.delete(markCache.keys().next().value!); }
 
     // Sintesi OLA: grani originali di due periodi, stessi mark per i canali.
     const wet = out.channels.map(() => new Float32Array(runEnd - runStart));
@@ -1852,6 +1859,7 @@ export function processVoiceClip(args: {
       amount: tuneAmount,
       speed: settings.tuneSpeed,
       sectionAt, autotuneAt, trackKind: track.kind,
+      pitchCacheKey: `${clip.sourceId}:${clip.sourceStart.toFixed(3)}:${clip.duration.toFixed(3)}:${sr}`,
     });
 
   if (!settings.enabled || generatedKind === 'originale') {

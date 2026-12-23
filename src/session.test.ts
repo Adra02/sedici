@@ -33,7 +33,7 @@ describe('sessione ZENO: rientro esatto dopo cambio app/processo ucciso', () => 
     const wf = readFileSync('.github/workflows/android.yml','utf8');
     const svc = readFileSync('native/android/app/src/main/java/app/sedici/rap/ZenoBackgroundService.java','utf8');
     const plugin = readFileSync('native/android/app/src/main/java/app/sedici/rap/ZenoBackgroundPlugin.java','utf8');
-    for (const marker of ['INTERNET','ACCESS_NETWORK_STATE','POST_NOTIFICATIONS','FOREGROUND_SERVICE_DATA_SYNC','FOREGROUND_SERVICE_MICROPHONE','WAKE_LOCK','singleTask','configChanges','ZenoBackgroundService','versionCode 23','v2.10.0']) expect(wf).toContain(marker);
+    for (const marker of ['INTERNET','ACCESS_NETWORK_STATE','POST_NOTIFICATIONS','FOREGROUND_SERVICE_DATA_SYNC','FOREGROUND_SERVICE_MICROPHONE','WAKE_LOCK','singleTask','configChanges','ZenoBackgroundService','versionCode 24','v2.11.0']) expect(wf).toContain(marker);
     expect(svc).toContain('startForeground'); expect(svc).toContain('PARTIAL_WAKE_LOCK'); expect(svc).toContain('Annulla');
     expect(svc).toContain('zeno-online-watch'); expect(svc).toContain('START_STICKY');
     expect(plugin).toContain('requestNotificationPermission'); expect(plugin).toContain('consumeNotificationTarget');

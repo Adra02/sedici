@@ -30,7 +30,7 @@ export const PLAY_BUDGET_MS = 100;
 /** Il playhead visivo si muove via DOM/CSS var a ogni frame; lo stato
  * React (che ri-renderizza tutto lo Studio) si aggiorna al massimo
  * 4 volte al secondo, più gli aggiornamenti forzati (pausa/seek/fine). */
-export const PLAYHEAD_STATE_MS = 250;
+export const PLAYHEAD_STATE_MS = 1000;
 export function shouldSyncPlayheadState(lastSyncMs: number, nowMs: number, force = false): boolean {
   return force || nowMs - lastSyncMs >= PLAYHEAD_STATE_MS;
 }

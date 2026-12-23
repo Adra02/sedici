@@ -32,6 +32,12 @@ const abortError = () => {
 
 let workerBroken = false;
 let nextId = 1;
+let sharedWorker: Worker | undefined;
+let sharedCtor: unknown;
+let queue: Promise<unknown> = Promise.resolve();
+const spawnWorker = () => { if (sharedCtor !== Worker) { sharedWorker = undefined; sharedCtor = Worker; } sharedWorker ??= new Worker(new URL('./renderWorker.ts', import.meta.url), { type: 'module' }); return sharedWorker; };
+/** Worker caldo: niente spawn+parse DSP a ogni slider. */
+export const warmRenderWorker = () => { try { if (!workerBroken && typeof Worker !== 'undefined') spawnWorker(); } catch { workerBroken = true; } };
 
 /** Solo per test/diagnosi: il fallback inline resta sempre possibile. */
 export const renderWorkerBroken = () => workerBroken;
@@ -45,7 +51,7 @@ const wire = (pcm: Pcm, transfer: Transferable[]) => ({
   }),
 });
 
-export function renderInWorker(
+function renderInWorkerNow(
   args: StudioRenderArgs,
   signal?: AbortSignal,
   onProgress?: (p: RenderProgress) => void,
@@ -54,8 +60,7 @@ export function renderInWorker(
     return Promise.reject(new WorkerUnavailableError());
   if (signal?.aborted) return Promise.reject(abortError());
   let worker: Worker;
-  try {
-    worker = new Worker(new URL('./renderWorker.ts', import.meta.url), { type: 'module' });
+  try { worker = spawnWorker();
   } catch (e) {
     workerBroken = true;
     return Promise.reject(new WorkerUnavailableError((e as Error)?.message));
@@ -79,10 +84,9 @@ export function renderInWorker(
       if (settled) return;
       settled = true;
       signal?.removeEventListener('abort', onAbort);
-      worker.terminate();
       fn();
     };
-    const onAbort = () => finish(() => reject(abortError()));
+    const onAbort = () => { if (sharedWorker === worker) sharedWorker = undefined; try { worker.terminate(); } catch {} warmRenderWorker(); finish(() => reject(abortError())); };
     signal?.addEventListener('abort', onAbort, { once: true });
     worker.onmessage = (e: MessageEvent) => {
       const msg = e.data as {
@@ -111,4 +115,15 @@ export function renderInWorker(
       finish(() => reject(new WorkerUnavailableError((e as Error)?.message)));
     }
   });
+}
+
+export function renderInWorker(args: StudioRenderArgs, signal?: AbortSignal, onProgress?: (p: RenderProgress) => void): Promise<StudioRenderResult> {
+  warmRenderWorker();
+  signal?.addEventListener('abort', () => {
+    if (sharedWorker) { try { sharedWorker.terminate(); } catch {} sharedWorker = undefined; warmRenderWorker(); }
+  }, { once: true });
+  const run = () => renderInWorkerNow(args, signal, onProgress);
+  const result = queue.then(run, run);
+  queue = result.catch(() => {});
+  return result;
 }

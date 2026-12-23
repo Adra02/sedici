@@ -36,7 +36,7 @@ import {
   shouldSwitchToStudioRender, shouldSyncMeterState, shouldSyncPlayheadState,
   shouldSyncRenderProgress, transportStartMode,
 } from './transport';
-import { WorkerUnavailableError, renderInWorker } from './renderClient';
+import { WorkerUnavailableError, renderInWorker, warmRenderWorker } from './renderClient';
 import { installSessionFlush, loadSession, patchStudioSession } from './session';
 import { notifyJobProblem, notifyTrackReady, onBackgroundCancel, startBackgroundJob, stopBackgroundJob, updateBackgroundJob } from './background';
 import {
@@ -272,6 +272,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const liveGainRef = useRef(new Map<string, { gain: GainNode; pan: StereoPannerNode }>());
   const beatGainRef = useRef<{ gain: GainNode; pan: StereoPannerNode }>();
   const renderedModeRef = useRef(false);
+  const liveFxRef = useRef<{eq:BiquadFilterNode;comp:DynamicsCompressorNode;delayWet:GainNode;reverbWet:GainNode;dryGain:GainNode;tunedGain:GainNode}>();
+  const lastRenderedProjRef = useRef<Project>();
   const exportBlobCacheRef = useRef(new Map<string, Blob>());
   const zoomRef = useRef(zoom); zoomRef.current = zoom;
   const durationRef = useRef(duration); durationRef.current = duration;
@@ -318,7 +320,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   }, []);
   // Pre-decodifica beat/voci all'apertura: Play non deve aspettare decode.
   useEffect(() => {
-    const id = setTimeout(() => { void decodeBuffers().catch(() => {}); }, 40);
+    warmRenderWorker(); const id = setTimeout(() => { void decodeBuffers().catch(() => {}); }, 40);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [beat.id, sources.length]);
@@ -342,17 +344,17 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   useEffect(() => {
     if (firstSave.current) { firstSave.current = false; return; }
     const seq = ++saveSeqRef.current;
-    saveProjectSnapshot(p);
+    const snapId = setTimeout(() => saveProjectSnapshot(pRef.current), 600);
     setSaveState('Salvataggio…');
     const id = setTimeout(() => db.put(p).then(() => {
       if (saveSeqRef.current === seq) setSaveState('Salvato');
     }).catch(e => {
       if (saveSeqRef.current === seq) { setSaveState('Non salvato'); failRef.current(e); }
     }), 300);
-    return () => clearTimeout(id);
+    return () => { clearTimeout(id); clearTimeout(snapId); };
   }, [p]);
   useEffect(() => { localStorage.setItem('sedici-latency-ms', String(latencyMs)); }, [latencyMs]);
-  useEffect(() => { saveHistory(initial.id, past, future); }, [initial.id, past, future]);
+  useEffect(() => { const id=setTimeout(()=>saveHistory(initial.id, past, future),800); return ()=>clearTimeout(id); }, [initial.id, past, future]);
   useEffect(() => {
     if (focusGroup >= parsed.groups.length) setFocusGroup(Math.max(0, parsed.groups.length - 1));
     const lineCount = p.text.split('\n').length;
@@ -400,7 +402,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     document.addEventListener('visibilitychange', onVisible);
     return () => { clearTimeout(id); clearInterval(interval); off(); document.removeEventListener('visibilitychange', onVisible); save(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, writeView, tool, cursorLine, focusGroup, loop, metro, metroVol, countdown, selectedTrack, selectedClip, zoom, showAllTracks, snapOn, monitor, importText, rhymeQuery, includeEnglish, rhymeSyllables, selectedAttack, shiftFollowing, attackZoom, abMode, recordTarget, restartPoint, exportName, p]);
+  }, [tab, writeView, tool, cursorLine, focusGroup, loop, metro, metroVol, countdown, selectedTrack, selectedClip, zoom, showAllTracks, snapOn, monitor, importText, rhymeQuery, includeEnglish, rhymeSyllables, selectedAttack, shiftFollowing, attackZoom, abMode, recordTarget, restartPoint, exportName]);
   useEffect(() => {
     // Rientro esatto: scroll, cursore/selezione testo e posizione player.
     const y = restoredStudio.scrollByTab?.[tab] ?? restoredStudio.scrollY;
@@ -454,6 +456,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     setFinalCheck(undefined);
   };
   const change = (fn: (d: Project) => void) => { snap(); edit(fn); };
+  // Slider: clone leggero (solo studio/tracce manual), niente clone
+  // intero progetto a ogni frame. Feedback audio live immediato.
+  const editLight = (fn: (d: Project) => void) => {
+    const cur = pRef.current;
+    const d: Project = { ...cur, studio: { ...cur.studio, production: { ...cur.studio.production } },
+      tracks: cur.tracks.map(t => ({ ...t, manual: t.manual ? { ...t.manual, fx: t.manual.fx ? { ...t.manual.fx } : undefined, chain: t.manual.chain ? { ...t.manual.chain } : undefined, touched: t.manual.touched ? [...t.manual.touched] : undefined } : undefined })) };
+    fn(d); d.updatedAt = Date.now(); pRef.current = d; setP(d);
+    if (futureRef.current.length) { futureRef.current = []; setFuture([]); }
+    updateLiveFx(d);
+  };
   const syncDerived=(proj:Project)=>{ setBeatDraft(normalizeBeatEdit(proj.beatEdit,beat.duration)); setFinalCheck(undefined); setComparePreviewId(undefined); setMixPreviewPreset(undefined); draftPreviewRef.current=undefined; setAbMode('scelto'); lastSnapRef.current=''; };
   const undo = () => {
     const last = pastRef.current.at(-1); if (!last) return; stopTransport();
@@ -593,8 +605,8 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     return studioCacheKey({ project: proj, mode, onlyTrackId, sourceIds }) + (win ? `:win${win.start.toFixed(2)}:${win.duration}` : ':full');
   }
   const previewWindow = (center: number) => {
-    const dur = Math.min(18, Math.max(4, duration));
-    const start = Math.max(0, Math.min(Math.max(0, duration - dur), center - 2));
+    const dur = Math.min(5, Math.max(3, duration));
+    const start = Math.max(0, Math.min(Math.max(0, duration - dur), center - 1));
     return { start, duration: dur };
   };
   // ZENO 2.7 come Voloco: nel render entrano solo Voce 1-4 + Beat,
@@ -664,8 +676,24 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       const beatForRender = win ? { sampleRate: beatPcm.sampleRate,
         channels: beatPcm.channels.map(c => c.slice(Math.round(win.start*beatPcm.sampleRate),
           Math.round((win.start+win.duration)*beatPcm.sampleRate))) } : beatPcm;
+      // Solo i campioni della finestra: niente copia/trasferimento
+      // dell'intera take per un'anteprima di 5 secondi.
+      const slicedSources = win ? new Map([...sourcePcm.entries()].map(([id, pcm]) => {
+        const clips = proj.tracks.flatMap(t => t.clips).filter(c => c.sourceId === id);
+        if (!clips.length) return [id, pcm] as const;
+        const from = Math.max(0, Math.min(...clips.map(c => c.sourceStart)) - 0.25);
+        const to = Math.max(...clips.map(c => c.sourceStart + c.duration)) + 0.25;
+        const a = Math.floor(from * pcm.sampleRate), b = Math.ceil(to * pcm.sampleRate);
+        return [id, { sampleRate: pcm.sampleRate, channels: pcm.channels.map(c => c.subarray(a, Math.min(c.length, b))) }] as const;
+      })) : sourcePcm;
+      if (win) for (const t of proj.tracks) for (const c of t.clips) {
+        const orig = sourcePcm.get(c.sourceId); if (!orig) continue;
+        const clips = proj.tracks.flatMap(x => x.clips).filter(x => x.sourceId === c.sourceId);
+        const from = Math.max(0, Math.min(...clips.map(x => x.sourceStart)) - 0.25);
+        c.sourceStart -= from;
+      }
       const renderArgs = {
-        project: proj, beat: beatForRender, sources: sourcePcm,
+        project: proj, beat: beatForRender, sources: slicedSources,
         duration: win ? win.duration : Math.max(editedBeatDuration(normalizeBeatEdit(proj.beatEdit, beat.duration), beat.duration), ...proj.tracks.flatMap(t => t.clips.map(c => c.start + c.duration)), 1), mode, onlyTrackId,
       };
       const onProgress = (progress: { phase: string; ratio: number }) => {
@@ -759,30 +787,30 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     const studioWanted = studioProcessingActive(proj.studio) || manualWanted;
     const win = previewWindow(safeFrom);
     const renderCached = studioWanted
-      ? studioCacheRef.current.has(studioRenderKey('mix', undefined, proj))
-        || studioCacheRef.current.has(studioRenderKey('mix', undefined, proj, win)) : false;
+      ? studioCacheRef.current.has(studioRenderKey('voices', undefined, proj))
+        || studioCacheRef.current.has(studioRenderKey('voices', undefined, proj, win)) : false;
     const mode = transportStartMode(studioWanted, renderCached);
     if (mode === 'studio') {
-      const cachedRender = studioCacheRef.current.get(studioRenderKey('mix', undefined, proj))
-        ?? studioCacheRef.current.get(studioRenderKey('mix', undefined, proj, win));
-      if (cachedRender) { startPlayback(ctx, safeFrom, loopRange, token, cachedRender); setPreparing(false); return; }
-      const rendered = await ensureStudioRender('mix', undefined, proj, true, win).catch(() => undefined);
+      const cachedRender = studioCacheRef.current.get(studioRenderKey('voices', undefined, proj))
+        ?? studioCacheRef.current.get(studioRenderKey('voices', undefined, proj, win));
+      if (cachedRender) { lastRenderedProjRef.current = structuredClone(proj); startPlayback(ctx, safeFrom, loopRange, token, { ...cachedRender, voicesOnly: true }); setPreparing(false); return; }
+      const rendered = await ensureStudioRender('voices', undefined, proj, true, win).catch(() => undefined);
       if (token !== scheduleTokenRef.current) return;
-      if (rendered) { startPlayback(ctx, safeFrom, loopRange, token, rendered); setPreparing(false); return; }
+      if (rendered) { lastRenderedProjRef.current = structuredClone(proj); startPlayback(ctx, safeFrom, loopRange, token, { ...rendered, voicesOnly: true }); setPreparing(false); return; }
     }
     // Parte subito con beat+voci disponibili; Studio arriva dopo se serve.
     startPlayback(ctx, safeFrom, loopRange, token);
     setPreparing(false);
     if (mode === 'raw-now-render-later') {
-      void ensureStudioRender('mix', undefined, proj, true, win).then(rendered => {
+      void ensureStudioRender('voices', undefined, proj, true, win).then(rendered => {
         if (!shouldSwitchToStudioRender({
           tokenAtStart: token, currentToken: scheduleTokenRef.current,
           playing: playingRef.current, recording: stateRef.current.recording,
         })) return;
-        switchToRender(rendered);
-        void ensureStudioRender('mix', undefined, proj, true).then(full => {
+        switchToRender({ ...rendered, voicesOnly: true });
+        void ensureStudioRender('voices', undefined, proj, true).then(full => {
           if (shouldSwitchToStudioRender({tokenAtStart: token, currentToken: scheduleTokenRef.current,
-            playing: playingRef.current, recording: stateRef.current.recording})) switchToRender(full);
+            playing: playingRef.current, recording: stateRef.current.recording})) switchToRender({ ...full, voicesOnly: true });
         }).catch(()=>{});
       }).catch(e => {
         if ((e as Error)?.name !== 'AbortError' && token === scheduleTokenRef.current)
@@ -804,7 +832,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   // Live preview: il play non si ferma mai per una modifica. Il nuovo
   // render entra alla posizione corrente con micro-rampa anti-click;
   // finché non è pronto continua a suonare quello precedente.
-  function switchToRender(rendered: { pcm: Pcm; buffer?: AudioBuffer; offset?: number }) {
+  function switchToRender(rendered: { pcm: Pcm; buffer?: AudioBuffer; offset?: number; voicesOnly?: boolean }) { lastRenderedProjRef.current = structuredClone(pRef.current);
     const ctx = ctxRef.current;
     if (!ctx || !playingRef.current || stateRef.current.recording) return;
     const pos = playbackPosition(playRef.current, ctx.currentTime, playheadRef.current, duration);
@@ -833,6 +861,28 @@ export default function Studio({ initial, beat, back, fail, notice }: {
    * sorgenti grezze con gain live; il nuovo render latest-wins entra
    * dopo senza fermare il play. Niente attesa del render per il volume.
    */
+  // Feedback ISTANTANEO mentre muovi lo slider: nodi WebAudio sulla
+  // sola voce (EQ/comp/echo/reverb + crossfade dry/tuned per Amount),
+  // ramp 10 ms. Il render esatto sostituisce dopo, senza attesa udibile.
+  function updateLiveFx(proj: Project) {
+    const fx = liveFxRef.current; const ctx = ctxRef.current;
+    if (!fx || !ctx || !playingRef.current) return;
+    const now = ctx.currentTime; const last = lastRenderedProjRef.current;
+    const tr = proj.tracks.find(t => t.clips.some(c => c.active !== false));
+    const ltr = last?.tracks.find(t => t.id === tr?.id);
+    const dDelay = (tr?.manual?.delay ?? .5) - (ltr?.manual?.delay ?? tr?.manual?.delay ?? .5);
+    const dReverb = (tr?.manual?.reverb ?? .5) - (ltr?.manual?.reverb ?? tr?.manual?.reverb ?? .5);
+    const dEq = (normalizePluginFx(tr?.manual?.fx).eq) - (normalizePluginFx(ltr?.manual?.fx).eq);
+    const dComp = (normalizePluginFx(tr?.manual?.fx).compressor) - (normalizePluginFx(ltr?.manual?.fx).compressor);
+    fx.delayWet.gain.setTargetAtTime(Math.max(0, dDelay) * .7, now, .01);
+    fx.reverbWet.gain.setTargetAtTime(Math.max(0, dReverb) * .7, now, .01);
+    fx.eq.gain.setTargetAtTime(dEq * 14, now, .01);
+    fx.comp.threshold.setTargetAtTime(-18 - Math.max(0, dComp) * 24, now, .01);
+    fx.comp.ratio.setTargetAtTime(1 + Math.max(0, dComp) * 8, now, .01);
+    const amount = proj.studio.autotuneEnabled ? proj.studio.tuneAmount : 0;
+    fx.tunedGain.gain.setTargetAtTime(amount, now, .01);
+    fx.dryGain.gain.setTargetAtTime(1 - amount, now, .01);
+  }
   function syncLiveGains() {
     const ctx = ctxRef.current;
     if (!ctx || !playingRef.current || stateRef.current.recording) return;
@@ -857,7 +907,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   }
   function startPlayback(
     ctx: AudioContext, from: number, loopRange: LoopRange | undefined, token: number,
-    rendered?: { pcm: Pcm; buffer?: AudioBuffer; offset?: number },
+    rendered?: { pcm: Pcm; buffer?: AudioBuffer; offset?: number; voicesOnly?: boolean },
   ) {
     if (token !== scheduleTokenRef.current) return;
     stopNodes(true);
@@ -885,10 +935,31 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       src.start(when, safeSourceStart, Math.min(audible + 0.02, buffer.duration - safeSourceStart));
       nodesRef.current.push(src);
     };
-    if (rendered) {
-      rendered.buffer ??= pcmToBuffer(ctx, rendered.pcm);
-      addBuffer(rendered.buffer, from, from - (rendered.offset ?? 0), Math.min(renderedEnd, end) - from, 1, 0);
-    } else {
+    // Bus voce live: EQ -> comp -> dry + echo + riverbero -> master.
+    // Beat sempre grezzo separato, mai in questa catena.
+    const voiceBus = ctx.createGain();
+    const eq = ctx.createBiquadFilter(); eq.type = 'peaking'; eq.frequency.value = 3500; eq.Q.value = .8; eq.gain.value = 0;
+    const comp = ctx.createDynamicsCompressor(); comp.threshold.value = 0; comp.ratio.value = 1;
+    const dryGain = ctx.createGain(); const tunedGain = ctx.createGain();
+    const delayNode = ctx.createDelay(2); delayNode.delayTime.value = Math.max(.08, 60 / Math.max(40, proj.bpm) * .75);
+    const delayFb = ctx.createGain(); delayFb.gain.value = .32;
+    const delayWet = ctx.createGain(); delayWet.gain.value = 0;
+    const convolver = ctx.createConvolver();
+    { const len = Math.floor(ctx.sampleRate * 1.6); const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch);
+        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.4) * .5; }
+      convolver.buffer = ir; }
+    const reverbWet = ctx.createGain(); reverbWet.gain.value = 0;
+    voiceBus.connect(eq); eq.connect(comp); comp.connect(masterGainRef.current ?? ctx.destination);
+    comp.connect(delayNode); delayNode.connect(delayFb); delayFb.connect(delayNode);
+    delayNode.connect(delayWet); delayWet.connect(masterGainRef.current ?? ctx.destination);
+    comp.connect(convolver); convolver.connect(reverbWet); reverbWet.connect(masterGainRef.current ?? ctx.destination);
+    dryGain.connect(voiceBus); tunedGain.connect(voiceBus);
+    liveFxRef.current = { eq, comp, delayWet, reverbWet, dryGain, tunedGain };
+    const amount0 = proj.studio.autotuneEnabled ? proj.studio.tuneAmount : 0;
+    tunedGain.gain.value = rendered?.voicesOnly ? amount0 : 0;
+    dryGain.gain.value = rendered?.voicesOnly ? 1 - amount0 : 1;
+    const addBeatRaw = () => {
       const editedBuffer = getEditedBeatBuffer(ctx, proj);
       const editedDuration = editedBeatDuration(normalizeBeatEdit(proj.beatEdit, beat.duration), beat.duration);
       if (editedBuffer && from < editedDuration) {
@@ -898,12 +969,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         beatGainRef.current = { gain, pan };
         addBuffer(editedBuffer, from, from, Math.min(editedDuration, end) - from, 1, 0, 0, 0, gain);
       }
+    };
+    const addDryVoices = () => {
       for (const tr of proj.tracks) {
-        // Nodo gain per traccia sempre presente (anche muta): mute,
-        // solo, volume e pan si sentono subito, senza ri-schedulare.
         const gain = ctx.createGain(); gain.gain.value = liveTrackGainValue(tr, proj);
         const pan = ctx.createStereoPanner(); pan.pan.value = tr.pan;
-        gain.connect(pan).connect(masterGainRef.current ?? ctx.destination);
+        gain.connect(pan).connect(dryGain);
         liveGainRef.current.set(tr.id, { gain, pan });
         for (const c of tr.clips) {
           const buf = sourceBufRef.current.get(c.sourceId);
@@ -912,6 +983,16 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           addBuffer(buf, Math.max(c.start, from), c.sourceStart + skip, c.duration - skip, 1, 0, skip ? 0 : c.fadeIn, c.fadeOut, gain);
         }
       }
+    };
+    if (rendered && !rendered.voicesOnly) {
+      rendered.buffer ??= pcmToBuffer(ctx, rendered.pcm);
+      addBuffer(rendered.buffer, from, from - (rendered.offset ?? 0), Math.min(renderedEnd, end) - from, 1, 0);
+    } else if (rendered?.voicesOnly) {
+      addBeatRaw();
+      rendered.buffer ??= pcmToBuffer(ctx, rendered.pcm);
+      addBuffer(rendered.buffer, from, from - (rendered.offset ?? 0), Math.min(renderedEnd, end) - from, 1, 0, 0, 0, tunedGain);
+      addDryVoices();
+    } else { addBeatRaw(); addDryVoices();
     }
     const scheduleClicks = (clickFrom: number, clickTo: number) => {
       if (!stateRef.current.metro) return;
@@ -961,7 +1042,14 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     renderedModeRef.current = false;
     stopNodes(); playRef.current = undefined; setComparePreviewId(undefined); setMixPreviewPreset(undefined);
   }
-  const seek = (t: number) => { if (recording) return; const pos = Math.max(0, Math.min(duration, t)); const nextLoop = loop && (pos < loop.start || pos >= loop.end) ? undefined : loop; if(loop && !nextLoop){setLoop(undefined);notice('Sei uscito dal loop.');} setPlayhead(pos); playheadRef.current = pos; paintPlayhead(pos); if (playing) void schedule(pos, nextLoop); };
+  const seekTimerRef = useRef(0);
+  const seek = (t: number) => { if (recording) return; const pos = Math.max(0, Math.min(duration, t));
+    playheadRef.current = pos; paintPlayhead(pos);
+    window.clearTimeout(seekTimerRef.current);
+    seekTimerRef.current = window.setTimeout(() => { setPlayhead(pos);
+      const nextLoop = loop && (pos < loop.start || pos >= loop.end) ? undefined : loop;
+      if (loop && !nextLoop) { setLoop(undefined); notice('Sei uscito dal loop.'); }
+      if (playingRef.current) void schedule(pos, nextLoop); }, 90); };
   const playGroup = (index: number) => {
     if (recording) { notice('Ferma prima la registrazione.'); return; }
     const g = parsed.groups[index]; if (!g) return;
@@ -1425,12 +1513,11 @@ export default function Studio({ initial, beat, back, fail, notice }: {
   const rhymeResults = useMemo(() => rhymeIndex
     ? searchRhymes(rhymeIndex, rhymeQuery || selectedLine, { includeEnglish, syllables: rhymeSyllables || undefined })
     : { exact: [], assonant: [] }, [rhymeIndex, rhymeQuery, selectedLine, includeEnglish, rhymeSyllables]);
-  const suggestions = useMemo(() => assistantSuggestions(p, selectedLine,
+  const suggestions = useMemo(() => tab !== 'scrivi' ? [] : assistantSuggestions(p, selectedLine,
     rhymeIndex ? searchRhymes(rhymeIndex, selectedLine, { includeEnglish: true, limit: 12 }).exact.map(e => e.word) : []),
   [p, selectedLine, rhymeIndex]);
   const importParsed = useMemo(() => importText.trim() ? parseLyrics(importText) : null, [importText]);
-  const mixSignature = JSON.stringify([p.bpm, p.offset, p.attacks, p.beatEdit, p.beatVolume, p.beatPan, p.studio, p.key, p.text, metro, metroVol,
-    p.tracks.map(t => [t.kind, t.volume, t.pan, t.muted, t.solo, t.manual, t.clips.map(c => [c.sourceId, c.start, c.duration, c.sourceStart, c.fadeIn, c.fadeOut, c.active, c.alignment])])]);
+  const mixSignature = useMemo(() => JSON.stringify([p.bpm,p.offset,p.beatVolume,p.beatPan,p.studio,p.key,metro,metroVol,p.tracks.map(t=>[t.kind,t.volume,t.pan,t.muted,t.solo,t.manual])]), [p]);
   const firstMix = useRef(true);
   const livePreviewSeqRef = useRef(0);
   useEffect(() => {
@@ -1452,23 +1539,24 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         return;
       }
       const win = previewWindow(playheadRef.current);
-      const key = studioRenderKey('mix', undefined, proj, win);
+      const key = studioRenderKey('voices', undefined, proj, win);
       const cached = studioCacheRef.current.get(key)
-        ?? studioCacheRef.current.get(studioRenderKey('mix', undefined, proj));
-      if (cached) { setLiveRenderState('pronto'); if (playingRef.current) switchToRender(cached); return; }
+        ?? studioCacheRef.current.get(studioRenderKey('voices', undefined, proj));
+      if (cached) { setLiveRenderState('pronto'); if (playingRef.current) switchToRender({ ...cached, voicesOnly: true }); return; }
       if (!playingRef.current && tab !== 'editor' && tab !== 'registra') return;
       setLiveRenderState('aggiorno');
-      void ensureStudioRender('mix', undefined, proj, true, win).then(rendered => {
+      void ensureStudioRender('voices', undefined, proj, true, win).then(rendered => {
         if (seq !== livePreviewSeqRef.current) return;
-        if (studioRenderKey('mix', undefined, volocoProject(draftPreviewRef.current ?? pRef.current), win) !== key) return;
+        if (studioRenderKey('voices', undefined, volocoProject(draftPreviewRef.current ?? pRef.current), win) !== key) return;
         setLiveRenderState('pronto');
-        if (playingRef.current) switchToRender(rendered);
-        // Completo in background per export/continuazione oltre finestra.
-        void ensureStudioRender('mix', undefined, proj, true).then(full => {
-          if (seq === livePreviewSeqRef.current && playingRef.current) switchToRender(full);
-        }).catch(()=>{});
+        if (playingRef.current) switchToRender({ ...rendered, voicesOnly: true });
+        // Completo solo a slider fermo: non compete con l'anteprima.
+        setTimeout(() => { if (seq !== livePreviewSeqRef.current) return;
+        void ensureStudioRender('voices', undefined, proj, true).then(full => {
+          if (seq === livePreviewSeqRef.current && playingRef.current) switchToRender({ ...full, voicesOnly: true });
+        }).catch(()=>{}); }, 1500);
       }).catch(e => { if ((e as Error)?.name !== 'AbortError') setLiveRenderState('errore'); });
-    }, playing ? 120 : 250);
+    }, playing ? 0 : 120);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mixSignature]);
@@ -1637,7 +1725,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
     <PluginControl key={key} label={label} hint={hint}
       value={fxTrack.manual?.chain ? Math.min(1,(key==='delay'?fxTrack.manual.chain.echoMix:fxTrack.manual.chain.reverbMix)/.55) : fxTrack.manual?.[key] ?? .5}
       reset={.5} onStart={snap}
-      onChange={v => { setVocalPresetId('custom'); edit(d => {
+      onChange={v => { setVocalPresetId('custom'); editLight(d => {
         d.studio.enabled = true;
         d.studio.production = { ...d.studio.production, [key]: v > .01 };
         const t = d.tracks.find(x => x.id === fxTrack.id); if (!t) return;
@@ -1653,7 +1741,7 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       value={fxTrack.manual?.chain && key==='compressor' ? Math.min(1,Math.max(0,(fxTrack.manual.chain.compRatio-1)/7))
         : fxTrack.manual?.chain && key==='eq' ? Math.min(1,Math.max(0,(fxTrack.manual.chain.eqHighMidDb+6)/12))
         : normalizePluginFx(fxTrack.manual?.fx)[key]} reset={.5} onStart={snap}
-      onChange={v => { if (isChainFxKey(key)) setVocalPresetId('custom'); edit(d => {
+      onChange={v => { if (isChainFxKey(key)) setVocalPresetId('custom'); editLight(d => {
         d.studio.enabled = true;
         const t = d.tracks.find(x => x.id === fxTrack.id); if (!t) return;
         let chain = t.manual?.chain ? { ...t.manual.chain } : undefined;
@@ -1681,12 +1769,12 @@ export default function Studio({ initial, beat, back, fail, notice }: {
       </div>
       <PluginControl label="Pitch correction strength" hint="100 = correzione piena, senti subito il cambio"
         value={p.studio.tuneAmount} reset={1} format={v => `${Math.round(v * 100)}`}
-        onStart={snap} onChange={v => {setVocalPresetId('custom');edit(d => {
+        onStart={snap} onChange={v => {setVocalPresetId('custom');editLight(d => {
           d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneAmount = v;
         });}} />
       <PluginControl label="Retune · Velocità" hint="Alta = effetto Hard, bassa = Natural"
         value={p.studio.tuneSpeed} reset={.96} format={v => `${Math.round(v * 100)}`}
-        onStart={snap} onChange={v => {setVocalPresetId('custom');edit(d => {
+        onStart={snap} onChange={v => {setVocalPresetId('custom');editLight(d => {
           d.studio.autotuneEnabled = true; d.studio.autotuneScope = 'tutto'; d.studio.tuneSpeed = v;
         });}} />
     </div>

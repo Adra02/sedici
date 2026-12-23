@@ -1020,3 +1020,13 @@ body{background:#000}
   .voloco29 .record-btn{width:88px!important;height:88px!important;min-width:88px!important}
   .project-meta-row .project-title{max-width:30vw}
 }
+
+/* 2.11 fluidità 60fps: niente blur/drop-shadow costosi su telefono
+   debole, layer timeline isolato, pannelli fuori schermo saltati. */
+*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+input[type=range]{transition:none!important}input[type=range]:hover{filter:none!important}
+.timeline,.voloco-timeline{contain:layout paint;will-change:scroll-position;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.timeline-inner{contain:layout paint}
+.studio-plugin,.tool-panel,.export-box{content-visibility:auto;contain-intrinsic-size:auto 320px}
+button{transition:background-color .12s,border-color .12s,opacity .12s!important}
+.screen,.item-card,.tool-panel,.beat-hero,.record-panel,.track-editor,.export-box,.studio-plugin,.attack-panel{animation:none!important}

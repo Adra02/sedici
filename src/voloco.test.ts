@@ -37,7 +37,8 @@ describe('ZENO 2.6 transport istantaneo simulato', () => {
 
   it('playhead/meter/progresso fuori da React: stato throttled', () => {
     expect(shouldSyncPlayheadState(0, 100)).toBe(false);
-    expect(shouldSyncPlayheadState(0, 250)).toBe(true);
+    expect(shouldSyncPlayheadState(0, 250)).toBe(false);
+    expect(shouldSyncPlayheadState(0, 1000)).toBe(true);
     expect(shouldSyncPlayheadState(0, 10, true)).toBe(true);
     expect(shouldSyncMeterState(0, 50)).toBe(false);
     expect(shouldSyncMeterState(0, 100)).toBe(true);
