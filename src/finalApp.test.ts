@@ -65,7 +65,7 @@ describe('app finale: solo blocco note+rimario, Registra, Demo automatica, Edito
     expect(studio).toContain('Live preview tipo Voloco');
     expect(studio).toContain('switchToRender');
     expect(studio).toContain('livePreviewSeqRef');
-    expect(studio).toContain("ensureStudioRender('mix', undefined, proj, true)");
+    expect(studio).toContain("ensureStudioRender('voices', undefined, proj, true)");
     expect(studio).toContain('FX &amp; Volume');
   });
 });
