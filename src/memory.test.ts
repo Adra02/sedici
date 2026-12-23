@@ -32,7 +32,8 @@ describe('crash memoria produzione', () => {
     expect(choices).not.toMatch(/type="range"|<select|Math\.round\([^)]*\* 100\)%|Quantità|Quante sporche/);
     const beforeResult = remix.slice(0, remix.indexOf('{result &&'));
     expect(beforeResult).not.toMatch(/type="range"|<select|Intensità Auto-Tune|Volume voce|Volume beat|Tonalità se la sai/);
-    expect(remix).toMatch(/una alla volta|Crea e usa questa/);
+    expect(choices).toMatch(/Tutto professionale|Trap forte|Personalizzato/);
+    expect(remix).toContain('Produci tutto automaticamente');
     expect(remix).not.toMatch(/_layerSources/);
   });
 });

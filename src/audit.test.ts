@@ -203,9 +203,10 @@ describe('editor UI: niente avvisi tecnici, pannelli reali', () => {
       expect(src).toContain("b.status !== 'da-confermare'");
     }
     // Pannelli touch evidenti, tutti collegati a settings/manual reali.
-    for (const label of ['Auto-Tune', 'Voce', 'Effetti', 'Doppie', 'Sporche',
-      'Armonie', 'Delay', 'Riverbero', 'Mix', 'Master'])
+    for (const label of ['Auto-Tune', 'Voce', 'Effetti', 'Armonie', 'Mix/Master'])
       expect(studio).toContain(`'${label}'`);
+    for (const label of ['Doppie', 'Sporche', 'Delay', 'Riverbero', 'Mix', 'Master'])
+      expect(studio).toContain(label);
     for (const field of ['doublesAmount', 'doublesWidth', 'harmoniesAmount',
       'sporcheAmount', 'balanceDucking', 'finalCheck', 'tuneAmount', 'tuneSpeed',
       'mixMaster', 'space', 'beatVolume', 'beatPan'])
@@ -214,7 +215,7 @@ describe('editor UI: niente avvisi tecnici, pannelli reali', () => {
       'delay', 'reverb', 'width', 'tuneAmount'])
       expect(studio).toContain(`manualSlider('${manual}'`);
     expect(studio).toContain('↩ Annulla');
-    expect(studio).toContain('↪ Ripeti');
+    expect(studio).toContain('↪ Ripristina');
     expect(studio).toContain('A · Come ho scelto');
     expect(studio).toContain('B · Tutto grezzo');
     expect(studio).toContain("exportAudio('mix-wav')");

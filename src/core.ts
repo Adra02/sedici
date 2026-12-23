@@ -27,13 +27,85 @@ export type TakeAlignment = {
 export type Clip = {
   id: string; sourceId: string; name: string; start: number; duration: number;
   sourceStart: number; fadeIn: number; fadeOut: number; takeGroup?: string; active?: boolean;
+  /** Punch 2.5: pezzo/backup legato alla take punch; backup inattivo ripristinabile. */
+  punchOf?: string; punchBackup?: boolean;
   target?: RecordTarget; alignment?: TakeAlignment;
 };
 export type GeneratedKind = 'doppie' | 'sporche' | 'armonie' | 'originale';
+/**
+ * Plugin effetti per traccia (2.5). Tutti 0..1 toccabili.
+ * Default sicuri: creativi spenti (0), pitch/formante neutri (0,5),
+ * throw/EQ/compressore/de-esser/gate/larghezza neutri (0,5 = catena
+ * professionale invariata). Nessun default abbassa la voce secca:
+ * gli effetti creativi sono paralleli e con tetto di guadagno.
+ */
+export type PluginFx = {
+  throw: number; backverb: number; stutter: number; doubler: number;
+  chorus: number; distortion: number; radio: number; octave: number;
+  formant: number; pitch: number; eq: number; compressor: number;
+  deesser: number; gate: number; width: number;
+  vocoder: number; flanger: number; phaser: number; tremolo: number;
+  reverse: number; halfSpeed: number;
+  cleanNoise: number; cleanBreath: number; cleanSibilant: number;
+  eqLow: number; eqLowMid: number; eqMid: number; eqHighMid: number; eqHigh: number;
+  compThreshold: number; compRatio: number; compAttack: number; compRelease: number;
+  harmThird: number; harmFifth: number; harmOctaveUp: number; harmBelow: number;
+  delayType: number; reverbType: number;
+  presence: number; air: number; satPro: number;
+};
+export const PLUGIN_FX_KEYS = [
+  'throw','backverb','stutter','doubler','chorus','distortion','radio',
+  'octave','formant','pitch','eq','compressor','deesser','gate','width',
+  'vocoder','flanger','phaser','tremolo','reverse','halfSpeed',
+  'cleanNoise','cleanBreath','cleanSibilant',
+  'eqLow','eqLowMid','eqMid','eqHighMid','eqHigh',
+  'compThreshold','compRatio','compAttack','compRelease',
+  'harmThird','harmFifth','harmOctaveUp','harmBelow','delayType','reverbType',
+  'presence','air','satPro',
+] as const;
+export type PluginFxKey = typeof PLUGIN_FX_KEYS[number];
+export const defaultPluginFx = (): PluginFx => ({
+  throw: .5, backverb: 0, stutter: 0, doubler: .5, chorus: 0,
+  distortion: 0, radio: 0, octave: 0, formant: .5, pitch: .5,
+  eq: .5, compressor: .5, deesser: .5, gate: .5, width: .5,
+  vocoder: 0, flanger: 0, phaser: 0, tremolo: 0, reverse: 0, halfSpeed: 0,
+  cleanNoise: 0, cleanBreath: 0, cleanSibilant: 0,
+  eqLow: .5, eqLowMid: .5, eqMid: .5, eqHighMid: .5, eqHigh: .5,
+  compThreshold: .5, compRatio: .5, compAttack: .5, compRelease: .5,
+  harmThird: 0, harmFifth: 0, harmOctaveUp: 0, harmBelow: 0, delayType: 0, reverbType: 0,
+  presence: .5, air: .5, satPro: 0,
+});
+export function normalizePluginFx(input?: Partial<PluginFx> | null): PluginFx {
+  const d = defaultPluginFx();
+  const out = { ...d };
+  for (const k of PLUGIN_FX_KEYS) {
+    const v = Number(input?.[k]);
+    out[k] = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : d[k];
+  }
+  return out;
+}
+export type PluginPreset = 'pulita' | 'trap' | 'telefonica' | 'oscura' | 'spaziale' | 'stutter';
+export const PLUGIN_PRESETS: Record<PluginPreset, { label: string; hint: string; fx: PluginFx }> = {
+  pulita: { label: 'Pulita', hint: 'Voce davanti, niente effetti creativi', fx: defaultPluginFx() },
+  trap: { label: 'Trap', hint: 'Throw nei vuoti, doppia larga, grinta leggera',
+    fx: { ...defaultPluginFx(), throw: .68, doubler: .66, chorus: .14, distortion: .22, octave: .16, eq: .58, compressor: .62, width: .68 } },
+  telefonica: { label: 'Telefonica', hint: 'Radio/telefono, per intro e sporche',
+    fx: { ...defaultPluginFx(), radio: .85, distortion: .18, eq: .6, compressor: .65, width: .3, throw: .35 } },
+  oscura: { label: 'Oscura', hint: 'Pitch e formante giù, ottava sotto',
+    fx: { ...defaultPluginFx(), pitch: .42, formant: .34, octave: .3, backverb: .28, distortion: .14, width: .6 } },
+  spaziale: { label: 'Spaziale', hint: 'Backverb, chorus e throw aperti nei vuoti',
+    fx: { ...defaultPluginFx(), throw: .82, backverb: .45, chorus: .38, doubler: .7, width: .85, eq: .55 } },
+  stutter: { label: 'Stutter', hint: 'Ripetizioni a tempo solo nei vuoti',
+    fx: { ...defaultPluginFx(), stutter: .62, throw: .55, doubler: .6, width: .65 } },
+};
 export type TrackManual = {
   locked?: boolean; generatedKind?: GeneratedKind;
   clean?: number; presence?: number; compression?: number; saturation?: number;
   delay?: number; reverb?: number; width?: number; tuneAmount?: number;
+  /** Plugin effetti 2.5: assente = default sicuri. */
+  fx?: PluginFx; fxPreset?: PluginPreset | 'personalizzato';
+  /** Note Auto-Tune corrette a mano nota per nota (tempi nella clip). */
+  noteEdits?: { start: number; end: number; semitones: number }[];
   /** Slider davvero toccati: anche 50% è una scelta manuale esplicita. */
   touched?: string[];
 };
@@ -82,7 +154,9 @@ export function normalizeProductionSettings(input?: Partial<ProductionSettings> 
     exportStems:bool(input?.exportStems,d.exportStems), saveProject:bool(input?.saveProject,d.saveProject) };
 }
 export type StudioPreset = 'naturale' | 'professionale' | 'trap';
-export type StudioScale = 'minore' | 'maggiore' | 'minore-armonica' | 'dorica' | 'cromatica';
+export type StudioScale = 'minore' | 'maggiore' | 'minore-armonica' | 'minore-melodica'
+  | 'dorica' | 'frigia' | 'lidia' | 'misolidia' | 'locria'
+  | 'pentatonica-minore' | 'pentatonica-maggiore' | 'blues' | 'cromatica';
 export type AutotuneScope = 'tutto' | 'ritornello' | 'strofe' | 'personalizzato' | 'nessuna';
 export type StudioSettings = {
   /** Mix & master automatici. Separati dall'Auto-Tune: uno può restare attivo senza l'altro. */
@@ -91,10 +165,12 @@ export type StudioSettings = {
   autotuneEnabled: boolean; autotuneScope: AutotuneScope; autotuneBars: number[];
   autotuneTracks: Record<TrackKind, boolean>;
   tuneAmount: number; tuneSpeed: number; mixMaster: number; space: number;
+  /** Master finale: spinta loudness e tetto limiter (0,5 = professionale). */
+  masterDrive: number; masterCeiling: number;
   keyMode: 'automatica' | 'manuale'; root: number; scale: StudioScale;
   production: ProductionSettings;
 };
-export const STUDIO_PRESETS: Record<StudioPreset, Omit<StudioSettings, 'enabled' | 'preset' | 'autotuneEnabled' | 'autotuneScope' | 'autotuneBars' | 'autotuneTracks' | 'keyMode' | 'root' | 'scale' | 'production'>> = {
+export const STUDIO_PRESETS: Record<StudioPreset, Omit<StudioSettings, 'enabled' | 'preset' | 'autotuneEnabled' | 'autotuneScope' | 'autotuneBars' | 'autotuneTracks' | 'keyMode' | 'root' | 'scale' | 'production' | 'masterDrive' | 'masterCeiling'>> = {
   naturale: { tuneAmount: 0.72, tuneSpeed: 0.38, mixMaster: 0.62, space: 0.28 },
   professionale: { tuneAmount: 0.92, tuneSpeed: 0.68, mixMaster: 0.85, space: 0.45 },
   trap: { tuneAmount: 1, tuneSpeed: 0.96, mixMaster: 0.92, space: 0.58 },
@@ -105,7 +181,7 @@ export const defaultAutotuneTracks = (): Record<TrackKind, boolean> => ({
 export const defaultStudioSettings = (): StudioSettings => ({
   enabled: true, preset: 'professionale', ...STUDIO_PRESETS.professionale,
   autotuneEnabled: true, autotuneScope: 'tutto', autotuneBars: [], autotuneTracks: defaultAutotuneTracks(),
-  keyMode: 'automatica', root: 9, scale: 'minore', production: defaultProductionSettings(false),
+  keyMode: 'automatica', root: 9, scale: 'minore', masterDrive: .5, masterCeiling: .5, production: defaultProductionSettings(false),
 });
 /** True solo dove Alessandro ha deciso di accendere l'Auto-Tune. */
 export function autotuneActiveAt(settings: StudioSettings, section: string, bar: number, kind?: TrackKind): boolean {
@@ -124,7 +200,9 @@ export function normalizeStudioSettings(input?: Partial<StudioSettings> | null):
   const d = defaultStudioSettings();
   const preset = input?.preset && input.preset in STUDIO_PRESETS ? input.preset : d.preset;
   const clamp01 = (v: unknown, fallback: number) => Math.min(1, Math.max(0, finite(v, fallback)));
-  const scales: StudioScale[] = ['minore', 'maggiore', 'minore-armonica', 'dorica', 'cromatica'];
+  const scales: StudioScale[] = ['minore', 'maggiore', 'minore-armonica', 'minore-melodica',
+    'dorica', 'frigia', 'lidia', 'misolidia', 'locria',
+    'pentatonica-minore', 'pentatonica-maggiore', 'blues', 'cromatica'];
   const scopes: AutotuneScope[] = ['tutto', 'ritornello', 'strofe', 'personalizzato', 'nessuna'];
   const trackDefaults = defaultAutotuneTracks();
   return {
@@ -139,6 +217,8 @@ export function normalizeStudioSettings(input?: Partial<StudioSettings> | null):
     tuneSpeed: clamp01(input?.tuneSpeed, STUDIO_PRESETS[preset].tuneSpeed),
     mixMaster: clamp01(input?.mixMaster, STUDIO_PRESETS[preset].mixMaster),
     space: clamp01(input?.space, STUDIO_PRESETS[preset].space),
+    masterDrive: clamp01(input?.masterDrive, .5),
+    masterCeiling: clamp01(input?.masterCeiling, .5),
     keyMode: input?.keyMode === 'manuale' ? 'manuale' : 'automatica',
     root: ((Math.round(finite(input?.root, d.root)) % 12) + 12) % 12,
     scale: input?.scale && scales.includes(input.scale) ? input.scale : d.scale,
@@ -161,6 +241,91 @@ export function studioProcessingActive(settings: StudioSettings): boolean {
   const s = normalizeStudioSettings(settings);
   return s.autotuneEnabled || productionProcessingActive(s);
 }
+/**
+ * Preset suo (2.5): Auto-Tune + plugin + effetti con nome.
+ * Vive nel progetto (backup incluso) e sul telefono (localStorage).
+ */
+export type UserPreset = {
+  id: string; name: string; createdAt: number;
+  studio: Pick<StudioSettings, 'preset' | 'tuneAmount' | 'tuneSpeed' | 'mixMaster' | 'space' | 'autotuneEnabled' | 'autotuneScope'>;
+  production: ProductionSettings;
+  fx: PluginFx;
+  manual: { clean: number; presence: number; compression: number; saturation: number;
+    delay: number; reverb: number; width: number; tuneAmount: number };
+};
+export function normalizeUserPreset(input: unknown): UserPreset | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const raw = input as Partial<UserPreset>;
+  const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 60) : '';
+  if (!name) return undefined;
+  const c01 = (v: unknown, f: number) => Math.min(1, Math.max(0, finite(v, f)));
+  const st = (raw.studio ?? {}) as Partial<UserPreset['studio']>;
+  const man = (raw.manual ?? {}) as Partial<UserPreset['manual']>;
+  const scopes: AutotuneScope[] = ['tutto', 'ritornello', 'strofe', 'personalizzato', 'nessuna'];
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : uid(),
+    name,
+    createdAt: Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : Date.now(),
+    studio: {
+      preset: st.preset && st.preset in STUDIO_PRESETS ? st.preset : 'professionale',
+      tuneAmount: c01(st.tuneAmount, 0.92), tuneSpeed: c01(st.tuneSpeed, 0.68),
+      mixMaster: c01(st.mixMaster, 0.85), space: c01(st.space, 0.45),
+      autotuneEnabled: st.autotuneEnabled !== false,
+      autotuneScope: st.autotuneScope && scopes.includes(st.autotuneScope) ? st.autotuneScope : 'tutto',
+    },
+    production: normalizeProductionSettings(raw.production, false),
+    fx: normalizePluginFx(raw.fx),
+    manual: {
+      clean: c01(man.clean, .5), presence: c01(man.presence, .5),
+      compression: c01(man.compression, .5), saturation: c01(man.saturation, .5),
+      delay: c01(man.delay, .5), reverb: c01(man.reverb, .5),
+      width: c01(man.width, .5), tuneAmount: c01(man.tuneAmount, .92),
+    },
+  };
+}
+export function normalizeUserPresets(input: unknown): UserPreset[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>(); const out: UserPreset[] = [];
+  for (const item of input.slice(0, 100)) {
+    const preset = normalizeUserPreset(item);
+    if (!preset || seen.has(preset.id)) continue;
+    seen.add(preset.id); out.push(preset);
+  }
+  return out;
+}
+
+export type GenrePreset = 'trap-pro' | 'melodic' | 'dark' | 'rnb';
+/** Preset pronti professionali: Auto-Tune + produzione + plugin + manuali. */
+export const GENRE_PRESETS: Record<GenrePreset, { label: string; hint: string; preset: Omit<UserPreset, 'id' | 'name' | 'createdAt'> }> = {
+  'trap-pro': { label: 'Trap professionale', hint: 'Auto-Tune evidente, throw nei vuoti, doppie larghe',
+    preset: {
+      studio: { preset: 'trap', tuneAmount: 1, tuneSpeed: 0.96, mixMaster: 0.92, space: 0.58, autotuneEnabled: true, autotuneScope: 'tutto' },
+      production: { ...productionPresetSettings('trap') },
+      fx: { ...defaultPluginFx(), throw: .7, doubler: .66, chorus: .14, distortion: .22, octave: .16, eq: .58, compressor: .64, deesser: .6, gate: .55, width: .7, cleanNoise: .35, cleanBreath: .3, cleanSibilant: .4 },
+      manual: { clean: .6, presence: .6, compression: .65, saturation: .55, delay: .65, reverb: .6, width: .7, tuneAmount: 1 },
+    } },
+  melodic: { label: 'Melodic', hint: 'Correzione musicale, chorus e spazio dolce',
+    preset: {
+      studio: { preset: 'professionale', tuneAmount: 0.92, tuneSpeed: 0.72, mixMaster: 0.85, space: 0.55, autotuneEnabled: true, autotuneScope: 'tutto' },
+      production: { ...productionPresetSettings('tutto'), harmoniesAmount: .6, doublesAmount: .55 },
+      fx: { ...defaultPluginFx(), throw: .62, backverb: .25, doubler: .62, chorus: .34, eq: .56, compressor: .58, deesser: .55, width: .72, cleanNoise: .3, cleanBreath: .35, cleanSibilant: .45 },
+      manual: { clean: .55, presence: .58, compression: .58, saturation: .5, delay: .6, reverb: .65, width: .72, tuneAmount: 0.92 },
+    } },
+  dark: { label: 'Dark', hint: 'Pitch/formante giù, ottava, backverb cupo',
+    preset: {
+      studio: { preset: 'trap', tuneAmount: 0.96, tuneSpeed: 0.88, mixMaster: 0.9, space: 0.5, autotuneEnabled: true, autotuneScope: 'tutto' },
+      production: { ...productionPresetSettings('trap'), sporcheAmount: 'normali' },
+      fx: { ...defaultPluginFx(), throw: .6, backverb: .4, distortion: .2, octave: .32, formant: .36, pitch: .44, eq: .54, compressor: .66, width: .64, cleanNoise: .4, cleanBreath: .3, cleanSibilant: .4 },
+      manual: { clean: .6, presence: .55, compression: .66, saturation: .6, delay: .58, reverb: .62, width: .64, tuneAmount: 0.96 },
+    } },
+  rnb: { label: 'R&B', hint: 'Voce morbida davanti, armonie larghe, spazio pulito',
+    preset: {
+      studio: { preset: 'naturale', tuneAmount: 0.78, tuneSpeed: 0.45, mixMaster: 0.8, space: 0.42, autotuneEnabled: true, autotuneScope: 'tutto' },
+      production: { ...productionPresetSettings('naturale'), harmonies: true, harmoniesAmount: .55, doublesAmount: .45 },
+      fx: { ...defaultPluginFx(), throw: .5, doubler: .58, chorus: .22, eq: .54, compressor: .55, deesser: .62, gate: .5, width: .68, cleanNoise: .35, cleanBreath: .45, cleanSibilant: .55 },
+      manual: { clean: .6, presence: .56, compression: .55, saturation: .48, delay: .5, reverb: .58, width: .68, tuneAmount: 0.78 },
+    } },
+};
 export type AttackKind = 'beat' | 'voce' | 'gruppo' | 'barra';
 export type AttackOrigin = 'automatico' | 'manuale' | 'predefinito';
 /**
@@ -258,7 +423,9 @@ export function normalizeBeatEdit(input: unknown, beatDuration = 3600): BeatEdit
 export type Project = {
   id: string; title: string; beatId: string; bpm: number; offset: number; key: string;
   text: string; material: Material; tracks: Track[]; beatVolume: number; beatPan: number;
-  studio: StudioSettings; attacks: AttackAnchor[]; beatEdit?: BeatEdit;
+  /** BPM scelto a mano: vince su quello automatico del beat, salvato. */
+  bpmManual?: boolean;
+  studio: StudioSettings; attacks: AttackAnchor[]; beatEdit?: BeatEdit; userPresets?: UserPreset[];
   createdAt: number; updatedAt: number;
 };
 export type Beat = {
@@ -370,6 +537,8 @@ export function normalizeProject(input: LegacyProject): Project {
           fadeIn: Math.min(duration, Math.max(0, finite(c.fadeIn, 0))),
           fadeOut: Math.min(duration, Math.max(0, finite(c.fadeOut, 0))),
           takeGroup: typeof c.takeGroup === 'string' ? c.takeGroup : undefined,
+          punchOf: typeof c.punchOf === 'string' ? c.punchOf : undefined,
+          punchBackup: c.punchBackup === true ? true : undefined,
           active: c.active !== false,
           target: normalizeRecordTarget(c.target),
           alignment: normalizeAlignment(c.alignment),
@@ -394,6 +563,17 @@ export function normalizeProject(input: LegacyProject): Project {
         reverb: Math.min(1, Math.max(0, finite(t.manual.reverb, .5))),
         width: Math.min(1, Math.max(0, finite(t.manual.width, .5))),
         tuneAmount: Math.min(1, Math.max(0, finite(t.manual.tuneAmount, .92))),
+        fx: t.manual.fx ? normalizePluginFx(t.manual.fx) : undefined,
+        fxPreset: ['pulita','trap','telefonica','oscura','spaziale','stutter','personalizzato'].includes(t.manual.fxPreset ?? '')
+          ? t.manual.fxPreset : undefined,
+        noteEdits: Array.isArray(t.manual.noteEdits)
+          ? t.manual.noteEdits.slice(0, 512).flatMap(e => {
+              const start = Math.max(0, finite(e?.start, -1));
+              const end = finite(e?.end, -1);
+              const semitones = Math.min(12, Math.max(-12, finite(e?.semitones, 0)));
+              return end > start && semitones !== 0 ? [{ start, end, semitones }] : [];
+            })
+          : undefined,
         touched: Array.isArray(t.manual.touched)
           ? [...new Set(t.manual.touched.filter((x): x is string => typeof x === 'string'
             && ['clean','presence','compression','saturation','delay','reverb','width','tuneAmount'].includes(x)))]
@@ -412,7 +592,7 @@ export function normalizeProject(input: LegacyProject): Project {
     id: typeof input.id === 'string' && input.id ? input.id : uid(),
     title: safeString(input.title, 'Senza titolo') || 'Senza titolo',
     beatId: safeString(input.beatId),
-    bpm: Math.min(240, Math.max(40, finite(input.bpm, 140))),
+    bpm: Math.min(240, Math.max(40, finite(input.bpm, 140))), bpmManual: input.bpmManual === true,
     offset: attacks.find(a => a.kind === 'beat')?.time ?? Math.max(0, finite(input.offset, 0)),
     key: safeString(input.key),
     text: typeof input.text === 'string' ? input.text : legacyText(input.sections),
@@ -420,7 +600,7 @@ export function normalizeProject(input: LegacyProject): Project {
     beatVolume: Math.min(1.5, Math.max(0, finite(input.beatVolume, 0.9))),
     beatPan: Math.min(1, Math.max(-1, finite(input.beatPan, 0))),
     studio: normalizeStudioSettings(input.studio),
-    attacks, beatEdit: normalizeBeatEdit(input.beatEdit), createdAt, updatedAt,
+    attacks, beatEdit: normalizeBeatEdit(input.beatEdit), userPresets: normalizeUserPresets(input.userPresets), createdAt, updatedAt,
   };
 }
 export function normalizeBeat(b: Beat): Beat {

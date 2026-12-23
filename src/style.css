@@ -595,3 +595,92 @@ body.keyboard-open .studio{padding-bottom:24px}
   .update-banner{padding:13px}
   .update-banner-actions button{flex-basis:100%}
 }
+
+/* Home 2.5: due scelte grandi in cima, Beat/Progetti sotto invariati. */
+.home-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0 14px}
+.home-choice{position:relative;display:grid;align-content:start;gap:7px;min-height:148px;min-width:0;
+  padding:20px 18px;border-radius:26px;text-align:left;cursor:pointer;color:var(--ink);
+  border:1px solid var(--line);background:linear-gradient(155deg,rgba(255,255,255,.07),rgba(255,255,255,.02))}
+.home-choice>span{font-size:1.7rem;line-height:1;color:var(--lime)}
+.home-choice strong{font-size:clamp(1.35rem,5.6vw,1.9rem);line-height:1.05;letter-spacing:-.02em;overflow-wrap:anywhere}
+.home-choice small{color:var(--dim);font-size:.95rem;line-height:1.4}
+.home-choice.record{border-color:rgba(183,255,46,.55);
+  background:radial-gradient(circle at 88% -12%,rgba(183,255,46,.30),transparent 46%),linear-gradient(155deg,#171a10,#0d0f12 64%)}
+.home-choice.demo{border-color:rgba(66,255,158,.45);
+  background:radial-gradient(circle at 88% -12%,rgba(66,255,158,.26),transparent 46%),linear-gradient(155deg,#101713,#0d0f12 64%)}
+.home-choice.demo>span{color:var(--mint)}
+.home-choice input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.home-choice:focus-within{outline:3px solid var(--mint);outline-offset:3px}
+.record-picker{border:1px solid rgba(183,255,46,.45);border-radius:24px;padding:16px;margin:0 0 14px;
+  background:linear-gradient(145deg,rgba(255,255,255,.055),rgba(183,255,46,.04))}
+.record-picker h2{margin:0;font-size:1.35rem}
+.record-beats{display:grid;gap:9px;margin:12px 0}
+.record-beat{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;
+  min-height:62px;padding:13px 15px;border-radius:18px;text-align:left}
+.record-beat strong,.record-beat small{display:block}
+.record-beat small{color:var(--dim);margin-top:3px}
+.record-beat b{color:var(--lime);text-align:right;overflow-wrap:anywhere}
+.record-upload{width:100%;justify-content:center;min-height:54px}
+@media(max-width:420px){
+  .home-choices{gap:9px}
+  .home-choice{min-height:136px;padding:16px 13px;border-radius:22px}
+  .home-choice small{font-size:.88rem}
+  .record-beat{align-items:flex-start}
+}
+@media(max-width:320px){
+  .home-choices{grid-template-columns:minmax(0,1fr)}
+  .home-choice{min-height:0}
+}
+
+/* Scarica traccia: pulsante grande fine produzione/editor. */
+.download-track{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0 10px}
+.download-track button{min-height:76px;display:grid;align-content:center;gap:4px;padding:14px 16px;border-radius:20px;text-align:left}
+.download-track strong{font-size:1.12rem;line-height:1.15}
+.download-track small{font-weight:600;opacity:.78}
+@media(max-width:420px){.download-track{grid-template-columns:minmax(0,1fr)}}
+
+/* Home 2.5 correzione: tre scelte grandi, nient'altro visibile.
+   Beat picker e progetti recenti solo dentro Blocco note/Registra. */
+.home-choices{grid-template-columns:minmax(0,1fr)}
+.home-choice{min-height:118px}
+.home-choice.scrivi{border-color:rgba(215,218,224,.5);
+  background:radial-gradient(circle at 88% -12%,rgba(215,218,224,.28),transparent 46%),linear-gradient(155deg,#15171b,#0d0f12 64%)}
+.home-choice.scrivi>span{color:var(--silver)}
+.home-choice.registra{border-color:rgba(183,255,46,.55);
+  background:radial-gradient(circle at 88% -12%,rgba(183,255,46,.30),transparent 46%),linear-gradient(155deg,#171a10,#0d0f12 64%)}
+@media(min-width:720px){
+  .home-choices{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .home-choice{min-height:168px}
+}
+.entry-picker{border:1px solid rgba(183,255,46,.45);border-radius:24px;padding:16px;margin:0 0 14px;
+  background:linear-gradient(145deg,rgba(255,255,255,.055),rgba(183,255,46,.04))}
+.entry-picker h2{margin:4px 0 10px}
+.entry-picker h3{margin:18px 0 8px}
+.back-home{min-height:48px;margin:6px 0 12px;padding:10px 16px;border-radius:999px;font-weight:900}
+.recent-project{display:grid;gap:8px}
+.recent-project .record-beat{width:100%}
+.relink-beat{display:grid;gap:6px;color:var(--dim);font-weight:750}
+
+.big-history button{min-height:64px;font-size:1.05rem;font-weight:800;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.big-history button small{font-size:.72rem;font-weight:600;opacity:.75}
+.tempo-key-box{border:1px solid var(--line);border-radius:14px;padding:12px;margin:12px 0;display:grid;gap:8px}
+.big-volumes{border:1px solid var(--line);border-radius:14px;padding:12px;margin:12px 0}
+.big-volumes .plugin-control{min-height:76px}
+.big-volumes .plugin-control strong{font-size:1.05rem}
+.big-volumes input[type=range]{height:36px}
+
+.loop-waveform-box{border:1px solid var(--line);border-radius:14px;padding:12px;margin:12px 0;display:grid;gap:8px}
+.loop-waveform{position:relative;display:flex;align-items:center;gap:1px;height:84px;touch-action:none;cursor:pointer;background:rgba(255,255,255,.04);border-radius:10px;padding:6px;overflow:hidden}
+.loop-waveform>span:not(.loop-waveform-region){flex:1;background:#5b6470;border-radius:2px;min-width:1px}
+.loop-waveform>span.on{background:var(--lime,#b7ff2e)}
+.loop-waveform-region{position:absolute;top:0;bottom:0;border:2px solid var(--lime,#b7ff2e);border-radius:8px;pointer-events:none}
+.lyrics-live{border:1px solid var(--line);border-radius:14px;padding:10px;margin:12px 0}
+.lyrics-live-scroll{max-height:36vh;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-right:6px}
+.lyrics-live-scroll p{margin:4px 0;font-size:1.02rem;line-height:1.35}
+.lyrics-live-scroll p b{display:inline-block;min-width:2em;opacity:.6}
+.lyrics-live-scroll p.active{background:rgba(183,255,46,.16);border-radius:8px;padding:2px 6px}
+.lyrics-live-group strong{display:block;margin:10px 0 4px;opacity:.8}
+.note-graph-box{border:1px solid var(--line);border-radius:14px;padding:12px;margin:12px 0;display:grid;gap:8px}
+.note-graph{width:100%;height:150px;background:rgba(255,255,255,.04);border-radius:10px;touch-action:manipulation}
+.note-graph .note-off{fill:#8a94a3;cursor:pointer}
+.note-graph .note-on{fill:var(--lime,#b7ff2e);cursor:pointer}

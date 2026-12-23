@@ -103,3 +103,29 @@ export async function encodeMp3(pcm: Pcm, kbps = 192): Promise<Blob> {
   return new Blob(parts, { type: 'audio/mpeg' });
 }
 export const clipEnd = (c: Clip) => c.start + c.duration;
+
+/**
+ * Verifica prima di salvare/condividere: audio presente (non silenzio),
+ * durata reale e dimensione file coerente col formato. WAV: dimensione
+ * esatta da header+campioni. MP3 192 kbps: dimensione attesa dalla
+ * durata, con tolleranza per padding/frame. Se non torna, niente
+ * consegna di un file vuoto o troncato.
+ */
+export function assertExportFile(blob: Blob, pcm: Pcm, format: 'wav' | 'mp3'): { duration: number; size: number } {
+  const frames = pcm.channels[0]?.length ?? 0;
+  const duration = frames / Math.max(1, pcm.sampleRate);
+  let peak = 0;
+  for (const c of pcm.channels) for (let i = 0; i < c.length; i += 7) peak = Math.max(peak, Math.abs(c[i]));
+  if (!frames || duration < 0.25 || peak < 0.0005 || blob.size < 1024)
+    throw new Error('File non pronto: audio vuoto o troppo corto. Non scarico un file vuoto: controlla beat e voce, poi riprova.');
+  if (format === 'wav') {
+    const expected = 44 + frames * 4;
+    if (Math.abs(blob.size - expected) > 4)
+      throw new Error('File WAV incompleto: non lo consegno. Riprova lo scaricamento.');
+  } else {
+    const expected = duration * 192_000 / 8;
+    if (blob.size < expected * 0.55 || blob.size > expected * 1.6 + 8192)
+      throw new Error('File MP3 incompleto o durata non coerente: non lo consegno. Riprova lo scaricamento.');
+  }
+  return { duration, size: blob.size };
+}

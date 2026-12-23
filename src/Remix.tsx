@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AutotuneScope, Beat, Project, STUDIO_PRESETS, StudioPreset, TakeAlignment, Track,
-  estimateBpm, makeTrack, parseLyrics, peaks, uid,
+  defaultProductionSettings, estimateBpm, makeTrack, parseLyrics, peaks, uid,
 } from './core';
-import { bufferToPcm, encodeMp3, encodeWav, pcmDuration, type Pcm } from './audio';
+import { assertExportFile, bufferToPcm, encodeMp3, encodeWav, pcmDuration, type Pcm } from './audio';
 import { proposeAutomaticAttacks } from './attacks';
 import {
   applyAlignmentToAttacks, emptyVoiceTraining, forcedAlignTake,
@@ -17,7 +17,6 @@ import {
   prepareSeparationModel, separateTrack, separationAvailable, validateRemixFile,
 } from './separation';
 import { detectKey, measureLoudness, renderStudioMix, type StudioAnalysis } from './studioFx';
-import ProductionChoices from './ProductionChoices';
 import { generateProductionLayersAsync, type ProductionLayers } from './production';
 import { currentMemoryPlan, isMemoryError, yieldToUi } from './memory';
 import { analyzeFinalExport, type FinalExportAnalysis } from './enhancements';
@@ -71,7 +70,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
 }) {
   const [loaded, setLoaded] = useState<LoadedTrack>();
   const restoredRemix = loadSession().remix;
-  const [settings, setSettings] = useState<RemixSettings>(() => ({ ...defaultRemixSettings(), ...((restoredRemix.settings as Partial<RemixSettings> | undefined) ?? {}), production: { ...defaultRemixSettings().production, ...(((restoredRemix.settings as any)?.production) ?? {}) } }));
+  const [settings, setSettings] = useState<RemixSettings>(() => defaultRemixSettings());
   const [lyrics, setLyrics] = useState(restoredRemix.lyrics ?? '');
   const [keyText, setKeyText] = useState(restoredRemix.keyText ?? '');
   const [progress, setProgress] = useState<{ ratio: number; phase: string }>();
@@ -318,19 +317,34 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     void db.putIn('jobs', { id: 'demo-result', name: `${loaded.file.name.replace(/\.[^.]+$/, '')}-zeno.wav`, blob: encodeWav(rendered.pcm), projectId: project.id, at: Date.now() }).catch(() => {});
     patchRemixSession({ result: { projectId: project.id, title: project.title, selectedPreset: activeSettings.preset, at: Date.now() } });
     notice(snapshot.separated
-      ? 'Demo pronta: ascolta A/B, scegli la versione ed esporta. Il progetto non si apre da solo.'
+      ? 'Demo già fatta: ascolta A/B, modifica e scarica la traccia. Il progetto non si apre da solo.'
       : 'Demo originale masterizzata senza separazione. Originale intatto.');
   }
 
+  // Demo già fatta = separazione e produzione automatiche: nessuna
+  // spunta nascosta (vecchia sessione inclusa) può spegnerle.
+  const automaticSettings = (input: RemixSettings): RemixSettings => ({
+    ...input, quality: 'professionale', autotuneEnabled: true, autotuneScope: 'tutto',
+    production: defaultProductionSettings(true),
+  });
+  async function downloadTrack(format: 'wav' | 'mp3') {
+    const current = resultRef.current;
+    if (!current || current.stale) return;
+    const blob = format === 'mp3' ? await encodeMp3(current.finalPcm) : encodeWav(current.finalPcm);
+    const verified = assertExportFile(blob, current.finalPcm, format);
+    const delivered = await deliverFile(`${baseName}-traccia-${APP_SLUG}.${format}`, blob);
+    if (delivered === 'cancelled') { notice('Scaricamento annullato.'); return; }
+    notice(`Traccia ${format.toUpperCase()} verificata (${fmt(verified.duration)}, ${(verified.size / 1048576).toFixed(1)} MB): beat e voce in un unico file, pronta sul telefono.`);
+  }
   async function process(resuming = false) {
     if (!loaded || busy) return;
-    const activeSettings = structuredClone((resuming && jobRef.current?.settings ? jobRef.current.settings : settings) as RemixSettings);
+    const activeSettings = automaticSettings(structuredClone((resuming && jobRef.current?.settings ? jobRef.current.settings : settings) as RemixSettings));
     const snapshot = {
       lyrics: resuming && jobRef.current?.lyrics !== undefined ? jobRef.current.lyrics : lyrics, keyText: resuming && jobRef.current?.keyText !== undefined ? jobRef.current.keyText : keyText, separated: activeSettings.production.separate,
       settingsKey: JSON.stringify([settings, lyrics, keyText]),
     };
     if (snapshot.separated && !separationAvailable())
-      throw new Error(`La separazione beat/voce è disponibile nell’app Android ${APP_NAME}: in anteprima web non invio la traccia online. Puoi spegnere “Separa voce e beat” per fare solo master e controllo finale.`);
+      throw new Error(`La separazione beat/voce automatica è disponibile nell’app Android ${APP_NAME}: in anteprima web non invio la traccia online.`);
     setBusy(true);
     abortRef.current = new AbortController();
     const title = loaded.file.name.replace(/\.[^.]+$/, '');
@@ -345,7 +359,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     void startBackgroundJob(jobRef.current.id, `ZENO produce ${title}`, jobRef.current.phase, jobRef.current.ratio, { tab: 'remix' });
     const plan = currentMemoryPlan(loaded.duration, loaded.pcm.sampleRate || 44100);
     try { localStorage.setItem('zeno-demo-checkpoint', JSON.stringify({ file: loaded.file.name, duration: loaded.duration, at: Date.now(), safe: plan.safe })); } catch {}
-    if (plan.safe) notice(`Modalità sicura memoria attiva (${plan.reason}): una versione alla volta, stem creati solo quando li ascolti/esporti. Qualità e spunte restano le tue.`);
+    if (plan.safe) notice(`Modalità sicura memoria attiva (${plan.reason}): una versione alla volta, stem creati solo quando li ascolti/esporti. Qualità e produzione automatica restano le stesse.`);
     try {
       if (!loaded.pcm.channels[0]?.length) await loadFile(loaded.file);
       const loadedNow = loadedRef.current!;
@@ -413,7 +427,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
 
   async function processOnline() {
     if (!loaded || busy) return;
-    const activeSettings = structuredClone(settings) as RemixSettings;
+    const activeSettings = automaticSettings(structuredClone(settings) as RemixSettings);
     const snapshot = { lyrics, keyText, separated: activeSettings.production.separate, settingsKey: JSON.stringify([settings, lyrics, keyText]) };
     setBusy(true); abortRef.current = new AbortController();
     const title = loaded.file.name.replace(/\.[^.]+$/, '');
@@ -652,13 +666,13 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     onTimeUpdate: (e: any) => { audioTimesRef.current[key] = e.currentTarget.currentTime; },
     onPause: (e: any) => { audioTimesRef.current[key] = e.currentTarget.currentTime; patchRemixSession({ audioTimes: audioTimesRef.current }); },
   });
-  const baseName = safeName(loaded?.file.name.replace(/\.[^.]+$/, '') ?? 'traccia-pronta');
+  const [exportName, setExportName] = useState('');
+  const baseName = safeName(exportName.trim() || loaded?.file.name.replace(/\.[^.]+$/, '') || 'traccia-pronta');
   return <section className="remix-section">
     <div className="remix-hero">
-      <p className="eyebrow">Demo pronta</p>
+      <p className="eyebrow">Demo già fatta</p>
       <h2>Metti la demo. {APP_NAME} la produce tutta.</h2>
-      <p>Separa beat e voce, pulisce, intona, crea doppie, sporche e armonie, poi mix e master. Alla fine ascolti A/B, esporti e apri il progetto modificabile quando vuoi tu.</p>
-      <div className="remix-badges"><span>ONLINE · TELEFONO LIBERO</span><span>Fallback locale</span><span>Originale intoccabile</span></div>
+      <p>Separazione automatica voce/beat, pulizia, Auto-Tune, doppie, sporche, armonie, mix e master. Alla fine scarichi la traccia o apri l’editor.</p>
     </div>
 
     <label className="upload remix-upload"><span>{loaded ? `↻ Cambia traccia · ${loaded.file.name}` : '+ Metti la demo · Produci tutto'}</span>
@@ -670,102 +684,44 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     {restoredResultUrl && !result && <div className="remix-result"><h3>Traccia pronta salvata</h3><p>Ultimo risultato ritrovato esattamente dove eri.</p><audio controls src={restoredResultUrl} {...audioProps('finale')} />{restoredRemix.result?.savedProjectId && <button className="primary" onClick={() => onOpenProject(restoredRemix.result!.savedProjectId!)}>Apri progetto modificabile</button>}</div>}
     {loaded && <div className="remix-original"><strong>Originale</strong><span>{fmt(loaded.duration)} · {loaded.pcm.sampleRate} Hz</span><audio controls src={loaded.url} {...audioProps('originale')} /></div>}
 
-    <ProductionChoices value={settings.production} autotune={settings.autotuneEnabled}
-      disabled={busy} context="demo" separateAvailable={separationAvailable()}
-      onAutotuneChange={autotuneEnabled => setSettings({ ...settings, autotuneEnabled })}
-      onChange={production => setSettings({ ...settings, production })} />
-    <div className="remix-grid">
-      <div className="tool-panel">
-        <h3>Come deve suonare</h3>
-        <div className="segmented" aria-label="Qualità separazione">
-          {(['rapida', 'professionale'] as const).map(q =>
-            <button key={q} className={settings.quality === q ? 'on' : ''} disabled={busy}
-              onClick={() => setSettings({ ...settings, quality: q })}>{q === 'rapida' ? 'Rapida' : 'Professionale'}</button>)}
-        </div>
-        <small>{settings.quality === 'professionale'
-          ? 'Professionale: doppia passata per ridurre gli artefatti. Più lenta, qualità prima.'
-          : 'Rapida: una passata. Utile per provare, poi rifai in Professionale.'}</small>
-        <div className="segmented" aria-label="Preset effetti">
-          {(['naturale', 'professionale', 'trap'] as StudioPreset[]).map(p =>
-            <button key={p} className={settings.preset === p ? 'on' : ''} disabled={busy}
-              onClick={() => setSettings({ ...settings, preset: p, ...STUDIO_PRESETS[p] })}>{p === 'trap' ? 'Trap forte' : p[0].toUpperCase() + p.slice(1)}</button>)}
-        </div>
-        <small>Solo tocchi e spunte qui: quantità, Auto-Tune, effetti, mix e master li regoli dopo, a mano e con precisione, nel progetto modificabile.</small>
-      </div>
-
-      <div className="tool-panel">
-        <h3>Testo facoltativo</h3>
-        <p>Incolla il testo se vuoi Auto-Tune solo dove decidi tu. Senza testo, Auto-Tune lavora su tutta la voce separata.</p>
-        <textarea className="remix-lyrics" value={lyrics} disabled={busy} rows={10}
-          placeholder={'[Strofa]\nprima barra\nseconda barra\n\n[Ritornello]\nbarra che si ripete'}
-          onChange={e => setLyrics(e.target.value)} />
-        <small>{parsed.bars ? `${parsed.bars} barre · ${parsed.groups.length} gruppi · ${parsed.sections.join(', ')}` : 'Nessun testo: va bene lo stesso.'}</small>
-        <p className="honest-note">Separazione onesta: voce già effettata/compressa può lasciare bleed o artefatti. {APP_NAME} non finge stem originali perfetti e non rovina l’originale.</p>
-      </div>
-    </div>
-
-    <div className="tool-panel">
-      <h3>Dove produce {APP_NAME}?</h3>
-      <div className="segmented two-seg" aria-label="Produzione online o locale">
-        <button className={useOnline ? 'on' : ''} disabled={busy} onClick={() => setUseOnline(true)}>Online · consigliato</button>
-        <button className={!useOnline ? 'on' : ''} disabled={busy} onClick={() => setUseOnline(false)}>Sul telefono · fallback</button>
-      </div>
-      {useOnline ? <>
-        <p>Il lavoro pesante lo fa il server privato gratuito: il telefono carica la demo, mostra il progresso e scarica la traccia pronta. Nessuna password da inserire. Audio cancellato dal server appena lo scarichi, e comunque entro 2 ore.</p>
-      </> : <p>Fallback locale ottimizzato: stessa qualità professionale, ma su telefono debole può essere lento. Progresso vivo e checkpoint per blocco attivi.</p>}
-    </div>
 
     {progress && <div className="alignment-progress" role="status">
       <strong>{progress.phase}</strong><span>{Math.round(progress.ratio * 100)}%</span>
       <progress max="1" value={progress.ratio} />
       <button onClick={() => abortRef.current?.abort()}>Annulla</button>
     </div>}
-    <button className="primary wide remix-run" disabled={!loaded || busy} onClick={() => (useOnline ? processOnline() : process()).catch(fail)}>
-      {busy ? (useOnline ? 'Il server sta producendo…' : 'Sto lavorando sul telefono…') : !loaded ? 'Metti prima la demo qui sopra' : 'Produci tutto secondo le mie spunte'}
+    <button className="primary wide remix-run" disabled={!loaded || busy} onClick={() => (async () => {
+      try { await processOnline(); }
+      catch (e) {
+        if ((e as Error)?.name === 'AbortError') return;
+        notice('Produzione online non riuscita: continuo automaticamente sul telefono, senza ricominciare le scelte.');
+        await process();
+      }
+    })().catch(fail)}>
+      {busy ? 'Sto producendo la demo…' : !loaded ? 'Metti prima la demo qui sopra' : 'Produci tutto automaticamente'}
     </button>
-    {!loaded && <small className="center-hint">Carica la demo: poi scegli le spunte e premi Produci tutto.</small>}
-    {loaded && settings.production.separate && !separationAvailable() &&
-      <small className="center-hint">Anteprima web: per separare serve l’app Android. Spegni “Separa voce e beat” se vuoi solo master e controllo finale qui.</small>}
+    {!loaded && <small className="center-hint">Carica la demo e premi Produci tutto: separazione e produzione sono automatiche.</small>}
 
     {result && <div className="remix-result">
       <h3>{result.separated ? 'Demo prodotta' : 'Demo originale masterizzata'}</h3>
-      <div className="project-meta">
-        <span>{result.bpm} BPM stimati</span><span>Tonalità {result.keyLabel.replace(/\s*·\s*\d+%$/, '')}</span>
-        <span>Note corrette {result.analysis.correctedNotes}/{result.analysis.notes}</span>
-        <span>{Number.isFinite(result.loudness.lufs) && result.loudness.lufs !== 0 ? `${result.loudness.lufs.toFixed(1)} LUFS · ${result.loudness.truePeakDb.toFixed(1)} dBTP` : 'Master pronto'}</span>
-        <span>Versione {result.selectedPreset === 'trap' ? 'Trap forte' : result.selectedPreset}</span>
-        {result.separated && <span>Blocchi ripresi {result.separation.reusedChunks}/{result.separation.chunks}</span>}
-        {result.savedProjectId && <span>Progetto modificabile salvato</span>}
-      </div>
-      {result.stale && <p className="alert" role="alert">Hai cambiato le scelte: questo risultato è da rifare con “Produci tutto”. Export e progetto restano bloccati per non consegnare la versione sbagliata.</p>}
-      {result.finalCheck && <div className="summary-box"><strong>Controllo finale</strong>
-        {result.finalCheck.issues.map(i => <p key={i.code}>{i.level === 'ok' ? '✓' : '⚠'} {i.title} — {i.detail}</p>)}</div>}
-      {!!result.layers?.sporcheEvents.length && <p className="notice">Sporche create: {result.layers.sporcheEvents.length} ({result.layers.sporcheEvents.map(e => e.label).slice(0,8).join(', ')}).</p>}
+      {result.stale && <p className="alert" role="alert">Questo risultato è da rifare con “Produci tutto automaticamente”. Export e progetto restano bloccati per non consegnare la versione sbagliata.</p>}
       {result.separation.metrics.warnings.filter(w => !/incert|confiden|sicurezza|agganciat|da confermare|allineament/i.test(w)).map(w => <p key={w} className="honest-note">{w}</p>)}
       {result.notes.filter(n => !/incert|confiden|sicurezza|agganciat|da confermare|allineament|conferma.*barr/i.test(n)).map(n => <p key={n}><small>{n}</small></p>)}
       <div className="ab-grid">
         <label>A · Originale<audio controls src={loaded?.url} {...audioProps('originale')} /></label>
         <label>B · Traccia completa {APP_NAME}<audio controls src={result.finalUrl} {...audioProps('finale')} /></label>
-        {result.separated && <label>Voce separata{result.vocalsUrl ? <audio controls src={result.vocalsUrl} /> : <button onClick={() => lazyAudioUrl('vocals')}>Prepara ascolto voce</button>}</label>}
-        {result.separated && <label>Beat separato{result.beatUrl ? <audio controls src={result.beatUrl} /> : <button onClick={() => lazyAudioUrl('beat')}>Prepara ascolto beat</button>}</label>}
-        {result.settings.production.doubles && <label>Doppie L/R{result.layerUrls?.doppie ? <audio controls src={result.layerUrls.doppie} /> : <button onClick={() => lazyAudioUrl('doppie')}>Prepara ascolto doppie</button>}</label>}
-        {result.settings.production.sporche && <label>Sporche create{result.layerUrls?.sporche ? <audio controls src={result.layerUrls.sporche} /> : <button onClick={() => lazyAudioUrl('sporche')}>Prepara ascolto sporche</button>}</label>}
-        {result.settings.production.harmonies && <label>Armonie / Cori{result.layerUrls?.armonies ? <audio controls src={result.layerUrls.armonies} /> : <button onClick={() => lazyAudioUrl('armonie')}>Prepara ascolto armonie</button>}</label>}
       </div>
-      {<div className="mix-versions"><strong>Tre versioni · una alla volta per non far crashare il telefono</strong><div className="mix-version-grid">
-        {(['naturale','professionale','trap'] as StudioPreset[]).map(preset => {
-          const v = result.versions?.find(x => x.preset === preset);
-          const label = preset === 'trap' ? 'Trap forte' : preset[0].toUpperCase()+preset.slice(1);
-          return <div className={`mix-version ${result.selectedPreset === preset ? 'chosen' : ''}`} key={preset}><strong>{label}</strong>
-            {v ? <audio controls src={v.url} /> : <small>Si crea solo quando la chiedi.</small>}
-            <button disabled={busy || result.stale || result.selectedPreset === preset} aria-pressed={result.selectedPreset === preset}
-              onClick={() => chooseVersion(preset).catch(fail)}>
-              {result.selectedPreset === preset ? 'Versione scelta' : v ? 'Usa questa' : 'Crea e usa questa'}</button></div>;
-        })}
-      </div></div>}
+      <label>Nome traccia
+        <input aria-label="Nome traccia download" placeholder={loaded?.file.name.replace(/\.[^.]+$/, '') ?? 'traccia-pronta'}
+          value={exportName} onChange={e => setExportName(e.target.value)} />
+        <small>Scegli il nome prima di scaricare WAV o MP3.</small>
+      </label>
+      <div className="download-track">
+        <button className="primary" disabled={busy || result.stale} onClick={() => downloadTrack('wav').catch(fail)}><strong>⬇ Scarica traccia WAV</strong><small>Beat + voce · qualità massima</small></button>
+        <button className="primary" disabled={busy || result.stale} onClick={() => downloadTrack('mp3').catch(fail)}><strong>⬇ Scarica traccia MP3</strong><small>Beat + voce · leggero da condividere</small></button>
+      </div>
+      <small className="center-hint">Un unico file beat+voce integrata. Prima di salvare o condividere verifico che non sia vuoto e che la durata torni.</small>
       <div className="row wrap-row">
-        {result.settings.production.exportWav && <button className="primary" disabled={busy || result.stale} onClick={() => deliverFile(`${baseName}-${APP_SLUG}-demo.wav`, encodeWav(result.finalPcm)).catch(fail)}>Traccia completa WAV</button>}
-        {result.settings.production.exportMp3 && <button disabled={busy || result.stale} onClick={() => encodeMp3(result.finalPcm).then(b => deliverFile(`${baseName}-${APP_SLUG}-demo.mp3`, b)).catch(fail)}>Traccia completa MP3</button>}
         {result.settings.production.exportStems && <button disabled={busy || result.stale} onClick={() => deliverFiles(result.separated ? [
           { name: `${baseName}-beat.wav`, blob: encodeWav(result.separation.beat) },
           { name: `${baseName}-voce.wav`, blob: encodeWav(result.separation.vocals) },

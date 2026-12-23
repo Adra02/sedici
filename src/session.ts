@@ -19,7 +19,7 @@ export type StudioSession = {
   loop?: { start: number; end: number; label: string };
   metro?: boolean; metroVol?: number; countdown?: boolean;
   selectedTrack?: string; selectedClip?: string; zoom?: number;
-  showAllTracks?: boolean; snapOn?: boolean; punchIn?: number; punchOut?: number;
+  showAllTracks?: boolean; snapOn?: boolean; punchIn?: number; punchOut?: number; punchLabel?: string; editorPanel?: string; restartPoint?: number; exportName?: string;
   monitor?: boolean; importText?: string; rhymeQuery?: string;
   includeEnglish?: boolean; rhymeSyllables?: number; selectedAttack?: string;
   shiftFollowing?: boolean; attackZoom?: number; abMode?: string;

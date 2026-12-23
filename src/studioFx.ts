@@ -27,9 +27,9 @@
  */
 import {
   autotuneActiveAt, barSeconds, normalizeStudioSettings, parseLyrics,
-  productionProcessingActive, studioProcessingActive,
+  normalizePluginFx, productionProcessingActive, studioProcessingActive,
   type AttackAnchor, type Clip, type LyricGroup, type Project, type StudioScale,
-  type StudioSettings, type Track, type TrackKind,
+  type PluginFx, type StudioSettings, type Track, type TrackKind,
 } from './core';
 import { mixPcm, pcmDuration, type Pcm } from './audio';
 import { buildTimeline, nearestTimelineBar, timelineBarAt, type SongTimeline } from './attacks';
@@ -68,13 +68,24 @@ function median(values: number[]): number {
 export const NOTE_NAMES_IT = ['Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa', 'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'];
 const SCALE_LABEL: Record<StudioScale, string> = {
   minore: 'minore', maggiore: 'maggiore', 'minore-armonica': 'minore armonica',
-  dorica: 'dorica', cromatica: 'cromatica',
+  'minore-melodica': 'minore melodica', dorica: 'dorica', frigia: 'frigia',
+  lidia: 'lidia', misolidia: 'misolidia', locria: 'locria',
+  'pentatonica-minore': 'pentatonica minore', 'pentatonica-maggiore': 'pentatonica maggiore',
+  blues: 'blues', cromatica: 'cromatica',
 };
 export const SCALE_STEPS: Record<StudioScale, number[]> = {
   maggiore: [0, 2, 4, 5, 7, 9, 11],
   minore: [0, 2, 3, 5, 7, 8, 10],
   'minore-armonica': [0, 2, 3, 5, 7, 8, 11],
   dorica: [0, 2, 3, 5, 7, 9, 10],
+  'minore-melodica': [0, 2, 3, 5, 7, 9, 11],
+  frigia: [0, 1, 3, 5, 7, 8, 10],
+  lidia: [0, 2, 4, 6, 7, 9, 11],
+  misolidia: [0, 2, 4, 5, 7, 9, 10],
+  locria: [0, 1, 3, 5, 6, 8, 10],
+  'pentatonica-minore': [0, 3, 5, 7, 10],
+  'pentatonica-maggiore': [0, 2, 4, 7, 9],
+  blues: [0, 3, 5, 6, 7, 10],
   cromatica: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
 };
 export function keyLabel(root: number, scale: StudioScale): string {
@@ -1276,6 +1287,427 @@ function applySaturation(ch: [Float32Array, Float32Array], amount: number): void
 }
 
 /* ------------------------------------------------------------------ */
+/* Plugin effetti 2.5: creativi paralleli con tetto, mai guerra       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Pitch shift granulare OLA a durata invariata (grani Hann ~46 ms).
+ * Usato per pitch (±12 semitoni) e ottava sotto. Nessuna libreria.
+ */
+function pitchShiftChannel(x: Float32Array, sr: number, semitones: number): Float32Array {
+  const ratio = 2 ** (semitones / 12);
+  const grain = sr >= 32000 ? 2048 : 1024;
+  const hop = grain >> 2;
+  const out = new Float32Array(x.length);
+  const norm = new Float32Array(x.length);
+  const win = new Float32Array(grain);
+  for (let j = 0; j < grain; j++) win[j] = 0.5 - 0.5 * Math.cos((2 * Math.PI * j) / (grain - 1));
+  const read = (pos: number) => {
+    const j = Math.floor(pos); const f = pos - j;
+    if (j < 0 || j >= x.length) return 0;
+    return x[j] * (1 - f) + (x[j + 1] ?? 0) * f;
+  };
+  for (let start = -grain; start < x.length; start += hop) {
+    const center = start + grain / 2;
+    for (let j = 0; j < grain; j++) {
+      const i = start + j;
+      if (i < 0 || i >= x.length) continue;
+      const src = center + (j - grain / 2) * ratio;
+      out[i] += read(src) * win[j];
+      norm[i] += win[j];
+    }
+  }
+  for (let i = 0; i < x.length; i++) if (norm[i] > 1e-4) out[i] /= norm[i];
+  return out;
+}
+
+/** Inviluppo a finestre 5 ms in dB per onset/vuoti (backverb, stutter). */
+function windowDb(ch: [Float32Array, Float32Array], frames: number, sr: number) {
+  const hop = Math.max(1, Math.round(sr * 0.005));
+  const count = Math.ceil(frames / hop);
+  const db = new Float32Array(count).fill(-Infinity);
+  for (let w = 0; w < count; w++) {
+    const a = w * hop; const b = Math.min(frames, a + hop);
+    if (b <= a) continue;
+    let e = 0;
+    for (let i = a; i < b; i++) { const m = (ch[0][i] + ch[1][i]) / 2; e += m * m; }
+    db[w] = linToDb(Math.sqrt(e / (b - a)));
+  }
+  const sorted = [...db].filter(Number.isFinite).sort((a, b) => a - b);
+  const ref = sorted.length ? sorted[Math.floor(sorted.length * 0.85)] : -30;
+  return { hop, db, thr: Math.max(-54, ref - 22) };
+}
+
+/**
+ * Stadi creativi del plugin. Regole anti-drop/no guerra:
+ * - pitch/formante/radio/distorsione: blend con dry sempre presente,
+ *   compensazione di livello, tetti fissi;
+ * - ottava/chorus: paralleli sotto la voce secca;
+ * - backverb: swell rovescio solo prima di un attacco, duckato se
+ *   sotto c'è già voce; stutter: ripetizioni solo nei vuoti veri.
+ */
+function applyPluginCreative(
+  dry: [Float32Array, Float32Array], out: [Float32Array, Float32Array],
+  frames: number, sr: number, bpm: number, fx: PluginFx,
+  noteEdits: { start: number; end: number; semitones: number }[] = [],
+): void {
+  // --- Insert sul dry (prima di doubler/delay/reverb throw) ---
+  const semis = (fx.pitch - 0.5) * 24;
+  if (Math.abs(semis) >= 0.15) {
+    for (let c = 0; c < 2; c++) {
+      const wet = pitchShiftChannel(dry[c], sr, semis);
+      // Pareggio RMS wet/secca (tetto 2,2): niente drop da cancellazione granulare.
+      let dryE = 0; let wetE = 0;
+      for (let i = 0; i < frames; i++) { dryE += dry[c][i] ** 2; wetE += wet[i] ** 2; }
+      const match = wetE > 1e-12 ? clamp(Math.sqrt(dryE / wetE), 0.7, 2.2) : 1;
+      for (let i = 0; i < frames; i++) dry[c][i] = dry[c][i] * 0.15 + wet[i] * match * 0.85;
+    }
+  }
+  const formantAmt = (fx.formant - 0.5) * 2;
+  if (Math.abs(formantAmt) > 0.04) {
+    // Sposta le risonanze vocali (500/1500/2500 Hz) e la pendenza:
+    // giù = voce più grossa, su = voce più piccola, senza cambiare nota.
+    const scale = 1 + 0.38 * formantAmt;
+    const filters = [
+      biquadCoeffs('peaking', sr, 500 * scale, 1.1, 3.5 * Math.abs(formantAmt)),
+      biquadCoeffs('peaking', sr, 1500 * scale, 1.2, 3 * Math.abs(formantAmt)),
+      biquadCoeffs('peaking', sr, 2500 * scale, 1.2, 2.5 * Math.abs(formantAmt)),
+      biquadCoeffs('highshelf', sr, 5000, 0.707, 3 * formantAmt),
+      biquadCoeffs('lowshelf', sr, 250, 0.707, -2.5 * formantAmt),
+    ];
+    const blend = Math.min(0.85, Math.abs(formantAmt));
+    for (let c = 0; c < 2; c++) {
+      const wet = dry[c].slice();
+      for (const f of filters) runBiquad(wet, f);
+      for (let i = 0; i < frames; i++) dry[c][i] = lerp(dry[c][i], wet[i], blend);
+    }
+  }
+  if (fx.distortion > 0.02) {
+    const k = 1 + fx.distortion * 6;
+    const norm = Math.tanh(k);
+    const blend = fx.distortion * 0.8;
+    // Compensazione a piccolo segnale = 1: grinta senza salto di volume.
+    const comp = 1 / ((1 - blend) + blend * (k / norm));
+    for (const c of dry)
+      for (let i = 0; i < frames; i++)
+        c[i] = lerp(c[i], Math.tanh(k * c[i]) / norm, blend) * comp;
+  }
+  if (fx.radio > 0.02) {
+    const amt = fx.radio;
+    const wet: [Float32Array, Float32Array] = [new Float32Array(frames), new Float32Array(frames)];
+    for (let i = 0; i < frames; i++) {
+      const mono = (dry[0][i] + dry[1][i]) / 2;
+      wet[0][i] = mono; wet[1][i] = mono;
+    }
+    const hp = biquadCoeffs('highpass', sr, 450, 0.707);
+    const lp = biquadCoeffs('lowpass', sr, 3200, 0.707);
+    for (const c of wet) { runBiquad(c, hp); runBiquad(c, hp); runBiquad(c, lp); runBiquad(c, lp); }
+    const makeup = dbToLin(2 * amt);
+    for (let c = 0; c < 2; c++)
+      for (let i = 0; i < frames; i++) {
+        const shaped = Math.tanh(1.8 * wet[c][i]) / Math.tanh(1.8);
+        dry[c][i] = lerp(dry[c][i], shaped * makeup, amt * 0.88);
+      }
+  }
+
+
+  if (fx.satPro > 0.02) applySaturation(dry, Math.min(1, fx.satPro * 0.9));
+  // --- Note corrette a mano nota per nota (grafico Auto-Tune) ---
+  for (const edit of noteEdits) {
+    const a = Math.max(0, Math.round(edit.start * sr));
+    const b = Math.min(frames, Math.round(edit.end * sr));
+    if (b - a < sr * 0.03 || !edit.semitones) continue;
+    const fade = Math.min(Math.round(sr * 0.02), Math.floor((b - a) / 4));
+    for (let c = 0; c < 2; c++) {
+      const segment = dry[c].slice(a, b);
+      const wet = pitchShiftChannel(segment, sr, edit.semitones);
+      let dryE = 0; let wetE = 0;
+      for (let i = 0; i < segment.length; i++) { dryE += segment[i] ** 2; wetE += wet[i] ** 2; }
+      const match = wetE > 1e-12 ? clamp(Math.sqrt(dryE / wetE), 0.7, 2.2) : 1;
+      for (let i = 0; i < segment.length; i++) {
+        const env = fade > 0 ? Math.min(1, i / fade, (segment.length - i) / fade) : 1;
+        dry[c][a + i] = lerp(dry[c][a + i], wet[i] * match, Math.max(0, env));
+      }
+    }
+  }
+  // --- Pulizia professionale extra: rumori, respiri, sibilanti ---
+  if (fx.cleanNoise > 0.02 || fx.cleanBreath > 0.02) {
+    const { hop, db, thr } = windowDb(dry, frames, sr);
+    // Respiri: componente banda 900-4500 Hz attenuata solo nei vuoti.
+    const breath: [Float32Array, Float32Array] = [dry[0].slice(), dry[1].slice()];
+    if (fx.cleanBreath > 0.02) {
+      const hp = biquadCoeffs('highpass', sr, 900, 0.707);
+      const lp = biquadCoeffs('lowpass', sr, 4500, 0.707);
+      for (const c of breath) { runBiquad(c, hp); runBiquad(c, lp); }
+    }
+    let gain = 1;
+    const att = envCoef(3, sr); const rel = envCoef(90, sr);
+    for (let i = 0; i < frames; i++) {
+      const w = Math.min(db.length - 1, Math.floor(i / hop));
+      const quiet = db[w] < thr;
+      const target = quiet ? 1 - 0.75 * fx.cleanNoise : 1;
+      gain = target + (target < gain ? att : rel) * (gain - target);
+      for (let c = 0; c < 2; c++) {
+        dry[c][i] *= gain;
+        if (quiet && fx.cleanBreath > 0.02) dry[c][i] -= breath[c][i] * fx.cleanBreath * 0.8 * gain;
+      }
+    }
+  }
+  if (fx.cleanSibilant > 0.02) {
+    applyDeesser(dry, sr, { deesserAmount: fx.cleanSibilant, deesserFreqHz: 5800 });
+  }
+  // --- EQ professionale 5 bande touch (0,5 neutro, ±12 dB) ---
+  {
+    const bands: [number, number, number][] = [
+      [90, 0.9, fx.eqLow], [300, 1.0, fx.eqLowMid], [1000, 1.0, fx.eqMid],
+      [3500, 1.0, fx.eqHighMid], [9000, 0.9, fx.eqHigh],
+    ];
+    for (const [freq, q, v] of bands) {
+      const gainDb = (v - 0.5) * 24;
+      if (Math.abs(gainDb) < 0.2) continue;
+      const coeff = freq <= 90
+        ? biquadCoeffs('lowshelf', sr, freq, q, gainDb)
+        : freq >= 9000
+          ? biquadCoeffs('highshelf', sr, freq, q, gainDb)
+          : biquadCoeffs('peaking', sr, freq, q, gainDb);
+      runBiquad(dry[0], coeff); runBiquad(dry[1], coeff);
+    }
+  }
+  // --- Vocoder / voce robot: carrier a dente di sega modulato dalle bande ---
+  if (fx.vocoder > 0.02) {
+    const bands = [300, 600, 1100, 1900, 3200, 5200];
+    const amt = fx.vocoder;
+    for (let c = 0; c < 2; c++) {
+      const envs = bands.map(freq => {
+        const band = dry[c].slice();
+        runBiquad(band, biquadCoeffs('peaking', sr, freq, 1.4, 12));
+        const env = new Float32Array(frames);
+        const coef = envCoef(18, sr);
+        let e = 0;
+        for (let i = 0; i < frames; i++) {
+          e = Math.abs(band[i]) + coef * (e - Math.abs(band[i]));
+          env[i] = e;
+        }
+        return env;
+      });
+      const wet = new Float32Array(frames);
+      let dryE = 0; let wetE = 0;
+      for (let i = 0; i < frames; i++) {
+        const t = i / sr;
+        let v = 0;
+        for (let b = 0; b < bands.length; b++)
+          v += envs[b][i] * Math.sin(2 * Math.PI * 110 * (b + 1) * t + b);
+        wet[i] = v / bands.length;
+        dryE += dry[c][i] ** 2; wetE += wet[i] ** 2;
+      }
+      const match = wetE > 1e-12 ? clamp(Math.sqrt(dryE / wetE), 0.5, 3) : 1;
+      for (let i = 0; i < frames; i++)
+        dry[c][i] = lerp(dry[c][i], wet[i] * match, amt * 0.85);
+    }
+  }
+  if (fx.reverse > 0.02) {
+    for (const c of dry) {
+      const rev = c.slice(0, frames).reverse();
+      for (let i = 0; i < frames; i++) c[i] = lerp(c[i], rev[i], fx.reverse * 0.9);
+    }
+  }
+  if (fx.halfSpeed > 0.02) {
+    for (const c of dry) {
+      const src = c.slice(0, frames);
+      for (let i = 0; i < frames; i++) {
+        const pos = i / 2;
+        const j = Math.floor(pos); const f = pos - j;
+        const wet = (src[j] ?? 0) * (1 - f) + (src[j + 1] ?? 0) * f;
+        c[i] = lerp(c[i], wet, fx.halfSpeed * 0.9);
+      }
+    }
+  }
+}
+
+function applyPluginParallel(
+  dry: [Float32Array, Float32Array], out: [Float32Array, Float32Array],
+  frames: number, sr: number, bpm: number, fx: PluginFx,
+): void {
+  const total = out[0].length;
+  if (fx.octave > 0.02) {
+    const gain = fx.octave * 0.45; // tetto -7 dB sotto la secca
+    const lpCoef = 1 - Math.exp((-2 * Math.PI * 3800) / sr);
+    for (let c = 0; c < 2; c++) {
+      const wet = pitchShiftChannel(dry[c], sr, -12);
+      let lp = 0;
+      for (let i = 0; i < frames; i++) {
+        lp += lpCoef * (wet[i] - lp);
+        out[c][i] += lp * gain;
+      }
+    }
+  }
+  if (fx.chorus > 0.02) {
+    const mix = fx.chorus * 0.35;
+    const baseDelay = 0.018 * sr;
+    const depth = 0.006 * sr;
+    const bufLen = Math.ceil(baseDelay + depth) + 2;
+    for (let c = 0; c < 2; c++) {
+      const buf = new Float32Array(bufLen);
+      let idx = 0;
+      for (let i = 0; i < total; i++) {
+        const src = i < frames ? dry[c][i] : 0;
+        const delay = baseDelay + depth * Math.sin(2 * Math.PI * 0.9 * (i / sr) + c * Math.PI);
+        const readPos = idx - delay;
+        const j = Math.floor(readPos); const f = readPos - j;
+        const a = buf[((j % bufLen) + bufLen) % bufLen];
+        const b = buf[(((j + 1) % bufLen) + bufLen) % bufLen];
+        const wet = a * (1 - f) + b * f;
+        buf[idx] = src + wet * 0.22;
+        out[c][i] += wet * mix;
+        idx = (idx + 1) % bufLen;
+      }
+    }
+  }
+  if (fx.backverb > 0.02 || fx.stutter > 0.02) {
+    const { hop, db, thr } = windowDb(dry, frames, sr);
+    const active = Array.from(db, v => v >= thr);
+    if (fx.backverb > 0.02) {
+      const swellSec = 0.4;
+      const swell = Math.round(swellSec * sr);
+      const gain = fx.backverb * 0.38;
+      const lpCoef = 1 - Math.exp((-2 * Math.PI * 2600) / sr);
+      for (let w = 1; w < active.length; w++) {
+        if (!active[w] || active[w - 1]) continue;
+        // Attacco vero: prima almeno 120 ms di quiete.
+        let quiet = 0;
+        for (let q = w - 1; q >= 0 && !active[q]; q--) quiet++;
+        if (quiet * hop < sr * 0.12) continue;
+        const onset = w * hop;
+        const start = Math.max(0, onset - swell);
+        const len = onset - start;
+        if (len < sr * 0.08) continue;
+        for (let c = 0; c < 2; c++) {
+          let lp = 0;
+          for (let i = 0; i < len; i++) {
+            const srcIdx = onset + (len - i);
+            const src = srcIdx < frames ? dry[c][srcIdx] : 0;
+            lp += lpCoef * (src - lp);
+            const env = (i / len) ** 2;
+            out[c][start + i] += lp * gain * env;
+          }
+        }
+      }
+    }
+    if (fx.stutter > 0.02) {
+      const sliceSec = clamp(60 / Math.max(40, bpm) / 4, 0.07, 0.16);
+      const slice = Math.round(sliceSec * sr);
+      const gain = fx.stutter * 0.55;
+      const fade = Math.max(1, Math.round(sr * 0.005));
+      let w = 0;
+      while (w < active.length) {
+        if (active[w]) { w++; continue; }
+        let end = w;
+        while (end < active.length && !active[end]) end++;
+        const gapStart = w * hop;
+        const gapEnd = Math.min(total, end * hop);
+        const hadVoice = w > 0 && active.slice(0, w).some(Boolean);
+        if (hadVoice && gapEnd - gapStart >= slice) {
+          const srcStart = Math.max(0, gapStart - slice);
+          const repeats = Math.min(4, Math.floor((gapEnd - gapStart) / slice));
+          for (let r = 0; r < repeats; r++) {
+            const dst = gapStart + r * slice;
+            const g = gain * 0.72 ** r;
+            for (let c = 0; c < 2; c++)
+              for (let i = 0; i < slice && dst + i < gapEnd; i++) {
+                const env = Math.min(1, i / fade, (slice - i) / fade);
+                out[c][dst + i] += dry[c][srcStart + i] * g * env;
+              }
+          }
+        }
+        w = end;
+      }
+    }
+  }
+
+
+  // Armonizzatore completo: voci parallele in intervallo, pan ai lati,
+  // tetto sotto la secca. Terza/quinta/ottava sopra, quarta sotto.
+  const harmonies: [number, number, number][] = [
+    [fx.harmThird, 4, -0.55], [fx.harmFifth, 7, 0.55],
+    [fx.harmOctaveUp, 12, 0.3], [fx.harmBelow, -5, -0.3],
+  ];
+  for (const [amount, semis, pan] of harmonies) {
+    if (amount <= 0.02) continue;
+    const gain = amount * 0.34;
+    const gl = Math.cos(((pan + 1) * Math.PI) / 4);
+    const gr = Math.sin(((pan + 1) * Math.PI) / 4);
+    for (let c = 0; c < 2; c++) {
+      const wet = pitchShiftChannel(dry[c], sr, semis);
+      let dryE = 0; let wetE = 0;
+      for (let i = 0; i < frames; i++) { dryE += dry[c][i] ** 2; wetE += wet[i] ** 2; }
+      const match = wetE > 1e-12 ? clamp(Math.sqrt(dryE / wetE), 0.6, 2) : 1;
+      for (let i = 0; i < frames; i++) {
+        out[0][i] += wet[i] * match * gain * gl;
+        out[1][i] += wet[i] * match * gain * gr;
+      }
+    }
+  }
+  if (fx.flanger > 0.02) {
+    const mix = fx.flanger * 0.42;
+    const baseDelay = 0.0035 * sr; const depth = 0.0025 * sr;
+    const bufLen = Math.ceil(baseDelay + depth) + 2;
+    for (let c = 0; c < 2; c++) {
+      const buf = new Float32Array(bufLen); let idx = 0;
+      for (let i = 0; i < total; i++) {
+        const src = i < frames ? dry[c][i] : 0;
+        const delay = baseDelay + depth * Math.sin(2 * Math.PI * 0.35 * (i / sr) + c * 1.3);
+        const readPos = idx - delay;
+        const j = Math.floor(readPos); const f = readPos - j;
+        const a = buf[((j % bufLen) + bufLen) % bufLen];
+        const b = buf[(((j + 1) % bufLen) + bufLen) % bufLen];
+        const wet = a * (1 - f) + b * f;
+        buf[idx] = src + wet * 0.45;
+        out[c][i] += wet * mix;
+        idx = (idx + 1) % bufLen;
+      }
+    }
+  }
+  if (fx.phaser > 0.02) {
+    const mix = fx.phaser * 0.5;
+    for (let c = 0; c < 2; c++) {
+      const stages = Array.from({ length: 4 }, () => ({ x1: 0, y1: 0 }));
+      for (let i = 0; i < total; i++) {
+        const src = i < frames ? dry[c][i] : 0;
+        const freq = 700 + 550 * Math.sin(2 * Math.PI * 0.45 * (i / sr) + c * 1.1);
+        const k = Math.tan(Math.PI * Math.min(freq, sr * 0.42) / sr);
+        const a = (k - 1) / (k + 1);
+        let v = src;
+        for (const st of stages) {
+          const y = a * v + st.x1 - a * st.y1;
+          st.x1 = v; st.y1 = y; v = y;
+        }
+        out[c][i] += v * mix;
+      }
+    }
+  }
+  if (fx.tremolo > 0.02) {
+    const depth = fx.tremolo * 0.72;
+    const comp = 1 / (1 - depth * 0.35);
+    for (let i = 0; i < total; i++) {
+      const lfo = 0.5 + 0.5 * Math.sin(2 * Math.PI * 6 * (i / sr));
+      const gain = (1 - depth * lfo) * comp;
+      out[0][i] *= gain; out[1][i] *= gain;
+    }
+  }
+  // Larghezza M/S: 0,5 = identica, tetto lato +3,5 dB, mono compatibile.
+  if (Math.abs(fx.width - 0.5) > 0.02) {
+    const sideGain = 0.35 + 1.3 * fx.width;
+    const comp = 1 / (0.75 + 0.25 * sideGain);
+    for (let i = 0; i < total; i++) {
+      const mid = (out[0][i] + out[1][i]) / 2;
+      const side = ((out[0][i] - out[1][i]) / 2) * sideGain;
+      out[0][i] = (mid + side) * comp;
+      out[1][i] = (mid - side) * comp;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Processamento di una clip vocale                                    */
 /* ------------------------------------------------------------------ */
 
@@ -1441,6 +1873,86 @@ export function processVoiceClip(args: {
       p.doublerMix = clamp01(base.doublerMix * (0.25 + 1.5 * (m.width ?? 0.5)));
     }
   }
+  // Plugin effetti 2.5: solo se toccato/preset esplicito sulla traccia.
+  // Default sicuri = identità sulla catena (throw/EQ/comp/de-esser/
+  // gate/larghezza 0,5 neutri, creativi spenti). Un plugin alzato oltre
+  // metà riaccende il suo stadio anche con la spunta globale spenta,
+  // come gli slider manuali; abbassarlo lo spegne davvero.
+  const fxExplicit = !!m?.fx;
+  const fx = normalizePluginFx(m?.fx);
+  if (fxExplicit) {
+    const scaleStage = (current: number, baseVal: number, v: number) =>
+      clamp01(current > 0.001 ? current * v * 2 : v > 0.55 ? baseVal * (v * 2 - 0.6) : 0);
+    p.delayMix = scaleStage(p.delayMix, base.delayMix, fx.throw);
+    p.reverbMix = scaleStage(p.reverbMix, base.reverbMix, fx.throw);
+    // Doubler lead di base quasi nullo: sopra metà deve sentirsi davvero
+    // (tetto 0,32 parallelo, centro secco intatto).
+    p.doublerMix = fx.doubler <= 0.5 ? p.doublerMix * fx.doubler * 2
+      : clamp01(Math.max(p.doublerMix, 0.02 + (fx.doubler - 0.5) * 0.6));
+    p.deesserAmount = scaleStage(p.deesserAmount, base.deesserAmount, fx.deesser);
+    const eqF = fx.eq * 2;
+    p.lowShelfDb *= eqF; p.mudCutDb *= eqF; p.presenceDb *= eqF; p.airDb *= eqF;
+    if (fx.eq > 0.55 && Math.abs(p.presenceDb) < 0.01) {
+      p.presenceDb = base.presenceDb * eqF; p.airDb = base.airDb * eqF;
+      p.mudCutDb = base.mudCutDb * eqF; p.lowShelfDb = base.lowShelfDb * eqF;
+    }
+    p.compRatio = Math.min(8, 1 + (Math.max(p.compRatio, fx.compressor > 0.55 ? base.compRatio : 1) - 1) * fx.compressor * 2);
+    p.compMakeupDb = Math.min(6, Math.max(p.compMakeupDb, fx.compressor > 0.55 ? base.compMakeupDb : 0) * fx.compressor * 2);
+    if (p.gateRangeDb > 0 || fx.gate > 0.55)
+      p.gateRangeDb = Math.min(24, base.gateRangeDb * fx.gate * 2);
+    if (fx.gate < 0.05) p.gateRangeDb = 0;
+    // Compressore professionale touch: 0,5 = valori di catena invariati.
+    p.compThresholdDb += (fx.compThreshold - 0.5) * -24 + (fx.compRatio - 0.5) * -14;
+    // Presenza/aria professionali: salendo, de-esser di guardia sale con
+    // loro, così niente sibilanti dure. Saturazione pro compensata.
+    p.presenceDb += (fx.presence - 0.5) * 7;
+    p.airDb += (fx.air - 0.5) * 9;
+    if (Math.abs(fx.air - 0.5) > 0.02) p.airFreqHz = 8000;
+    const harshGuard = Math.max(0, fx.presence - 0.5) + Math.max(0, fx.air - 0.5);
+    if (harshGuard > 0) p.deesserAmount = clamp01(p.deesserAmount + harshGuard * 0.55);
+    if (fx.satPro > 0.02) p.saturation = clamp01(p.saturation + fx.satPro * 0.55);
+    p.compRatio = Math.min(12, Math.max(1, 1 + (p.compRatio - 1) * (0.15 + fx.compRatio * 2.7)));
+    p.compAttackMs = Math.min(120, Math.max(0.5, p.compAttackMs * (0.2 + fx.compAttack * 2.4)));
+    p.compReleaseMs = Math.min(900, Math.max(30, p.compReleaseMs * (0.25 + fx.compRelease * 2.2)));
+    // Delay professionali a tempo BPM: tipo scelto, throw nei vuoti.
+    const delayTypes = [
+      { div: 0.75, fb: 1, lp: 4200 },   // ottavo puntato
+      { div: 1, fb: 0.9, lp: 3800 },    // quarto
+      { div: 0.5, fb: 0.8, lp: 4600 },  // ottavo
+      { div: 0.25, fb: 0.7, lp: 5200 }, // sedicesimo
+      { div: 0.125, fb: 0.25, lp: 3000 }, // slapback
+      { div: 1.5, fb: 1.25, lp: 3400 }, // ping-pong lungo
+    ];
+    const dt = delayTypes[Math.min(delayTypes.length - 1, Math.round(fx.delayType * (delayTypes.length - 1)))];
+    p.delayDivisionBeats = dt.div;
+    p.delayFeedback = Math.min(0.62, p.delayFeedback * dt.fb);
+    p.delayLowpassHz = dt.lp;
+    // Riverberi professionali: stanza, plate, hall, cattedrale, spring.
+    const reverbTypes = [
+      { decay: 1, predelay: 1, damp: 0.45, mix: 1 },
+      { decay: 1.5, predelay: 0.4, damp: 0.25, mix: 1.1 },
+      { decay: 2.2, predelay: 1.6, damp: 0.5, mix: 1.05 },
+      { decay: 3.4, predelay: 2.2, damp: 0.62, mix: 0.95 },
+      { decay: 0.7, predelay: 0.2, damp: 0.3, mix: 0.9 },
+    ];
+    const rt = reverbTypes[Math.min(reverbTypes.length - 1, Math.round(fx.reverbType * (reverbTypes.length - 1)))];
+    p.reverbDecaySec = Math.min(6, p.reverbDecaySec * rt.decay);
+    p.reverbPredelayMs *= rt.predelay;
+    p.reverbDamping = rt.damp;
+    p.reverbMix = clamp01(p.reverbMix * rt.mix);
+  }
+  const fxCreativeActive = fxExplicit && (
+    fx.backverb > 0.02 || fx.stutter > 0.02 || fx.chorus > 0.02
+    || fx.distortion > 0.02 || fx.radio > 0.02 || fx.octave > 0.02
+    || Math.abs(fx.pitch - 0.5) > 0.01 || Math.abs(fx.formant - 0.5) > 0.02
+    || Math.abs(fx.width - 0.5) > 0.02
+    || fx.vocoder > 0.02 || fx.flanger > 0.02 || fx.phaser > 0.02
+    || fx.tremolo > 0.02 || fx.reverse > 0.02 || fx.halfSpeed > 0.02
+    || fx.cleanNoise > 0.02 || fx.cleanBreath > 0.02 || fx.cleanSibilant > 0.02
+    || ['eqLow','eqLowMid','eqMid','eqHighMid','eqHigh'].some(k => Math.abs(fx[k as keyof PluginFx] - 0.5) > 0.02)
+    || (m?.noteEdits?.length ?? 0) > 0
+    || fx.harmThird > 0.02 || fx.harmFifth > 0.02 || fx.harmOctaveUp > 0.02 || fx.harmBelow > 0.02
+    || Math.abs(fx.presence - 0.5) > 0.02 || Math.abs(fx.air - 0.5) > 0.02 || fx.satPro > 0.02);
   // Gain staging sul livello ATTIVO (top finestre, non RMS con silenzi):
   // ogni tipo traccia arriva alla catena al suo target — lead davanti
   // a -19 dB attivi, doppie -7 sotto, sporche -6, armonie -7,5 — così
@@ -1472,13 +1984,15 @@ export function processVoiceClip(args: {
     || Math.abs(p.lowShelfDb) > 0.01 || Math.abs(p.mudCutDb) > 0.01
     || Math.abs(p.presenceDb) > 0.01 || Math.abs(p.airDb) > 0.01
     || p.compRatio > 1.01 || p.saturation > 0.01 || p.doublerMix > 0.01
-    || p.delayMix > 0.01 || p.reverbMix > 0.01 || Math.abs(p.gainDb) > 0.01;
+    || p.delayMix > 0.01 || p.reverbMix > 0.01 || Math.abs(p.gainDb) > 0.01
+    || fxCreativeActive;
   if (!chainActive) {
     const [l, r] = stereoOf(tuned.pcm, frames);
     return { pcm: { sampleRate: sr, channels: [l, r] }, tail: 0, analysis: tuned.analysis };
   }
   const delaySec = (60 / Math.max(1, bpm)) * p.delayDivisionBeats;
-  const hasSpace = p.delayMix > 0.01 || p.reverbMix > 0.01;
+  const hasSpace = p.delayMix > 0.01 || p.reverbMix > 0.01
+    || (fxExplicit && (fx.chorus > 0.02 || fx.stutter > 0.02));
   const tail = hasSpace
     ? clamp(Math.max(p.reverbDecaySec * 0.55, delaySec * (1 + p.delayFeedback * 3))
       * (0.45 + settings.space), 0.25, 2)
@@ -1513,6 +2027,7 @@ export function processVoiceClip(args: {
   const gain = dbToLin(p.gainDb - stagingGainDb);
   if (gain !== 1) for (const c of dry) for (let i = 0; i < c.length; i++) c[i] *= gain;
 
+  if (fxCreativeActive) applyPluginCreative(dry, dry, frames, sr, bpm, fx, m?.noteEdits ?? []);
   const out: [Float32Array, Float32Array] = [new Float32Array(totalFrames), new Float32Array(totalFrames)];
   out[0].set(dry[0]); out[1].set(dry[1]);
 
@@ -1544,7 +2059,8 @@ export function processVoiceClip(args: {
     const refDb = sorted.length ? sorted[Math.floor(sorted.length * 0.85)] : -30;
     const thrDb = Math.max(-54, refDb - 22);
     const active = Array.from(winDb, v => v >= thrDb);
-    const floor = (manualTouched('delay', m?.delay) || manualTouched('reverb', m?.reverb)) ? 0.3
+    const floor = (manualTouched('delay', m?.delay) || manualTouched('reverb', m?.reverb)
+      || (fxExplicit && fx.throw > 0.62)) ? 0.3
       : track.kind === 'Cori' ? 0.12 : 0;
     sendEnv.fill(floor);
     let w = 0;
@@ -1686,6 +2202,7 @@ export function processVoiceClip(args: {
     }
   }
 
+  if (fxCreativeActive) applyPluginParallel(dry, out, frames, sr, bpm, fx);
   return { pcm: { sampleRate: sr, channels: out }, tail, analysis: tuned.analysis };
 }
 
@@ -1854,8 +2371,8 @@ export function masterPcm(pcm: Pcm, settings: StudioSettings, inPlace = false): 
   // Glue leggera con detector HP (niente pumping da 808) e GR max 2,5 dB.
   applyCompressor(ch, sr, -16, 1 + 0.55 * mix, 30, 220, 8, 0.5 * mix, 2.5);
 
-  const targetLufs = lerp(-16.5, -14, mix);
-  const ceilingDb = -1.35; // margine per il true peak: risultato ≈ −1 dBTP
+  const targetLufs = lerp(-16.5, -14, mix) + (s.masterDrive - 0.5) * 4;
+  const ceilingDb = -1.35 + (s.masterCeiling - 0.5) * 1.6; // tetto limiter touch, anti-drop
   const current: Pcm = { sampleRate: sr, channels: ch };
   let afterM = measureLoudness(current);
   let totalGainDb = 0; let limiterGrDb = 0;
@@ -2343,7 +2860,7 @@ export function studioCacheKey(args: {
 }): string {
   const p = args.project;
   const payload = JSON.stringify({
-    v: 'zeno-studio-2.4.0-dsp',
+    v: 'zeno-studio-2.5.0-plugin-dsp',
     mode: args.mode, onlyTrackId: args.onlyTrackId ?? null,
     sourceIds: [...args.sourceIds].sort(),
     beatId: p.beatId, bpm: p.bpm, offset: p.offset, key: p.key, text: p.text, beatEdit: p.beatEdit ?? null,

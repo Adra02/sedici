@@ -10,7 +10,7 @@ const Studio = lazy(() => import('./Studio'));
 const Remix = lazy(() => import('./Remix'));
 import { APP_NAME, APP_TAGLINE } from './branding';
 import * as db from './db';
-import { installSessionFlush, loadSession, patchAppSession } from './session';
+import { installSessionFlush, loadSession, patchAppSession, patchStudioSession } from './session';
 import { consumeNotificationTarget, onNotificationTarget } from './background';
 import { startUpdateChecker, type UpdateController, type UpdateUiState } from './update';
 import './style.css';
@@ -26,7 +26,8 @@ function App() {
   const [openId, setOpen] = useState<string | undefined>(restored.app.openProjectId);
   const [msg, setMsg] = useState('');
   const [ok, setOk] = useState('');
-  const [tab, setTab] = useState<'beat' | 'progetti' | 'remix'>(() => new URLSearchParams(location.search).get('tab') === 'remix' ? 'remix' : restored.app.tab);
+  // 'beat' interno = home (tre scelte): nessuna tab Beat/Progetti visibile.
+  const [tab, setTab] = useState<'beat' | 'progetti' | 'remix'>(() => new URLSearchParams(location.search).get('tab') === 'remix' || restored.app.tab === 'remix' ? 'remix' : 'beat');
   const [beatQuery, setBeatQuery] = useState(restored.app.beatQuery);
   const [folder, setFolder] = useState(restored.app.folder);
   const [onlyFav, setOnlyFav] = useState(restored.app.onlyFav);
@@ -34,6 +35,7 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [busyAction, setBusyAction] = useState('');
+  const [pickerMode, setPickerMode] = useState<'scrivi' | 'registra' | undefined>();
   const [remixSharedId, setRemixSharedId] = useState<string>();
   const [autoBackups, setAutoBackups] = useState<Version[]>([]);
   const [shared, setShared] = useState<SharedChoice[]>([]);
@@ -78,8 +80,8 @@ function App() {
     document.addEventListener('visibilitychange', onVis); onVis();
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
-  const sessionRef = useRef({ tab, openId, beatQuery, folder, onlyFav, projectQuery });
-  sessionRef.current = { tab, openId, beatQuery, folder, onlyFav, projectQuery };
+  const sessionRef = useRef({ tab, openId, beatQuery, folder, onlyFav, projectQuery, pickerMode });
+  sessionRef.current = { tab, openId, beatQuery, folder, onlyFav, projectQuery, pickerMode };
   useEffect(() => {
     const save = () => patchAppSession({
       tab: sessionRef.current.tab, openProjectId: sessionRef.current.openId,
@@ -105,7 +107,8 @@ function App() {
     const applyTarget = (target?: { tab?: string; projectId?: string }) => {
       if (!target) return;
       if (target.projectId) setOpen(target.projectId);
-      else if (target.tab === 'beat' || target.tab === 'progetti' || target.tab === 'remix') { setOpen(undefined); setTab(target.tab); }
+      else if (target.tab === 'remix') { setOpen(undefined); setPickerMode(undefined); setTab('remix'); }
+      else if (target.tab === 'beat' || target.tab === 'progetti') { setOpen(undefined); setPickerMode(undefined); setTab('beat'); }
     };
     consumeNotificationTarget().then(applyTarget).catch(() => {});
     return onNotificationTarget(applyTarget);
@@ -117,6 +120,7 @@ function App() {
     const onPop = () => {
       history.pushState({ zeno: true }, '');
       if (sessionRef.current.openId) setOpen(undefined);
+      else if (sessionRef.current.pickerMode) setPickerMode(undefined);
       else if (sessionRef.current.tab !== 'beat') setTab('beat');
     };
     window.addEventListener('popstate', onPop);
@@ -139,7 +143,7 @@ function App() {
           return { meta, destination: suggested === 'chiedi' ? 'beat' as const : suggested };
         })];
       });
-      notice('Audio ricevuto in ZENO: scegli se è un beat o una demo pronta.');
+      notice('Audio ricevuto in ZENO: scegli se è un beat o una demo già fatta.');
     };
     const off = onSharedAudio(receive);
     getPendingSharedAudio().then(receive).catch(() => {});
@@ -173,7 +177,7 @@ function App() {
         } catch (e) { remaining.push(choice); fail(e); }
       }
       setShared(remaining);
-      if (remixFile) { setRemixSharedFile(remixFile); setTab('remix'); notice('Demo condivisa pronta in Demo pronta. Resta tra i ricevuti finché non la salvi come progetto o la ignori; eventuali altre demo restano in attesa.'); }
+      if (remixFile) { setRemixSharedFile(remixFile); setTab('remix'); notice('Demo condivisa pronta in Demo già fatta. Resta tra i ricevuti finché non la salvi come progetto o la ignori; eventuali altre demo restano in attesa.'); }
       else if (!remaining.length) notice('Audio condiviso importato in ZENO.');
       else fail(new Error('Alcuni file condivisi non sono stati importati: restano qui, non sono stati cancellati.'));
     } finally { setSharedBusy(false); }
@@ -223,9 +227,9 @@ function App() {
     else notice('Copia ripristinata, ma il beat non è più in libreria: ricollegalo dalla scheda Progetti.');
     } finally { setBusyAction(''); }
   }
-  async function upload(files: FileList | File[]): Promise<{added:number;duplicates:number;failed:string[]}> {
-    if (uploadBusy.current) { notice('Sto già importando audio: aspetta che finisca, non ho perso i file.'); return {added:0,duplicates:0,failed:[...files].map(f=>f.name)}; } uploadBusy.current=true;
-    const ctx = new AudioContext(); let added = 0; let duplicates=0; const failed:string[]=[]; const seen = new Set<string>();
+  async function upload(files: FileList | File[]): Promise<{added:number;duplicates:number;failed:string[];ids:string[]}> {
+    if (uploadBusy.current) { notice('Sto già importando audio: aspetta che finisca, non ho perso i file.'); return {added:0,duplicates:0,failed:[...files].map(f=>f.name),ids:[]}; } uploadBusy.current=true;
+    const ctx = new AudioContext(); let added = 0; let duplicates=0; const failed:string[]=[]; const ids:string[]=[]; const seen = new Set<string>();
     try {
       for (const f of files) {
         try {
@@ -234,7 +238,7 @@ function App() {
           const buf = await f.arrayBuffer();
           const id = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buf)), b => b.toString(16).padStart(2, '0')).join('');
           if (seen.has(id) || (await db.all<Beat>('beats')).some(b => b.id === id)) {
-            duplicates++; setMsg(`${f.name} è già in libreria.`); continue;
+            duplicates++; ids.push(id); setMsg(`${f.name} è già in libreria.`); continue;
           }
           seen.add(id);
           let a: AudioBuffer;
@@ -253,7 +257,7 @@ function App() {
             id, name: f.name || 'Beat senza nome', blob: f, duration: a.duration, peaks: peaks(x),
             favorite: false, folder: 'Senza cartella', tags: [], createdAt: Date.now(), ...estimateBpm(x, a.sampleRate),
           }));
-          added++;
+          added++; ids.push(id);
         } catch (e) {
           failed.push(f.name); setMsg(`Beat non aggiunto (${f.name}): ${(e as Error)?.message ?? e}`);
         }
@@ -267,9 +271,9 @@ function App() {
     ].filter(Boolean).join(' · ');
     if (summary) notice(summary + '.');
     if (failed.length) fail(new Error(`Non importati: ${failed.join(', ')}`));
-    return {added,duplicates,failed};
+    return {added,duplicates,failed,ids};
   }
-  async function create(b: Beat) {
+  async function create(b: Beat, openTab?: 'scrivi' | 'registra') {
     if (busyAction) return; setBusyAction('create');
     try {
     const now = Date.now();
@@ -278,8 +282,36 @@ function App() {
       text: '[Strofa]\n', material: emptyMaterial(), tracks: defaultTracks(), beatVolume: 0.9, beatPan: 0, studio: defaultStudioSettings(), attacks: defaultAttacks(),
       createdAt: now, updatedAt: now,
     };
-    await db.put(p); await load(); setOpen(p.id);
+    await db.put(p); await load();
+    // Home 2.5: lo Studio legge la sessione al mount e parte dritto
+    // da Blocco note (scrivi) o Registra, come scelto in home.
+    if (openTab) patchStudioSession(p.id, { tab: openTab, scrollY: 0 });
+    setOpen(p.id);
     } finally { setBusyAction(''); }
+  }
+  // Apertura da home (Blocco note / Registra ora): progetto recente o
+  // beat scelto -> crea/apri e atterra nella sezione scelta.
+  function openProjectIn(p: Project, mode: 'scrivi' | 'registra') {
+    patchStudioSession(p.id, { tab: mode, scrollY: 0 });
+    setPickerMode(undefined);
+    setOpen(p.id);
+  }
+  async function openOnBeat(b: Beat, mode: 'scrivi' | 'registra') {
+    const existing = projects.filter(p => p.beatId === b.id)
+      .sort((a, z) => z.updatedAt - a.updatedAt)[0];
+    if (existing) openProjectIn(existing, mode);
+    else { setPickerMode(undefined); await create(b, mode); }
+  }
+  // Nessun beat (o beat nuovo dal selettore): carica il beat e parti
+  // subito nella sezione scelta, sul progetto di quel beat.
+  async function uploadAndOpen(files: FileList | File[], mode: 'scrivi' | 'registra') {
+    const result = await upload(files);
+    const id = result.ids[0];
+    if (!id) return;
+    const fresh = (await db.all<Beat>('beats'))
+      .filter(b => b && typeof b === 'object' && b.blob instanceof Blob)
+      .map(normalizeBeat).find(b => b.id === id);
+    if (fresh) await openOnBeat(fresh, mode);
   }
   async function saveBeat(b: Beat) { await db.putIn('beats', b); setBeats(bs => bs.map(x => x.id === b.id ? b : x)); }
   async function deleteProjectData(p: Project) {
@@ -346,10 +378,7 @@ function App() {
   useEffect(()=>{ if(!folders.includes(folder)) setFolder('Tutte'); },[beats.length]);
   const shownBeats = filterBeats(beats, beatQuery, folder, onlyFav);
   const shownProjects = filterProjects(projects, projectQuery);
-  const lastProject = [...projects].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  const lastBeat = lastProject && beats.find(b => b.id === lastProject.beatId);
-  const lastFullBackupAt = Number(localStorage.getItem('zeno-last-full-backup-at') ?? 0) || undefined;
-  const reminder = backupReminder(lastFullBackupAt, Date.now(), projects.some(p => p.tracks.some(t => t.clips.length)));
+  const recentProjects = [...projects].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5);
 
   return <main>
     <div className="toast-stack" aria-live="polite">
@@ -388,11 +417,83 @@ function App() {
             <div className="brand-mark" aria-hidden="true"><svg viewBox="0 0 500 500" role="img"><defs><linearGradient id="zeno-silver" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#ffffff"/><stop offset=".38" stopColor="#d7dae0"/><stop offset=".62" stopColor="#8f96a3"/><stop offset="1" stopColor="#f4f5f7"/></linearGradient><linearGradient id="zeno-lime" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#b7ff2e"/><stop offset="1" stopColor="#42ff9e"/></linearGradient></defs><rect width="500" height="500" rx="112" fill="#07080a"/><path d="M118 118 H392 L392 176 L205 338 H392 V392 H108 V334 L295 172 H118 Z" fill="url(#zeno-silver)"/><path d="M92 255 H176 L198 214 L226 300 L252 255 H408" fill="none" stroke="#050505" strokeWidth="24" strokeLinecap="round" strokeLinejoin="round"/><path d="M92 255 H176 L198 214 L226 300 L252 255 H408" fill="none" stroke="url(#zeno-lime)" strokeWidth="11" strokeLinecap="round" strokeLinejoin="round"/><circle cx="408" cy="255" r="10" fill="#b7ff2e"/></svg></div>
             <div><p className="eyebrow">{APP_TAGLINE}</p><h1>{APP_NAME}</h1></div>
           </div>
-          {lastProject && lastBeat && <button className="last-project" onClick={() => setOpen(lastProject.id)}>
-            <span><small>Continua da dove eri</small><strong>{lastProject.title}</strong><small>{lastBeat.name} · {lastProject.bpm} BPM</small></span><b>Apri →</b>
-          </button>}
-          {reminder.due && <div className="backup-reminder" role="status"><span>{reminder.message}</span>{lastProject && <button onClick={()=>{setOpen(lastProject.id);notice('Apri Strumenti → Versioni / export → Backup completo.');}}>Apri progetto per backup</button>}</div>}
         </header>
+        {tab !== 'remix' && !pickerMode && <section className="home-choices" aria-label="Cosa vuoi fare">
+          {([
+            ['scrivi', '✎', 'Blocco note + rimario', 'Scrivi sul beat, rime sempre a portata', 'Carica un beat e scrivi con il rimario'],
+            ['registra', '●', 'Registra ora', 'Scegli un beat e parti subito in Registra', 'Carica un beat e parti subito in Registra'],
+          ] as const).map(([mode, icon, title, withBeats, noBeats]) => loading
+            ? <button key={mode} className={`home-choice ${mode}`} disabled>
+                <span aria-hidden="true">{icon}</span><strong>{title}</strong>
+                <small>Carico la tua libreria locale…</small>
+              </button>
+            : beats.length
+            ? <button key={mode} className={`home-choice ${mode}`} disabled={!!busyAction}
+                onClick={() => setPickerMode(mode)}>
+                <span aria-hidden="true">{icon}</span><strong>{title}</strong>
+                <small>{withBeats}</small>
+              </button>
+            : <label key={mode} className={`home-choice ${mode}`}>
+                <span aria-hidden="true">{icon}</span><strong>{title}</strong>
+                <small>{noBeats}</small>
+                <input type="file" accept="audio/*,.flac,.m4a"
+                  onChange={e => { if (e.target.files?.length) uploadAndOpen(e.target.files, mode).catch(fail); e.target.value = ''; }} />
+              </label>)}
+          <button className="home-choice demo" onClick={() => { setPickerMode(undefined); setTab('remix'); }}>
+            <span aria-hidden="true">✦</span><strong>Demo già fatta</strong>
+            <small>Separazione automatica voce/beat, pulizia, mix e master</small>
+          </button>
+        </section>}
+        {tab !== 'remix' && pickerMode && <section className="entry-picker"
+          aria-label={pickerMode === 'registra' ? 'Registra ora' : 'Blocco note + rimario'}>
+          <button className="back-home" onClick={() => setPickerMode(undefined)}>← Home</button>
+          <p className="eyebrow">{pickerMode === 'registra' ? 'Registra ora' : 'Blocco note + rimario'}</p>
+          <h2>{pickerMode === 'registra' ? 'Registra ora' : 'Blocco note + rimario'}</h2>
+          {!!recentProjects.length && <>
+            <h3>Progetti recenti</h3>
+            <div className="record-beats">
+              {recentProjects.map(pr => {
+                const b = beats.find(x => x.id === pr.beatId);
+                return <div key={pr.id} className="recent-project">
+                  <button className="record-beat" disabled={!b || !!busyAction}
+                    onClick={() => openProjectIn(pr, pickerMode)}>
+                    <span className="min0"><strong className="wrap">{pr.title || 'Senza titolo'}</strong>
+                      <small>{b ? `${b.name} · ${pr.bpm} BPM` : 'Beat mancante: ricollegalo qui sotto'} · {new Date(pr.updatedAt).toLocaleDateString('it-IT')}</small></span>
+                    <b>{b ? (pickerMode === 'registra' ? 'Apri in Registra' : 'Apri nel Blocco note') : 'Beat mancante'} →</b>
+                  </button>
+                  {!b && !!beats.length && <label className="relink-beat">Ricollega beat
+                    <select defaultValue="" aria-label={`Ricollega beat a ${pr.title}`}
+                      onChange={e => {
+                        const beatId = e.target.value; if (!beatId) return;
+                        db.put({ ...pr, beatId, updatedAt: Date.now() }).then(load)
+                          .then(() => notice('Beat ricollegato: ora puoi aprire il progetto.')).catch(fail);
+                      }}>
+                      <option value="">Scegli un beat…</option>
+                      {beats.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+                    </select></label>}
+                </div>;
+              })}
+            </div>
+          </>}
+          <h3>Scegli il beat</h3>
+          <p className="hint">Se su quel beat hai già un progetto lo riapro, altrimenti ne creo uno nuovo: arrivi dritto in {pickerMode === 'registra' ? 'Registra' : 'Blocco note'}.</p>
+          <div className="record-beats">
+            {[...beats].sort((a, z) => Number(z.favorite) - Number(a.favorite) || z.createdAt - a.createdAt).map(b => {
+              const existing = projects.filter(pr => pr.beatId === b.id)
+                .sort((a, z) => z.updatedAt - a.updatedAt)[0];
+              return <button key={b.id} className="record-beat" disabled={!!busyAction}
+                onClick={() => openOnBeat(b, pickerMode).catch(fail)}>
+                <span className="min0"><strong className="wrap">{b.name}</strong>
+                  <small>{b.bpm} BPM stimati · {fmt(b.duration)}</small></span>
+                <b>{existing ? `Apri progetto · ${existing.title}` : 'Nuovo progetto'} →</b>
+              </button>;
+            })}
+          </div>
+          <label className="upload-btn record-upload">+ Carica un altro beat e {pickerMode === 'registra' ? 'registra' : 'scrivi'}
+            <input type="file" accept="audio/*,.flac,.m4a"
+              onChange={e => { if (e.target.files?.length) uploadAndOpen(e.target.files, pickerMode).catch(fail); e.target.value = ''; }} />
+          </label>
+        </section>}
         {!!shared.length && <section className="shared-import" aria-label="Audio condiviso in ZENO">
           <div className="row spread"><div><p className="eyebrow">Ricevuto da un’altra app</p><h2>Dove lo metto?</h2></div>
             <button disabled={sharedBusy} onClick={() => {
@@ -402,130 +503,22 @@ function App() {
           {shared.map((choice, i) => <div className="shared-row" key={choice.meta.id}>
             <div className="min0"><strong className="wrap">{choice.meta.name}</strong><small>{(choice.meta.size / 1024 / 1024).toFixed(1)} MB · copia locale, originale intatto</small></div>
             <div className="segmented shared-destination" role="group" aria-label={`Destinazione ${choice.meta.name}`}>
-              {([['beat', 'Beat'], ['remix', 'Demo pronta'], ['ignora', 'Ignora']] as const).map(([value, label]) =>
+              {([['beat', 'Per registrare/scrivere'], ['remix', 'Demo già fatta'], ['ignora', 'Ignora']] as const).map(([value, label]) =>
                 <button key={value} className={choice.destination === value ? 'on' : ''} disabled={sharedBusy}
                   onClick={() => setShared(list => list.map((x, j) => j === i ? { ...x, destination: value } : x))}>{label}</button>)}
             </div>
           </div>)}
           <button className="primary wide" disabled={sharedBusy} onClick={() => confirmShared().catch(fail)}>
             {sharedBusy ? 'Copio in ZENO…' : 'Importa in ZENO'}</button>
-          <small>Se scegli Demo pronta per più file, elaboro il primo e gli altri restano in attesa qui: niente viene trasformato in beat senza che tu lo scelga.</small>
+          <small>Se scegli Demo già fatta per più file, elaboro il primo e gli altri restano in attesa qui: niente viene trasformato in beat senza che tu lo scelga.</small>
         </section>}
-        {tab === 'beat' && <section className="demo-home" aria-label="Demo pronta">
-          <p className="eyebrow">Hai già una demo?</p>
-          <h2>Demo pronta</h2>
-          <p>Metti la demo completa: separazione, pulizia, Auto-Tune solo sulla voce, doppie, sporche, armonie, mix e master. Poi ascolti A/B ed esporti.</p>
-          <button className="primary" onClick={() => setTab('remix')}>Vai a Demo pronta</button>
-        </section>}
-        <nav className="home-tabs" aria-label="Sezioni">
-          <button aria-pressed={tab === 'beat'} className={tab === 'beat' ? 'on' : ''} onClick={() => setTab('beat')}><span aria-hidden="true">♪</span> Beat</button>
-          <button aria-pressed={tab === 'progetti'} className={tab === 'progetti' ? 'on' : ''} onClick={() => setTab('progetti')}><span aria-hidden="true">✎</span> Progetti</button>
-          <button aria-pressed={tab === 'remix'} className={tab === 'remix' ? 'on' : ''} onClick={() => setTab('remix')}><span aria-hidden="true">✦</span> Demo pronta</button>
-        </nav>
-        {loading && <p className="empty">{openId ? 'Riapro esattamente il tuo progetto…' : tab === 'remix' ? 'Riapro Demo pronta dove eri…' : 'Carico la tua libreria locale…'}</p>}
+        {tab === 'remix' && <button className="back-home" onClick={() => setTab('beat')}>← Home</button>}
+        {loading && <p className="empty">{openId ? 'Riapro esattamente il tuo progetto…' : tab === 'remix' ? 'Riapro Demo già fatta dove eri…' : 'Carico la tua libreria locale…'}</p>}
         {!loading && loadError && <div className="empty" role="alert"><strong>Non riesco a leggere la libreria locale.</strong>
           <p>{loadError}</p><button className="primary" onClick={() => { setLoading(true); load().catch(e => { setLoading(false); setLoadError((e as Error)?.message ?? String(e)); fail(e); }); }}>Riprova</button></div>}
-        <div id="home-content" />
-
-        {!loading && tab === 'beat' && <>
-          <label className="upload"><span>+ Carica i tuoi beat</span>
-            <small>Puoi sceglierne più di uno. Restano sul dispositivo, mai online.</small>
-            <input type="file" accept="audio/*,.flac,.m4a" multiple
-              onChange={e => { if (e.target.files) upload(e.target.files).catch(fail); e.target.value = ''; }} />
-          </label>
-          {!!beats.length && <div className="filters">
-            <input className="grow" aria-label="Cerca beat" placeholder="Cerca beat…" value={beatQuery} onChange={e => setBeatQuery(e.target.value)} />
-            <select aria-label="Cartella" value={folder} onChange={e => setFolder(e.target.value)}>{folders.map(f => <option key={f}>{f}</option>)}</select>
-            <label className="check"><input type="checkbox" checked={onlyFav} onChange={e => setOnlyFav(e.target.checked)} /> Preferiti</label>
-          </div>}
-          {!beats.length && <div className="empty big-empty"><strong>Parti dal beat</strong><p>Carica il primo beat dalla tua libreria. Il progetto nasce sempre dalla base, così strofa e ritornello hanno subito il loro tempo.</p></div>}
-          {!!beats.length && !shownBeats.length && <p className="empty">Nessun beat con questi filtri.</p>}
-          <div className="cards">{shownBeats.map(b => {
-            const linked = projects.filter(p => p.beatId === b.id).length;
-            return <article className="item-card" key={b.id}>
-              <div className="row spread">
-                <div className="min0"><strong className="wrap">{b.name}</strong>
-                  <small>{b.bpm} BPM stimati · {fmt(b.duration)} · {linked} progett{linked === 1 ? 'o' : 'i'} · {b.folder}</small></div>
-                <button className={b.favorite ? 'fav on' : 'fav'} aria-label={b.favorite ? 'Togli dai preferiti' : 'Aggiungi ai preferiti'}
-                  aria-pressed={b.favorite} onClick={() => saveBeat({ ...b, favorite: !b.favorite }).catch(fail)}>{b.favorite ? '★' : '☆'}</button>
-              </div>
-              <svg className="mini-wave" viewBox="0 0 240 44" preserveAspectRatio="none" aria-hidden="true">
-                {b.peaks.map((v, i) => <rect key={i} x={i} y={22 - v * 20} width=".72" height={Math.max(1, v * 40)} />)}
-              </svg>
-              <button className="primary wide" disabled={!!busyAction} onClick={() => create(b).catch(fail)}>{busyAction === 'create' ? 'Creo progetto…' : 'Nuovo progetto su questo beat'}</button>
-              <details className="beat-details"><summary>Nome, cartella, tag ed eliminazione</summary>
-                <div className="settings-grid">
-                  <label>Nome beat<input defaultValue={b.name} key={`n-${b.id}-${b.name}`}
-                    onBlur={e => { const v = e.target.value.trim(); if (v && v !== b.name) saveBeat({ ...b, name: v }).catch(fail); }} /></label>
-                  <label>Cartella<input defaultValue={b.folder} list="cartelle" key={`f-${b.id}-${b.folder}`}
-                    onBlur={e => { const v = e.target.value.trim() || 'Senza cartella'; if (v !== b.folder) saveBeat({ ...b, folder: v }).catch(fail); }} /></label>
-                  <label>Tag separati da virgola<input defaultValue={b.tags.join(', ')} key={`t-${b.id}-${b.tags.join(',')}`} placeholder="trap, dark, 140"
-                    onBlur={e => saveBeat({ ...b, tags: e.target.value.split(',').map(t => t.trim()).filter(Boolean) }).catch(fail)} /></label>
-                </div>
-                <button className="danger-ghost" onClick={() => deleteBeat(b).catch(fail)}>Elimina beat</button>
-              </details>
-            </article>;
-          })}</div>
-          <datalist id="cartelle">{folders.filter(f => f !== 'Tutte').map(f => <option key={f} value={f} />)}</datalist>
-        </>}
-        {!loading && tab === 'progetti' && <>
-          <div className="filters">
-            <input className="grow" aria-label="Cerca progetti" placeholder="Cerca progetto…" value={projectQuery} onChange={e => setProjectQuery(e.target.value)} />
-            <label className="upload-btn">Importa backup<input type="file" accept=".json,.zeno.json,.sedici.json,application/json"
-              onChange={e => { const f = e.target.files?.[0]; if (f) importBackupFile(f).catch(fail); e.target.value = ''; }} /></label>
-          </div>
-          {!projects.length && <div className="empty big-empty"><strong>Nessun progetto ancora</strong><p>Scegli un beat dalla scheda Beat: testo e tracce vocali nasceranno già sul tempo giusto.</p></div>}
-          {!!projects.length && !shownProjects.length && <p className="empty">Nessun progetto con questa ricerca.</p>}
-          {!!autoBackups.length && <details className="auto-backups"><summary>Backup automatici locali ({autoBackups.length})</summary>
-            <p className="hint">Snapshot sul telefono, massimo 5 per progetto. Il ripristino crea una copia e non sovrascrive il progetto attuale. Non è un backup cloud.</p>
-            {autoBackups.slice(0, 12).map(record => <div className="row spread" key={record.id}>
-              <span><strong>{record.data.title}</strong><small>{new Date(record.at).toLocaleString('it-IT')}</small></span>
-              <button disabled={!!busyAction} onClick={() => restoreAutoBackup(record).catch(fail)}>{busyAction === 'restore' ? 'Ripristino…' : 'Ripristina come copia'}</button>
-            </div>)}
-          </details>}
-          <div className="cards">{shownProjects.map(p => {
-            const b = beats.find(x => x.id === p.beatId);
-            const parsed = parseLyrics(p.text);
-            const clips = p.tracks.reduce((n, t) => n + t.clips.length, 0);
-            return <article className="item-card" key={p.id}>
-              <strong className="wrap project-name">{p.title || 'Senza titolo'}</strong>
-              <small>{b ? b.name : 'Beat mancante'} · {p.bpm} BPM{p.key ? ` · ${p.key}` : ''}</small>
-              <div className="project-meta"><span>{parsed.bars} barre</span><span>{parsed.groups.length} gruppi</span><span>{clips} clip vocali</span>
-                <span>{new Date(p.updatedAt).toLocaleDateString('it-IT')}</span></div>
-              {!b && <div className="missing-beat" role="alert">
-                <strong>Beat mancante:</strong> il progetto e il testo sono salvi, ma per aprirlo ricollega un beat dalla libreria.
-                {!!beats.length && <label>Ricollega beat
-                  <select defaultValue="" aria-label={`Ricollega beat a ${p.title}`}
-                    onChange={e => {
-                      const beatId = e.target.value; if (!beatId) return;
-                      db.put({ ...p, beatId, updatedAt: Date.now() }).then(load)
-                        .then(() => notice('Beat ricollegato: ora puoi aprire il progetto.')).catch(fail);
-                    }}>
-                    <option value="">Scegli un beat…</option>
-                    {beats.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
-                  </select></label>}
-                <button onClick={() => {
-                  const blob = new Blob([`${p.title}\n\n${p.text}`], { type: 'text/plain;charset=utf-8' });
-                  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-                  a.download = `${p.title || 'progetto'}.txt`; a.click();
-                  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-                }}>Esporta testo</button>
-              </div>}
-              <div className="row">
-                <button className="primary grow" disabled={!b} onClick={() => setOpen(p.id)}>{b ? 'Apri progetto' : 'Apri progetto (beat mancante)'}</button>
-                <button disabled={!!busyAction} onClick={() => duplicate(p).catch(fail)}>{busyAction === 'duplicate' ? 'Duplico…' : 'Duplica'}</button>
-                <button className="danger-ghost" onClick={() => {
-                  if (!confirm(`Eliminare «${p.title}», versioni e registrazioni? Il beat resta in libreria.`)) return;
-                  deleteProjectData(p).then(load).then(() => notice('Progetto eliminato.')).catch(fail);
-                }}>Elimina</button>
-              </div>
-            </article>;
-          })}</div>
-        </>}
-        <footer className="hint center">Attiva in background · stato sempre salvato · audio mai online</footer>
       </>}
     {remixMounted && <div hidden={!!openId || tab !== 'remix'} aria-hidden={!!openId || tab !== 'remix'}>
-      <Suspense fallback={<p className="empty">Apro Demo pronta…</p>}><Remix fail={fail} notice={notice} initialFile={remixSharedFile}
+      <Suspense fallback={<p className="empty">Apro Demo già fatta…</p>}><Remix fail={fail} notice={notice} initialFile={remixSharedFile}
         onProjectSaved={async () => {
           if (remixSharedId) {
             await clearSharedAudio(remixSharedId).catch(() => {});
