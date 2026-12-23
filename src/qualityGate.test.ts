@@ -38,8 +38,14 @@ describe('gate severi produzione', () => {
   });
   it('routing stem mischiato/bleed severo', () => {
     expect(stemRoute({ correlation: 0.1, reconstructionError: 0.05 }).route).toBe('pulito');
-    expect(stemRoute({ correlation: 0.55 }).blocked).toContain('doppie continue');
+    expect(stemRoute({ correlation: 0.55 }).blocked).toContain('armonie');
+    expect(stemRoute({ correlation: 0.55 }).blocked).not.toContain('doppie');
     expect(stemRoute({ correlation: 0.9 }).route).toBe('bleed-severo');
+    expect(stemRoute({ correlation: 0.9 }).blocked).not.toContain('sporche generate');
+    expect(stemRoute({
+      correlation: 0.1, reconstructionError: 0.05, vocalEnergyRatio: 0.4,
+      warnings: ['Separazione coerente. Resta possibile un po’ di bleed: gli stem non sono quelli originali dello studio.'],
+    }).route).toBe('pulito');
   });
   it('placement fine frase e fase mono', () => {
     expect(placementGate({ phraseEnd: 1, nextPhraseStart: 1.5, duration: 3 }).throwAllowed).toBe(true);

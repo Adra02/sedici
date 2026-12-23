@@ -2,6 +2,7 @@ import fs from 'node:fs'; import path from 'node:path'; import crypto from 'node
 import { spawn } from 'node:child_process';
 import { get, list, put, del } from '@vercel/blob';
 const jobId=process.argv[2]||process.env.JOB_ID;
+const pythonBin=process.env.ZENO_PYTHON||'python3';
 if(!jobId) throw new Error('job_id mancante');
 const dir=fs.mkdtempSync('/tmp/zeno-job-');
 const secret=process.env.ZENO_WORKER_SECRET||'';
@@ -46,13 +47,13 @@ try{
   const separate=state.settings?.production?.separate!==false;
   if(separate){
     const model=process.env.ZENO_MDX_MODEL||path.join(process.cwd(),'models/UVR-MDX-NET-Voc_FT.onnx');
-    await run('python3',['online/worker/separate.py',path.join(dir,'original.wav'),model,path.join(dir,'vocals.wav'),path.join(dir,'beat.wav'),'--quality',state.settings?.quality==='rapida'?'rapida':'professionale']);
+    await run(pythonBin,['online/worker/separate.py',path.join(dir,'original.wav'),model,path.join(dir,'vocals.wav'),path.join(dir,'beat.wav'),'--quality',state.settings?.quality==='rapida'?'rapida':'professional']);
   }
   if(separate && typeof state.lyrics === 'string' && state.lyrics.trim()){
     fs.writeFileSync(path.join(dir,'lyrics.txt'),state.lyrics);
     await run('ffmpeg',['-y','-v','error','-i',path.join(dir,'vocals.wav'),'-ar','16000','-ac','1','-c:a','pcm_s16le',path.join(dir,'vocals16.wav')]);
     const vosk=process.env.ZENO_VOSK_MODEL||path.join(process.cwd(),'models/vosk-model-small-it-0.22');
-    await run('python3',['online/worker/align.py',path.join(dir,'vocals16.wav'),vosk,path.join(dir,'lyrics.txt'),path.join(dir,'recognized.json')]);
+    await run(pythonBin,['online/worker/align.py',path.join(dir,'vocals16.wav'),vosk,path.join(dir,'lyrics.txt'),path.join(dir,'recognized.json')]);
   }
   await progress('Creo doppie, sporche, armonie, Auto-Tune, mix e master',.78);
   await run('npx',['--yes','tsx','online/worker/produce.ts',dir]);

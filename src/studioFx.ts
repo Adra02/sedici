@@ -1633,9 +1633,10 @@ export async function renderStudioMix(args: {
 } & RenderOptions): Promise<{
   pcm: Pcm; key: DetectedKey; analysis: StudioAnalysis;
   loudness: { before: { lufs: number; truePeakDb: number }; after: { lufs: number; truePeakDb: number } };
-  tail: number;
+  tail: number; warnings?: string[];
 }> {
   const { project, mode, onlyTrackId, signal, onProgress } = args;
+  const warnings: string[] = [];
   const settings = normalizeStudioSettings(project.studio);
   const duration = Math.max(0.01, args.duration);
   const checkAbort = () => { if (signal?.aborted) throw abortError(); };
@@ -1697,7 +1698,7 @@ export async function renderStudioMix(args: {
     return {
       pcm, key,
       analysis: { key, notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 },
-      loudness: { before: loud, after: { ...loud } }, tail: 0,
+      loudness: { before: loud, after: { ...loud } }, tail: 0, warnings,
     };
   }
   const voiceSources = [...new Set(audibleClips.map(c => c.clip.sourceId))].map(sourceOf);
@@ -1725,7 +1726,7 @@ export async function renderStudioMix(args: {
     return {
       pcm, key,
       analysis: { key, notes: 0, correctedNotes: 0, medianCorrectionCents: 0, voicedRatio: 0 },
-      loudness: { before: loud, after: { ...loud } }, tail: 0,
+      loudness: { before: loud, after: { ...loud } }, tail: 0, warnings,
     };
   }
 
@@ -1763,15 +1764,25 @@ export async function renderStudioMix(args: {
     const mainAudible = project.tracks.some(t => t.kind === 'Voce principale'
       && !t.muted && (!anySolo || t.solo)
       && t.clips.some(c => c.active !== false && args.sources.has(c.sourceId)));
-    const muteBlocksGenerated = !virtualGenerated && !mainAudible;
+    const hasMainTrack = project.tracks.some(t => t.kind === 'Voce principale'
+      && t.clips.some(c => c.active !== false && args.sources.has(c.sourceId)));
+    // Muta/solo di una voce esistente sopprime i layer virtuali. Se la voce
+    // manca del tutto, invece entra nel gate sotto: doppie/armonie saltate
+    // con avviso, sporche spuntate errore vero.
+    const muteBlocksGenerated = !virtualGenerated && hasMainTrack && !mainAudible;
     if (!soloBlocksGenerated && !muteBlocksGenerated && (need.doubles || need.sporche || need.harmonies)) {
       const mainTracks = project.tracks
         .filter(t => t.kind === 'Voce principale' && t.clips.some(c => c.active !== false && args.sources.has(c.sourceId)))
         .map(t => ({ ...t, muted: false, solo: false, volume: 1, pan: 0 }));
       if (!mainTracks.length) {
-        const wanted = [need.doubles && 'doppie', need.sporche && 'sporche', need.harmonies && 'armonie'].filter(Boolean).join(', ');
-        throw new Error(`Hai scelto di creare ${wanted}, ma non c’è una Voce principale attiva da usare: registra o importa la voce, oppure spegni quelle spunte. Non consegno un risultato senza.`);
-      }
+        // Sporche spuntate = obbligatorie: senza voce è un errore vero.
+        // Doppie/armonie opzionali invece si saltano con avviso e il mix
+        // continua, invece di bloccare tutta la produzione.
+        if (need.sporche)
+          throw new Error('Hai scelto “Crea le sporche”, ma non c’è una Voce principale attiva da usare: registra o importa la voce, oppure spegni la spunta. Non consegno un risultato senza sporche.');
+        const skipped = [need.doubles && 'doppie', need.harmonies && 'armonie'].filter(Boolean).join(' e ');
+        if (skipped) warnings.push(`${skipped[0].toUpperCase()}${skipped.slice(1)} saltate: nessuna Voce principale attiva. Mix e master completati comunque.`);
+      } else {
       progress('produzione', 0.06);
       const vocal = mixPcm({ sampleRate, duration, tracks: mainTracks, sources: args.sources, voicesOnly: true });
       const chorusRanges = timeline.groups.filter(g => isChorusSection(g.group.section)).map(g => ({ start: g.start, end: g.end }));
@@ -1788,10 +1799,13 @@ export async function renderStudioMix(args: {
           manual: { generatedKind: kind }, clips: [{ id: `generated-clip-${kind}`, sourceId, name, start: 0, duration, sourceStart: 0, fadeIn: 0.005, fadeOut: 0.01, active: true }] };
         audibleClips.push({ track, clip: track.clips[0] });
       };
-      if (need.doubles) addLayer('doppie', 'Doppie L/R', 'Doppia', layers.doubles, 0.9);
+      for (const warning of layers.warnings ?? []) if (!warnings.includes(warning)) warnings.push(warning);
+      const effective = layers.effectiveSettings;
+      if (need.doubles && effective?.doubles !== false) addLayer('doppie', 'Doppie L/R', 'Doppia', layers.doubles, 0.9);
       if (need.sporche) addLayer('sporche', 'Sporche create', 'Sporche', layers.sporche, 0.95);
-      if (need.harmonies) addLayer('armonie', 'Armonie / Cori', 'Cori', layers.harmonies, 0.9);
+      if (need.harmonies && effective?.harmonies !== false) addLayer('armonie', 'Armonie / Cori', 'Cori', layers.harmonies, 0.9);
       checkAbort();
+      }
     }
   }
   const maxFrames = Math.ceil((duration + 2) * sampleRate);
@@ -1947,7 +1961,7 @@ export async function renderStudioMix(args: {
       medianCorrectionCents: correctionValues.length ? median(correctionValues) : 0,
       voicedRatio: voicedWeight ? voicedWeighted / voicedWeight : 0,
     },
-    loudness: { before, after }, tail,
+    loudness: { before, after }, tail, warnings,
   };
 }
 

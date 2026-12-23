@@ -265,12 +265,6 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     if (snapshot.separated) {
       const route = stemRoute(separation.metrics);
       notes.push(route.reason);
-      const blocked = [
-        activeSettings.production.doubles && route.blocked.some(x => x.includes('doppie')) ? 'doppie' : '',
-        activeSettings.production.harmonies && route.blocked.some(x => x.includes('armonie')) ? 'armonie' : '',
-        activeSettings.production.sporche && route.route === 'bleed-severo' ? 'sporche' : '',
-      ].filter(Boolean);
-      if (blocked.length) throw new Error(`${route.reason} Non creo ${blocked.join(', ')} su uno stem così: spegni quelle spunte oppure usa una demo più pulita. Non consegno un pasticcio in silenzio.`);
       const scale = scaleGate(key);
       if (scale.uncertain && activeSettings.autotuneEnabled) notes.push(scale.message);
     }
@@ -285,7 +279,14 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
     }).filter(r => r.end > r.start);
     const layers = await generateProductionLayersAsync({ signal,
       vocal: separation.vocals, key, settings: activeSettings.production, bpm, alignment, chorusRanges,
+      stemMetrics: snapshot.separated ? separation.metrics : undefined,
     });
+    const effectiveProduction = layers.effectiveSettings ?? activeSettings.production;
+    const effectiveSettings: RemixSettings = { ...activeSettings, production: effectiveProduction };
+    for (const warning of layers.warnings ?? []) if (!notes.includes(warning)) notes.push(warning);
+    // Le scelte effettive entrano nel progetto: se le armonie sono state
+    // saltate dal gate, il render non deve ricrearle virtualmente.
+    project.studio = { ...project.studio, production: effectiveProduction };
     const layerSources = new Map<string, Pcm>([[sourceId, separation.vocals]]);
     const addGeneratedTrack = (kind: 'doppie'|'sporche'|'armonie', name: string, trackKind: Track['kind'], pcm: Pcm, volume: number) => {
       const id = uid(); layerSources.set(id, pcm);
@@ -294,9 +295,9 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       track.clips = [{ id: uid(), sourceId: id, name, start: 0, duration, sourceStart: 0, fadeIn: .005, fadeOut: .01, active: true }];
       project.tracks.push(track);
     };
-    if (activeSettings.production.doubles) addGeneratedTrack('doppie', 'Doppie L/R', 'Doppia', layers.doubles, .9);
-    if (activeSettings.production.sporche) addGeneratedTrack('sporche', 'Sporche create', 'Sporche', layers.sporche, .95);
-    if (activeSettings.production.harmonies) addGeneratedTrack('armonie', 'Armonie / Cori', 'Cori', layers.harmonies, .9);
+    if (effectiveProduction.doubles) addGeneratedTrack('doppie', 'Doppie L/R', 'Doppia', layers.doubles, .9);
+    if (effectiveProduction.sporche) addGeneratedTrack('sporche', 'Sporche create', 'Sporche', layers.sporche, .95);
+    if (effectiveProduction.harmonies) addGeneratedTrack('armonie', 'Armonie / Cori', 'Cori', layers.harmonies, .9);
     if (snapshot.separated) {
       const originalTrack = makeTrack('Originale demo', 'Altra voce', project.tracks.length);
       const originalId = uid(); layerSources.set(originalId, separation.original441);
@@ -335,7 +336,7 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       keyLabel: `${rendered.key.label} · ${Math.round(rendered.key.confidence * 100)}%`,
       analysis: rendered.analysis, loudness: rendered.loudness.after,
       alignment, notes, layers, versions, finalCheck,
-      settings: activeSettings, lyrics, keyText, separated: snapshot.separated,
+      settings: effectiveSettings, lyrics, keyText, separated: snapshot.separated,
       selectedPreset: activeSettings.preset,
       layerUrls: {}, safeMode: currentMemoryPlan(duration, separation.vocals.sampleRate).safe,
     });
@@ -474,7 +475,9 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       const separation: SeparationResult = { vocals, beat: meta.separated ? beat : loaded.pcm, original441: loaded.pcm,
         cacheKey: `online-${done.jobId}`, chunks: 0, reusedChunks: 0, engine: meta.engine, metrics: meta.metrics };
       const layers: ProductionLayers = { doubles: doppie, harmonies: armonie, sporche,
-        sporcheEvents: meta.sporcheEvents ?? [], metrics: meta.layerMetrics ?? { doublesRms:0, harmoniesRms:0, sporcheRms:0, sporchePeak:0 } };
+        sporcheEvents: meta.sporcheEvents ?? [], metrics: meta.layerMetrics ?? { doublesRms:0, harmoniesRms:0, sporcheRms:0, sporchePeak:0 },
+        warnings: meta.warnings ?? [], skipped: meta.skippedLayers ?? [],
+        effectiveSettings: meta.effectiveProduction, route: meta.stemRoute };
       const layerSources = new Map<string,Pcm>([[meta.sourceId, vocals]]);
       for (const track of project.tracks) {
         const kind = track.manual?.generatedKind;
@@ -487,7 +490,9 @@ export default function Remix({ fail, notice, onOpenProject, onProjectSaved, ini
       setResult({ separation, finalPcm, finalUrl: URL.createObjectURL(blobs.final), vocalsUrl:'', beatUrl:'',
         project, sourceId: meta.sourceId, bpm: meta.bpm, bpmConfidence: meta.bpmConfidence, keyLabel: meta.keyLabel,
         analysis: meta.analysis, loudness: meta.loudness, alignment: meta.alignment, notes: meta.notes ?? [], layers,
-        finalCheck: meta.finalCheck, settings: activeSettings, lyrics, keyText, separated: !!meta.separated,
+        finalCheck: meta.finalCheck,
+        settings: meta.effectiveProduction ? { ...activeSettings, production: meta.effectiveProduction } : activeSettings,
+        lyrics, keyText, separated: !!meta.separated,
         selectedPreset: meta.selectedPreset ?? activeSettings.preset, layerUrls: {} });
       resultSettingsRef.current = snapshot.settingsKey;
       void db.putIn('jobs', { id:'demo-result', name:`${title}-zeno.wav`, blob:blobs.final, projectId:project.id, at:Date.now() }).catch(()=>{});

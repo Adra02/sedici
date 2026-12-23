@@ -1131,8 +1131,15 @@ export default function Studio({ initial, beat, back, fail, notice }: {
           const exists = proj.tracks.some(t => t.manual?.generatedKind === generatedKind
             && t.clips.some(c => c.active !== false));
           if (wanted && !exists) {
-            const rendered = await ensureStudioRender('stem', `generated:${generatedKind}`, proj);
-            files.push({ name: `${name}-${safeName(generatedLabels[generatedKind])}-${suffix}.wav`, blob: encodeWav(rendered.pcm) });
+            try {
+              const rendered = await ensureStudioRender('stem', `generated:${generatedKind}`, proj);
+              files.push({ name: `${name}-${safeName(generatedLabels[generatedKind])}-${suffix}.wav`, blob: encodeWav(rendered.pcm) });
+            } catch (e) {
+              // Armonie/doppie non sicure non devono bloccare tutti gli stem.
+              // Le sporche spuntate restano obbligatorie: il loro errore passa.
+              if (generatedKind === 'sporche') throw e;
+              notice(`${generatedLabels[generatedKind]} saltate in export stem: layer non sicuro. Gli altri stem continuano.`);
+            }
           }
         }
         const delivered = await deliverFiles(files);
@@ -1234,6 +1241,10 @@ export default function Studio({ initial, beat, back, fail, notice }: {
         chorusRanges: timeline.groups.filter(g => /^ritornello/i.test(g.group.section)).map(g => ({ start: g.start, end: g.end })),
         settings: { ...pRef.current.studio.production, doubles: kind === 'doppie', sporche: kind === 'sporche', harmonies: kind === 'armonie' },
       });
+      if (layers.skipped?.includes(kind as 'doppie' | 'armonie')) {
+        notice(layers.warnings?.[0] ?? `${target.name} non rigenerata: layer non sicuro. Traccia attuale intatta.`);
+        return;
+      }
       const pcm = kind === 'doppie' ? layers.doubles : kind === 'sporche' ? layers.sporche : layers.harmonies;
       const source: AudioSource = { id: uid(), projectId: p.id, name: `${target.name} rigenerata.wav`, blob: encodeWav(pcm), duration: pcm.channels[0].length / pcm.sampleRate, peaks: peaks(pcm.channels[0], 160), createdAt: Date.now() };
       await db.add('recordings', source);

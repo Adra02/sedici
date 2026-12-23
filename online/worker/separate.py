@@ -43,7 +43,7 @@ def main():
             out=sess.run(None,{sess.get_inputs()[0].name:inp})[0][0]
             return np.stack([istft(out[ch*2]+1j*out[ch*2+1]) for ch in range(2)])
         voc=run(1)
-        if a.quality=='professional': voc=0.5*voc-0.5*run(-1)
+        if a.quality in ('professional','professionale'): voc=0.5*voc-0.5*run(-1)
         w=fade.copy()
         if idx>0: w[:ov]*=ramp
         if idx<len(starts)-1: w[-ov:]*=ramp[::-1]

@@ -31,7 +31,7 @@ async function writeWav(name: string, pcm: Pcm) {
   fs.writeFileSync(path.join(dir, name), Buffer.from(await encodeWav(pcm).arrayBuffer()));
 }
 const state = readJson('state.json');
-const settings = normalizeRemixSettings(state?.settings);
+let settings = normalizeRemixSettings(state?.settings);
 const lyrics = typeof state.lyrics === 'string' ? state.lyrics : '', keyText = typeof state.keyText === 'string' ? state.keyText : '';
 const original = readWav(path.join(dir, 'original.wav'));
 const separated = settings.production.separate;
@@ -53,8 +53,12 @@ const needsAlignment = separated && parsed.bars && target && ((settings.autotune
 if (needsAlignment && fs.existsSync(path.join(dir,'recognized.json'))) {
   const recRaw = readJson('recognized.json'); const rec = recRaw && typeof recRaw === 'object' ? recRaw : {};
   alignment = forcedAlignTake({ parsed, target, asrWords: Array.isArray(rec.words) ? rec.words : [], clipStart:0, clipDuration:duration, bpm, beatAttack:proposed.beat.time, voicePcm:vocals, engine:typeof rec.engine==='string'?rec.engine:'Vosk online', model:typeof rec.model==='string'?rec.model:'vosk-model-small-it-0.22', unknownWords:Array.isArray(rec.unknownWords)?rec.unknownWords:[] });
-  if (alignment.status === 'da-confermare' && settings.autotuneEnabled && settings.autotuneScope !== 'tutto')
-    throw new Error('CONFIRM_ALIGNMENT: controlla le barre in ZENO prima di mettere Auto-Tune sulle zone scelte.');
+  if (alignment.status === 'da-confermare' && settings.autotuneEnabled && settings.autotuneScope !== 'tutto' && settings.autotuneScope !== 'nessuna') {
+    // Online non si può chiedere conferma a metà job: completa tutto il
+    // resto e spegni solo l'Auto-Tune sulle zone incerte, con avviso meta.
+    settings = { ...settings, autotuneEnabled: false };
+    notes.push('Allineamento testo incerto: Auto-Tune sulle zone scelte spento per questa produzione online, senza bloccare doppie, sporche, mix e master. Correggi le barre nel progetto e riproduci se vuoi quelle zone.');
+  }
   project = makeRemixProject({ title:project.title, beatId:project.beatId, sourceId, duration, bpm, keyText, lyrics, settings, attacks:applyAlignmentToAttacks(project.attacks,parsed,alignment), target, alignment });
 }
 const metrics = separated ? separationMetrics(original, vocals, beat) : { vocalEnergyRatio:0, beatEnergyRatio:1, correlation:0, reconstructionError:0, vocalPeak:0, beatPeak:1, warnings:['Separazione spenta: solo master/controllo finale sulla demo originale.'] };
@@ -62,8 +66,6 @@ const key = detectKey({ beat, voices: separated ? [vocals] : [], keyText, settin
 let layers: any;
 if (separated) {
   const route = stemRoute(metrics); notes.push(route.reason);
-  const blocked = [settings.production.doubles && route.blocked.some((x:string)=>x.includes('doppie'))?'doppie':'', settings.production.harmonies && route.blocked.some((x:string)=>x.includes('armonie'))?'armonie':'', settings.production.sporche && route.route==='bleed-severo'?'sporche':''].filter(Boolean);
-  if (blocked.length) throw new Error(`${route.reason} Non creo ${blocked.join(', ')} su uno stem così.`);
   const scale = scaleGate(key); if (scale.uncertain && settings.autotuneEnabled) notes.push(scale.message);
   const groupAnchors = project.attacks.filter(a=>a.kind==='gruppo').sort((a,b)=>(a.groupIndex??0)-(b.groupIndex??0));
   const chorusRanges = parsed.groups.filter(g=>/^ritornello/i.test(g.section)).map(g=>{
@@ -72,11 +74,17 @@ if (separated) {
     const anchor=groupAnchors.find(a=>a.groupIndex===g.index), next=groupAnchors.find(a=>(a.groupIndex??0)>g.index);
     return anchor?{start:anchor.time,end:next?.time??duration}:{start:0,end:0};
   }).filter(r=>r.end>r.start);
-  layers = generateProductionLayers({ vocal:vocals, key, settings:settings.production, bpm, alignment, chorusRanges });
+  layers = generateProductionLayers({ vocal:vocals, key, settings:settings.production, bpm, alignment, chorusRanges, stemMetrics:metrics });
+  for (const warning of layers.warnings ?? []) if (!notes.includes(warning)) notes.push(warning);
+  if (layers.effectiveSettings) {
+    settings = { ...settings, production: layers.effectiveSettings };
+    project.studio = { ...project.studio, production: layers.effectiveSettings };
+  }
 } else {
   project.tracks = [];
   project.studio = { ...project.studio, autotuneEnabled:false, production:{...settings.production,clean:false,doubles:false,sporche:false,harmonies:false,adlibEnhance:false,voiceEffects:false,delay:false,reverb:false,balanceDucking:false,mix:false} };
 }
+if (separated) project.studio = { ...project.studio, autotuneEnabled: settings.autotuneEnabled, production: settings.production };
 const sources = new Map<string,Pcm>([[sourceId,vocals]]);
 const addTrack=(kind:any,name:string,trackKind:any,pcm:Pcm,volume:number)=>{const id=uid();sources.set(id,pcm);const t=makeTrack(name,trackKind,project.tracks.length);t.volume=volume;t.manual={generatedKind:kind,locked:false,clean:.5,presence:.5,compression:.5,saturation:.5,delay:.5,reverb:.5,width:.5,tuneAmount:.92,touched:[]};t.clips=[{id:uid(),sourceId:id,name,start:0,duration,sourceStart:0,fadeIn:.005,fadeOut:.01,active:true}];project.tracks.push(t);};
 if (separated && settings.production.doubles) addTrack('doppie','Doppie L/R','Doppia',layers.doubles,.9);
@@ -92,6 +100,6 @@ if (separated) { await writeWav('stem-vocals.wav',vocals); await writeWav('stem-
   if (settings.production.harmonies) await writeWav('stem-armonie.wav',layers.harmonies);
 }
 const finalCheck = settings.production.finalCheck ? analyzeFinalExport({mix:rendered.pcm,voices:separated?vocals:undefined,beat,missingSources:0,expectedDuration:duration}) : undefined;
-const meta={project,sourceId,bpm,bpmConfidence:bpmInfo.confidence,keyLabel:`${rendered.key.label} · ${Math.round(rendered.key.confidence*100)}%`,analysis:rendered.analysis,loudness:rendered.loudness.after,alignment,notes,metrics,finalCheck,sporcheEvents:layers?.sporcheEvents??[],layerMetrics:layers?.metrics,separated,selectedPreset:settings.preset,engine:'ZENO online · MDX professionale + gate qualità'};
+const meta={project,sourceId,bpm,bpmConfidence:bpmInfo.confidence,keyLabel:`${rendered.key.label} · ${Math.round(rendered.key.confidence*100)}%`,analysis:rendered.analysis,loudness:rendered.loudness.after,alignment,notes,metrics,finalCheck,sporcheEvents:layers?.sporcheEvents??[],layerMetrics:layers?.metrics,warnings:layers?.warnings??[],skippedLayers:layers?.skipped??[],effectiveProduction:settings.production,effectiveSettings:settings,stemRoute:layers?.route,separated,selectedPreset:settings.preset,engine:'ZENO online · MDX professionale + gate qualità'};
 fs.writeFileSync(path.join(dir,'meta.json'),JSON.stringify(meta));
 console.log(JSON.stringify({phase:'Produzione online completata',ratio:.96,loudness:rendered.loudness.after,sporche:layers?.sporcheEvents?.length??0}));

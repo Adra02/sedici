@@ -53,6 +53,97 @@ describe('produzione demo: doppie, sporche, armonie', () => {
     let diff=0; for(let i=0;i<h.channels[0].length;i++) diff+=Math.abs(h.channels[0][i]-v.channels[0][i]);
     expect(diff/h.channels[0].length).toBeGreaterThan(.01);
   });
+
+  it('Piano piano: stem mischiato e voce debole saltano solo armonie, doppie/sporche/mix/master completano', async () => {
+    const weak = vocal(4);
+    weak.channels = weak.channels.map(ch => Float32Array.from(ch, v => v * 0.012));
+    const settings = { ...defaultProductionSettings(true), doubles: true, sporche: true, harmonies: true };
+    const layers = generateProductionLayers({
+      vocal: weak, key, settings, bpm: 120,
+      stemMetrics: {
+        correlation: 0.58, reconstructionError: 0.31, vocalEnergyRatio: 0.018,
+        vocalPeak: pcmPeak(weak), warnings: ['Voce separata molto debole: forse la traccia è quasi solo beat o la voce è molto effettata.'],
+      },
+    });
+    expect(layers.skipped).toContain('armonie');
+    expect(layers.effectiveSettings?.harmonies).toBe(false);
+    expect(pcmRms(layers.harmonies)).toBe(0);
+    expect(pcmRms(layers.doubles)).toBeGreaterThan(0);
+    expect(layers.sporcheEvents.length).toBeGreaterThan(0);
+    expect(pcmPeak(layers.sporche)).toBeGreaterThanOrEqual(0.03);
+    expect(pcmRms(layers.sporche)).toBeGreaterThan(0.001);
+    expect(layers.warnings?.join(' ')).toMatch(/Armonie saltate/);
+    expect(layers.warnings?.join(' ')).toMatch(/sporche/);
+
+    const mk = (name: string, kind: 'Voce principale'|'Doppia'|'Sporche', sourceId: string, generatedKind?: 'doppie'|'sporche') => {
+      const t = makeTrack(name, kind); t.manual = generatedKind ? { generatedKind, locked: false } : undefined;
+      t.clips = [{ id: `${sourceId}-clip`, sourceId, name, start: 0, duration: 4, sourceStart: 0, fadeIn: .005, fadeOut: .01, active: true }];
+      return t;
+    };
+    const project: Project = normalizeProject({
+      id: 'piano-piano-gate', title: 'Piano piano', beatId: 'beat-test', bpm: 120, offset: 0, key: 'La minore',
+      text: '[Ritornello]\npiano piano\npiano piano',
+      material: { filo:'', immagini:'', direzioni:'', frasi:'', note:'' },
+      tracks: [mk('Voce principale','Voce principale','voce'), mk('Doppie L/R','Doppia','doppie','doppie'),
+        mk('Sporche create','Sporche','sporche','sporche')],
+      beatVolume: .9, beatPan: 0,
+      studio: { ...defaultStudioSettings(), production: layers.effectiveSettings },
+      attacks: [], createdAt: 1, updatedAt: 1,
+    } as never);
+    const rendered = await renderStudioMix({
+      project, beat: beat(4), duration: 4, mode: 'mix',
+      sources: new Map([['voce', weak], ['doppie', layers.doubles], ['sporche', layers.sporche]]),
+    });
+    expect(Number.isFinite(rendered.loudness.after.lufs)).toBe(true);
+    expect(pcmPeak(rendered.pcm)).toBeLessThanOrEqual(0.92);
+    expect(pcmRms(rendered.pcm)).toBeGreaterThan(0.01);
+  }, 60_000);
+
+  it('bleed severo non blocca sporche spuntate; avviso bleed generico non salta armonie pulite', () => {
+    const v = vocal(4);
+    const severe = generateProductionLayers({
+      vocal: v, key, bpm: 120,
+      settings: { ...defaultProductionSettings(true), doubles: true, sporche: true, harmonies: true },
+      stemMetrics: { correlation: 0.9, reconstructionError: 0.5, vocalEnergyRatio: 0.01, vocalPeak: 0.4 },
+    });
+    expect(severe.route).toBe('bleed-severo');
+    expect(severe.skipped).toContain('armonie');
+    expect(severe.sporcheEvents.length).toBeGreaterThan(0);
+    expect(pcmPeak(severe.sporche)).toBeGreaterThanOrEqual(0.03);
+
+    const clean = generateProductionLayers({
+      vocal: v, key, bpm: 120,
+      settings: { ...defaultProductionSettings(true), doubles: false, sporche: false, harmonies: true },
+      stemMetrics: {
+        correlation: 0.1, reconstructionError: 0.05, vocalEnergyRatio: 0.4, vocalPeak: 0.4,
+        warnings: ['Separazione coerente. Resta possibile un po’ di bleed: gli stem non sono quelli originali dello studio.'],
+      },
+    });
+    expect(clean.route).toBe('pulito');
+    expect(clean.skipped).not.toContain('armonie');
+    expect(pcmRms(clean.harmonies)).toBeGreaterThan(0.001);
+  }, 60_000);
+
+  it('gate simili: senza voce principale doppie/armonie si saltano, sporche spuntate restano errore vero', async () => {
+    const mkProject = (production: ReturnType<typeof defaultProductionSettings>): Project => normalizeProject({
+      id: 'no-main', title: 'Senza voce', beatId: 'beat', bpm: 120, offset: 0, key: 'La minore',
+      text: '[Strofa]\nbarra', material: { filo:'', immagini:'', direzioni:'', frasi:'', note:'' },
+      tracks: [], beatVolume: .9, beatPan: 0,
+      studio: { ...defaultStudioSettings(), autotuneEnabled: false, production },
+      attacks: [], createdAt: 1, updatedAt: 1,
+    } as never);
+    const optional = await renderStudioMix({
+      project: mkProject({ ...defaultProductionSettings(true), doubles: true, harmonies: true, sporche: false }),
+      beat: beat(2), sources: new Map(), duration: 2, mode: 'mix',
+    });
+    expect(pcmRms(optional.pcm)).toBeGreaterThan(0);
+    expect(optional.warnings?.join(' ')).toMatch(/saltate/);
+    await expect(renderStudioMix({
+      project: mkProject({ ...defaultProductionSettings(true), doubles: false, harmonies: false, sporche: true }),
+      beat: beat(2), sources: new Map(), duration: 2, mode: 'mix',
+    })).rejects.toThrow(/sporche/);
+  }, 60_000);
+
   it('demo completa -> progetto modificabile -> modifica sporche/doppie/autotune/volume -> export diverso, altre tracce intatte', async () => {
     const v = vocal(); const b = beat();
     const settings = defaultProductionSettings(true);

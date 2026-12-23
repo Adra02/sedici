@@ -1,13 +1,21 @@
 import type { Pcm } from './audio';
 import type { ProductionSettings, SporcheAmount, TakeAlignment } from './core';
 import { autotunePcm, type DetectedKey } from './studioFx';
-import { calibrateLayer, placementGate, scaleGate } from './qualityGate';
+import { calibrateLayer, placementGate, scaleGate, stemRoute, type StemRoute } from './qualityGate';
 
 export type ProductionEvent = { start: number; end: number; sourceStart: number; sourceEnd: number; label: string; pan: number };
+export type ProductionStemMetrics = {
+  correlation?: number; reconstructionError?: number; vocalEnergyRatio?: number;
+  vocalPeak?: number; warnings?: string[];
+};
 export type ProductionLayers = {
   doubles: Pcm; harmonies: Pcm; sporche: Pcm;
   sporcheEvents: ProductionEvent[];
   metrics: { doublesRms: number; harmoniesRms: number; sporcheRms: number; sporchePeak: number };
+  warnings?: string[];
+  skipped?: ('doppie' | 'armonie')[];
+  effectiveSettings?: ProductionSettings;
+  route?: StemRoute;
 };
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -181,10 +189,19 @@ export function makeSporche(args: {
   chorusRanges?: { start: number; end: number }[];
 }): { pcm: Pcm; events: ProductionEvent[] } {
   const sr = args.vocal.sampleRate; const n = framesOf(args.vocal); const out = blank(sr, n);
-  const m = mono(args.vocal);
-  if (!n || pcmPeak(args.vocal) < 0.0005)
+  const vocalPeak = pcmPeak(args.vocal);
+  if (!n || vocalPeak < 0.00005)
     throw new Error('Hai scelto “Crea le sporche”, ma nella voce separata non trovo audio da usare: non consegno un risultato senza sporche.');
-  const phrases = vocalPhrases(args.vocal);
+  // Voce separata debole ma presente (scenario Piano piano): normalizza una
+  // copia solo per trovare frasi/frammenti. La spunta sporche resta
+  // obbligatoria anche con stem mischiato; l'originale non viene toccato.
+  const detectionGain = vocalPeak < 0.08 ? 0.42 / vocalPeak : 1;
+  const detectionVocal: Pcm = detectionGain === 1 ? args.vocal : {
+    sampleRate: sr,
+    channels: args.vocal.channels.map(c => Float32Array.from(c, v => Math.max(-0.92, Math.min(0.92, v * detectionGain)))),
+  };
+  const m = mono(detectionVocal);
+  const phrases = vocalPhrases(detectionVocal);
   const beatSec = 60 / clamp(args.bpm || 140, 40, 260);
   const wanted = args.amount === 'poche' ? 0.45 : args.amount === 'tante' ? 1 : 0.72;
   const events: ProductionEvent[] = [];
@@ -232,7 +249,7 @@ export function makeSporche(args: {
     events.push({ start: Math.min(n / sr - 0.2, p.end + 0.05), end: Math.min(n / sr, p.end + 0.55), sourceStart: Math.max(p.start, p.end - 0.5), sourceEnd: p.end, label: 'finale frase', pan: -0.55 });
   }
   const source = filtered(m, sr, 250, 6500);
-  const normalize = clamp(0.32 / Math.max(0.001, pcmPeak(args.vocal)), 0.45, 8);
+  const normalize = clamp(0.32 / Math.max(0.001, pcmPeak(detectionVocal)), 0.45, 8);
   events.forEach((event, i) => addFragment(out, source, event, 0.52 * normalize, i % 2 ? 1.035 : 0.972));
   if (pcmPeak(out) === 0 && phrases.length) {
     const p = [...phrases].sort((a, b) => b.peak - a.peak)[0];
@@ -248,18 +265,79 @@ export function makeSporche(args: {
   const peak0=pcmPeak(out); if(peak0>0 && (peak0<0.16 || pcmRms(out)<0.004)){const g=0.18/Math.max(peak0,0.0001); out.channels.forEach(c=>{for(let i=0;i<c.length;i++)c[i]=Math.max(-0.92,Math.min(0.92,c[i]*g));});}
   if (!events.length || pcmPeak(out) < 0.03)
     throw new Error('Hai scelto “Crea le sporche”, ma le sporche create risultano troppo deboli: mi fermo invece di consegnare senza.');
-  const calibrated = calibrateLayer(args.vocal, out, 'sporche');
-  if (pcmPeak(calibrated) < 0.03) throw new Error('Hai scelto “Crea le sporche”, ma dopo il controllo audibilità risultano troppo deboli: mi fermo invece di consegnare senza.');
+  let calibrated = calibrateLayer(args.vocal, out, 'sporche');
+  // Se la lead separata è debolissima, calibrare solo in rapporto a lei
+  // renderebbe le sporche inudibili nel mix. La spunta attiva vince:
+  // porta il picco a un livello udibile ma controllato.
+  const calibratedPeak = pcmPeak(calibrated);
+  if (calibratedPeak > 0 && calibratedPeak < 0.12) {
+    const gain = 0.12 / calibratedPeak;
+    calibrated = { sampleRate: sr, channels: calibrated.channels.map(c =>
+      Float32Array.from(c, v => Math.max(-0.92, Math.min(0.92, v * gain)))) };
+  }
+  if (!events.length || pcmPeak(calibrated) < 0.03)
+    throw new Error('Hai scelto “Crea le sporche”, ma le sporche create risultano troppo deboli: mi fermo invece di consegnare senza.');
   return { pcm: calibrated, events };
 }
 
 export function generateProductionLayers(args: {
   vocal: Pcm; key: DetectedKey; settings: ProductionSettings; bpm?: number;
   alignment?: TakeAlignment; chorusRanges?: { start: number; end: number }[];
+  stemMetrics?: ProductionStemMetrics;
 }): ProductionLayers {
   const s = args.settings;
-  const doubles = s.doubles ? makeDoubles(args.vocal, s.doublesAmount, s.doublesWidth, args.chorusRanges) : empty(args.vocal.sampleRate);
-  const harmonies = s.harmonies ? makeHarmonies(args.vocal, args.key, s.harmoniesAmount) : empty(args.vocal.sampleRate);
+  const routeInfo = stemRoute(args.stemMetrics);
+  const weakVoice = (args.stemMetrics?.vocalEnergyRatio ?? 1) < 0.03
+    || ((args.stemMetrics?.vocalPeak ?? 1) > 0 && (args.stemMetrics?.vocalPeak ?? 1) < 0.02);
+  const unsafeHarmonies = routeInfo.route !== 'pulito' || weakVoice;
+  const warnings: string[] = [];
+  const skipped: ('doppie' | 'armonie')[] = [];
+  const effectiveSettings: ProductionSettings = { ...s };
+
+  // Gate parziale, mai blocco totale: con stem mischiato/bleed o voce debole
+  // le armonie pitchate porterebbero dentro anche il beat, quindi si saltano
+  // solo loro con avviso esplicito. Doppie ridotte e sporche obbligatorie
+  // permettono di completare mix/master.
+  let harmonies = empty(args.vocal.sampleRate);
+  if (s.harmonies && unsafeHarmonies) {
+    effectiveSettings.harmonies = false;
+    skipped.push('armonie');
+    warnings.push(`Armonie saltate: ${weakVoice ? 'voce separata debole' : 'stem mischiato'} (${routeInfo.route}). Completo comunque doppie ridotte, sporche, mix e master; puoi rigenerare le armonie manualmente dal progetto.`);
+  } else if (s.harmonies) {
+    try {
+      harmonies = makeHarmonies(args.vocal, args.key, s.harmoniesAmount);
+      if (pcmRms(harmonies) <= 0) throw new Error('armonie vuote');
+    } catch {
+      harmonies = empty(args.vocal.sampleRate);
+      effectiveSettings.harmonies = false;
+      skipped.push('armonie');
+      warnings.push('Armonie saltate: la rigenerazione prudente non ha dato un layer sicuro. Completo comunque doppie, sporche, mix e master.');
+    }
+  }
+
+  let doubles = empty(args.vocal.sampleRate);
+  if (s.doubles) {
+    const scale = routeInfo.route === 'bleed-severo' || weakVoice ? 0.35
+      : routeInfo.route === 'mischiato' ? 0.55 : 1;
+    try {
+      doubles = makeDoubles(
+        args.vocal,
+        Math.max(0.08, s.doublesAmount * scale),
+        Math.max(0.12, s.doublesWidth * (scale === 1 ? 1 : 0.55)),
+        args.chorusRanges,
+      );
+      if (pcmRms(doubles) <= 0) throw new Error('doppie vuote');
+      if (scale < 1) warnings.push(`Doppie ridotte e più strette: stem ${routeInfo.route}${weakVoice ? ' con voce debole' : ''}, per non trascinare il beat nel layer.`);
+    } catch {
+      // Un layer opzionale rotto non deve buttare via tutta la produzione.
+      // Le sporche, se spuntate, restano invece obbligatorie sotto.
+      doubles = empty(args.vocal.sampleRate);
+      effectiveSettings.doubles = false;
+      skipped.push('doppie');
+      warnings.push('Doppie saltate: layer non sicuro. Completo comunque sporche, mix e master.');
+    }
+  }
+
   const sporche = s.sporche
     ? makeSporche({ vocal: args.vocal, amount: s.sporcheAmount, bpm: args.bpm, alignment: args.alignment, chorusRanges: args.chorusRanges })
     : { pcm: empty(args.vocal.sampleRate), events: [] as ProductionEvent[] };
@@ -269,6 +347,7 @@ export function generateProductionLayers(args: {
       doublesRms: pcmRms(doubles), harmoniesRms: pcmRms(harmonies),
       sporcheRms: pcmRms(sporche.pcm), sporchePeak: pcmPeak(sporche.pcm),
     },
+    warnings, skipped, effectiveSettings, route: routeInfo.route,
   };
 }
 

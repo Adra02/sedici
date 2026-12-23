@@ -37,20 +37,24 @@ export function stemRoute(metrics?: {
   const err = metrics?.reconstructionError ?? 0;
   const vocal = metrics?.vocalEnergyRatio ?? 0.5;
   const warning = (metrics?.warnings ?? []).join(' ').toLowerCase();
-  if (corr > 0.72 || err > 0.42 || vocal < 0.03 || /bleed (forte|severo)|separazione.*fallita/.test(warning)) {
+  // L'avviso generico "resta possibile un po' di bleed" accompagna anche
+  // separazioni coerenti: non deve trasformare ogni stem in mischiato.
+  const strongWarning = /bleed (forte|severo)|separazione.*fallita|assomigliano troppo|voce separata molto debole|contiene quasi tutto/.test(warning);
+  const mixedWarning = /separazione difficile|bleed del beat nella voce/.test(warning);
+  if (corr > 0.72 || err > 0.42 || vocal < 0.03 || strongWarning) {
     return {
       route: 'bleed-severo',
-      reason: 'Stem bocciato: bleed/artefatti troppo alti per doppie, armonie, sporche o stutter puliti.',
-      allowed: ['throw filtrato nei vuoti', 'reverb swell automatizzato'],
-      blocked: ['doppie', 'armonie', 'sporche generate', 'stutter', 'backverb'],
+      reason: 'Stem difficile: bleed/artefatti alti; armonie saltate, doppie ridotte, sporche create in modo prudente.',
+      allowed: ['doppie ridotte', 'sporche prudenti', 'throw filtrato nei vuoti', 'reverb swell automatizzato'],
+      blocked: ['armonie', 'stutter', 'backverb'],
     };
   }
-  if (corr > 0.42 || err > 0.24 || /bleed|artefatt/.test(warning)) {
+  if (corr > 0.42 || err > 0.24 || mixedWarning) {
     return {
       route: 'mischiato',
-      reason: 'Stem mischiato: niente return continuo; solo send su ultima parola e vuoti.',
-      allowed: ['throw filtrato', 'reverb swell', 'sporca pannata prudente'],
-      blocked: ['doppie continue', 'armonie continue', 'stutter', 'backverb'],
+      reason: 'Stem mischiato: niente armonie/return continuo; doppie ridotte, sporche pannate e send solo nei vuoti.',
+      allowed: ['doppie ridotte', 'sporche pannate prudenti', 'throw filtrato', 'reverb swell'],
+      blocked: ['armonie', 'stutter', 'backverb'],
     };
   }
   return {

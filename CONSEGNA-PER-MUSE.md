@@ -1,3 +1,10 @@
+## ZENO 2.2.9 — gate armonie parziale (2026-12-23)
+
+- Stem mischiato/bleed o voce separata debole non bloccano più l'intera produzione: armonie saltate con avviso in note/meta, doppie ridotte, sporche sempre create se spuntate, mix/master completati.
+- Avviso generico “possibile bleed” non classifica più ogni stem come mischiato.
+- Gate simili resi parziali: layer opzionali senza voce saltati con avviso, export stem armonie/doppie non blocca gli altri stem, allineamento incerto online spegne solo Auto-Tune sulle zone scelte. Sporche spuntate senza voce restano errore vero.
+- Versione 2.2.9/versionCode 15/release v2.2.9.
+
 ## ZENO 2.2.5 — crash memoria + UX cliccabile (2026-12-22)
 
 - Causa crash 2.2.1: tre versioni PCM/WAV, stem/layer URL codificati subito, clone progetto che copiava anche le sorgenti PCM, cache Studio 128 MB e render/loudness con copie complete. Su demo 3:15 il picco logico superava circa 1 GB.
