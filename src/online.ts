@@ -93,36 +93,87 @@ export async function produceOnline(args:{file:File;settings:RemixSettings;lyric
     if(state.status==='done'){try{localStorage.removeItem(JOB_KEY)}catch{};return {jobId,state}}
   }
 }
+const DOWNLOAD_ERROR='Non riesco a scaricare la traccia pronta. Controlla internet e riprova: la produzione resta salvata sul server per 24 ore.';
+async function ensureCacheDir(path:string){
+  try{await Filesystem.mkdir({path,directory:Directory.Cache,recursive:true})}
+  catch(e:any){
+    // Se un altro download l'ha appena creata, mkdir può segnalare "esiste già".
+    try{const info=await Filesystem.stat({path,directory:Directory.Cache});if(info.type==='directory')return}catch{}
+    throw e;
+  }
+}
+function base64ToBlob(data:string,type:string){
+  const clean=data.includes(',')?data.slice(data.indexOf(',')+1):data;
+  const binary=atob(clean);const parts:Uint8Array[]=[];
+  for(let i=0;i<binary.length;i+=32768){
+    const slice=binary.slice(i,i+32768);const bytes=new Uint8Array(slice.length);
+    for(let j=0;j<slice.length;j++)bytes[j]=slice.charCodeAt(j);
+    parts.push(bytes);
+  }
+  return new Blob(parts as BlobPart[],{type});
+}
+function httpDataToBlob(data:any,type:string):Blob{
+  if(data instanceof Blob)return data;
+  if(data instanceof ArrayBuffer)return new Blob([data],{type});
+  if(ArrayBuffer.isView(data))return new Blob([data as BlobPart],{type});
+  if(typeof data==='string')return base64ToBlob(data,type);
+  if(data&&typeof data==='object'&&typeof data.data==='string')return base64ToBlob(data.data,type);
+  throw new Error('Risposta download non valida');
+}
+async function downloadNativeFallback(path:string,kind:string){
+  const type=kind==='meta'?'application/json':'audio/wav';
+  const r=await CapacitorHttp.request({url:API_URL+path,method:'GET',responseType:'blob',connectTimeout:30000,readTimeout:180000});
+  if(r.status<200||r.status>=300)throw new Error(`Download non riuscito (${r.status})`);
+  const blob=httpDataToBlob(r.data,type);
+  if(!blob.size)throw new Error('File scaricato vuoto');
+  return blob;
+}
 export async function downloadOnline(jobId:string,kind:string,signal?:AbortSignal){
   const path=`/api/jobs/${jobId}?action=download&kind=${encodeURIComponent(kind)}`;
   if(!transportOverride&&Capacitor.isNativePlatform()){
     // Download nativo su file cache: WAV grandi non passano come base64 in RAM.
-    let last:any;
+    // La cartella va creata prima: su alcuni Android recursive:true da solo
+    // non basta e downloadFile fallisce con ENOENT (regressione 2.2.9).
     for(let attempt=0;attempt<=4;attempt++){
       if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
       try{
+        await ensureCacheDir('zeno-online');
         const file=`zeno-online/${jobId}-${kind}.${kind==='meta'?'json':'wav'}`;
         const got=await Filesystem.downloadFile({url:API_URL+path,path:file,directory:Directory.Cache,recursive:true,connectTimeout:30000,readTimeout:180000});
+        const info=await Filesystem.stat({path:file,directory:Directory.Cache});
+        if(info.type!=='file'||!info.size)throw new Error('File scaricato vuoto');
         const uri=got.path||(await Filesystem.getUri({path:file,directory:Directory.Cache})).uri;
         const r=await fetch(Capacitor.convertFileSrc(uri),{signal});
-        if(!r.ok)throw new Error(`Download ZENO non riuscito (${r.status})`);
-        return await r.blob();
+        if(!r.ok)throw new Error(`Download non riuscito (${r.status})`);
+        const blob=await r.blob();
+        if(!blob.size||blob.size!==info.size)throw new Error('File scaricato incompleto');
+        return blob;
       }catch(e:any){
         if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
-        last=e;if(attempt<4)await sleep(1500*(attempt+1),signal);
+        if(attempt<4)await sleep(1500*(attempt+1),signal);
       }
     }
-    throw new Error(`Non riesco a scaricare la traccia pronta: ${last?.message||last}`);
+    // Ultimo ripiego: HTTP nativo in base64, sempre fuori dalla WebView.
+    for(let attempt=0;attempt<=2;attempt++){
+      if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
+      try{return await downloadNativeFallback(path,kind)}
+      catch(e:any){
+        if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
+        if(attempt<2)await sleep(1500*(attempt+1),signal);
+      }
+    }
+    throw new Error(DOWNLOAD_ERROR);
   }
-  let last:any;
   for(let attempt=0;attempt<=4;attempt++){
     try{
       const r=await fetch(API_URL+path,{signal});
-      if(r.ok)return await r.blob();
-      let msg=`Download ZENO non riuscito (${r.status})`;try{msg=(await r.json()).error||msg}catch{}
-      if(r.status<500)throw new Error(msg);last=new Error(msg);
-    }catch(e:any){if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');last=e}
+      if(r.ok){const blob=await r.blob();if(!blob.size)throw new Error('File scaricato vuoto');return blob}
+      if(r.status<500)throw new Error(DOWNLOAD_ERROR);
+    }catch(e:any){
+      if(signal?.aborted)throw new DOMException('Produzione annullata','AbortError');
+      if(e?.message===DOWNLOAD_ERROR)throw e;
+    }
     if(attempt<4)await sleep(1500*(attempt+1),signal);
   }
-  throw new Error(`Non riesco a scaricare la traccia pronta: ${last?.message||last}`);
+  throw new Error(DOWNLOAD_ERROR);
 }

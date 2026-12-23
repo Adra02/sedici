@@ -1,3 +1,8 @@
+## ZENO 2.3.0 — download traccia pronta (2026-12-23)
+- Fix ENOENT `cache/zeno-online/<job>-final.wav`: cartella creata ricorsivamente prima di `Filesystem.downloadFile` per final/meta/stem, retry, verifica esistenza/dimensione, ripiego HTTP nativo base64, errore italiano senza percorso tecnico.
+- Stessa protezione cartella/verifica per export/condivisione in cache.
+- Versione 2.3.0/versionCode 16/release v2.3.0.
+
 ## ZENO 2.2.9 — gate armonie parziale (2026-12-23)
 
 - Stem mischiato/bleed o voce separata debole non bloccano più l'intera produzione: armonie saltate con avviso in note/meta, doppie ridotte, sporche sempre create se spuntate, mix/master completati.

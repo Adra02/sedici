@@ -2,7 +2,7 @@ name: APK Android
 on:
   push:
     branches: [main]
-    tags: ['v2.2.9']
+    tags: ['v2.3.0']
   workflow_dispatch:
 permissions:
   contents: write
@@ -45,15 +45,15 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx cap add android
-      - name: Imposta versione 2.2.9, branding e plugin nativi offline
+      - name: Imposta versione 2.3.0, branding e plugin nativi offline
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
           gradle=Path('android/app/build.gradle'); text=gradle.read_text()
-          text2=re.sub(r'versionCode\s+\d+', 'versionCode 15', text, count=1)
-          text2=re.sub(r'versionName\s+"[^"]+"', 'versionName "2.2.9"', text2, count=1)
-          if 'versionCode 15' not in text2 or 'versionName "2.2.9"' not in text2: raise SystemExit('Versione Android non impostata')
+          text2=re.sub(r'versionCode\s+\d+', 'versionCode 16', text, count=1)
+          text2=re.sub(r'versionName\s+"[^"]+"', 'versionName "2.3.0"', text2, count=1)
+          if 'versionCode 16' not in text2 or 'versionName "2.3.0"' not in text2: raise SystemExit('Versione Android non impostata')
           gradle.write_text(text2); print([l for l in text2.splitlines() if 'version' in l or 'applicationId' in l])
           PY
           python3 - <<'PY'
@@ -157,7 +157,7 @@ jobs:
           if 'vosk-android' not in text:
               text = text.replace('dependencies {', 'dependencies {\n' + deps, 1)
           if 'abiFilters' not in text:
-              text = text.replace('versionName "2.2.9"', 'versionName "2.2.9"\n        ndk { abiFilters "arm64-v8a" }', 1)
+              text = text.replace('versionName "2.3.0"', 'versionName "2.3.0"\n        ndk { abiFilters "arm64-v8a" }', 1)
           if 'noCompress' not in text:
               text = text.replace('buildTypes {', 'androidResources { noCompress "onnx", "mdl", "fst" }\n    buildTypes {', 1)
           import re as _re
@@ -353,7 +353,7 @@ jobs:
           for marker in INTERNET ACCESS_NETWORK_STATE POST_NOTIFICATIONS FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC FOREGROUND_SERVICE_MICROPHONE WAKE_LOCK ZenoBackgroundService configChanges; do grep -q "$marker" /tmp/merged-manifest.txt || { echo "ERRORE manifest APK background: manca $marker"; exit 1; }; done
           echo "Share intent audio presente nell'APK"
           "$AAPT2" dump badging android/app/build/outputs/apk/release/app-release.apk > /tmp/badging.txt
-          grep -q "package: name='app.sedici.rap' versionCode='15' versionName='2.2.9'" /tmp/badging.txt || { echo 'ERRORE APK: package/versionCode/versionName non app.sedici.rap/15/2.2.9'; cat /tmp/badging.txt; exit 1; }
+          grep -q "package: name='app.sedici.rap' versionCode='16' versionName='2.3.0'" /tmp/badging.txt || { echo 'ERRORE APK: package/versionCode/versionName non app.sedici.rap/16/2.3.0'; cat /tmp/badging.txt; exit 1; }
           grep -q "application-label:'ZENO'" /tmp/badging.txt || { echo 'ERRORE APK: label ZENO assente'; cat /tmp/badging.txt; exit 1; }
           grep -Eq "application: label='ZENO' icon='res/[^']+'" /tmp/badging.txt || { echo 'ERRORE APK: icona applicazione assente'; cat /tmp/badging.txt; exit 1; }
           if grep -q 'android:debuggable.*true' /tmp/merged-manifest.txt; then echo 'ERRORE APK: debuggable=true'; exit 1; fi
@@ -399,15 +399,15 @@ jobs:
         run: |
           APP_NAME=$(python3 -c "import re; print(re.search(r\"APP_NAME = '([^']+)'\", open('src/branding.ts').read()).group(1))")
           NOTES="Stato sempre salvato e ripresa esatta dopo cambio app/schermo spento, produzione in background con notifica progresso e notifica Traccia pronta. Audit completo e Demo pronta: pagina Cosa vuoi che faccia, separazione beat/voce offline, pulizia, Auto-Tune solo voce, doppie, sporche create se spunta attiva, armonie, effetti, mix/master, A/B senza cambiare le impostazioni salvate e progetto modificabile traccia per traccia. Solo arm64-v8a. Fai backup completo prima di installare."
-          if gh release view v2.2.9 >/dev/null 2>&1; then
-            gh release edit v2.2.9 --title "$APP_NAME 2.2.9" --notes "$NOTES"
+          if gh release view v2.3.0 >/dev/null 2>&1; then
+            gh release edit v2.3.0 --title "$APP_NAME 2.3.0" --notes "$NOTES"
           else
-            gh release create v2.2.9 --title "$APP_NAME 2.2.9" --notes "$NOTES"
+            gh release create v2.3.0 --title "$APP_NAME 2.3.0" --notes "$NOTES"
           fi
-          gh release upload v2.2.9 zeno.apk zeno.apk.sha256 --clobber
+          gh release upload v2.3.0 zeno.apk zeno.apk.sha256 --clobber
       - uses: actions/upload-artifact@v4
         with:
-          name: zeno-v2.2.9-apk
+          name: zeno-v2.3.0-apk
           path: |
             zeno.apk
             zeno.apk.sha256

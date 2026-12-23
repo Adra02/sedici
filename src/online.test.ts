@@ -8,6 +8,19 @@ describe('produzione online ZENO',()=>{
     expect(client).not.toMatch(/x-zeno-pin|pin/i); expect(remix).not.toMatch(/Indirizzo server|PIN personale|type="password"/);
     expect(client).toContain('CapacitorHttp.request'); expect(client).toContain('Filesystem.downloadFile');
     expect(client).toMatch(/Non riesco a collegarmi/);
+    // Regressione 2.2.9: ENOENT cache/zeno-online/<job>-final.wav sul telefono.
+    expect(client).toContain("Filesystem.mkdir({path,directory:Directory.Cache,recursive:true})");
+    expect(client).toContain("await ensureCacheDir('zeno-online')");
+    expect(client.indexOf("await ensureCacheDir('zeno-online')")).toBeLessThan(client.indexOf('Filesystem.downloadFile'));
+    expect(client).toContain('Filesystem.stat({path:file,directory:Directory.Cache})');
+    expect(client).toContain('blob.size!==info.size');
+    expect(client).toContain("responseType:'blob'");
+    expect(client).toContain('downloadNativeFallback');
+    expect(client.slice(client.indexOf('export async function downloadOnline'))).not.toContain('last?.message');
+    const files=readFileSync('src/files.ts','utf8');
+    expect(files).toContain('Filesystem.mkdir({ path: dir, directory: Directory.Cache, recursive: true })');
+    expect(files.indexOf('Filesystem.mkdir')).toBeLessThan(files.indexOf('Filesystem.writeFile'));
+    expect(files).toContain('info.size !== f.blob.size');
     const wf=readFileSync('.github/workflows/android.yml','utf8');
     expect(wf).toContain('android.permission.INTERNET'); expect(wf).toContain('android.permission.ACCESS_NETWORK_STATE');
   });
