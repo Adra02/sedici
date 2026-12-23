@@ -19,88 +19,45 @@ import java.util.zip.GZIPInputStream
  * ~123k entry), poi [search] è una lookup su mappa: istantanea, anche
  * dal main thread. Istanza riusabile e thread-safe dopo il load.
  */
-class Rimario private constructor(
-    private val byKey: Map<String, List<RhymeEntry>>,
-    private val byAssonance: Map<String, List<RhymeEntry>>,
-    private val englishWords: Set<String>,
-    /** Numero totale di parole indicizzate. */
-    val size: Int,
-) {
-    data class RhymeEntry(
-        val word: String,
-        val english: Boolean,
-        val syllables: Int,
-        val key: String,
-        val assonance: String,
-    )
-
-    data class RhymeResult(
-        /** Stessa chiave fonetica finale: rima piena. */
-        val exact: List<RhymeEntry>,
-        /** Stesse vocali finali: assonanza. */
-        val assonant: List<RhymeEntry>,
-    )
-
-    /**
-     * Rime per l'ultima parola di [query] (accetta anche una barra intera).
-     * @param includeEnglish includi gli inglesismi rap/trap (default sì).
-     * @param syllables se non null, solo parole con quel numero di sillabe.
-     * @param limit massimo per ciascuna delle due liste.
-     */
-    fun search(
-        query: String,
-        includeEnglish: Boolean = true,
-        syllables: Int? = null,
-        limit: Int = 80,
-    ): RhymeResult {
-        val q = lastWord(query)
-        if (q.isEmpty() || limit <= 0) return RhymeResult(emptyList(), emptyList())
-        val isEnglish = q in englishWords
-        val key = rhymeKey(q, isEnglish)
-        val ass = assonanceKey(q, isEnglish)
-        fun ok(e: RhymeEntry) =
-            e.word != q && (includeEnglish || !e.english) && (syllables == null || e.syllables == syllables)
-        val exact = byKey[key].orEmpty().filter(::ok).take(limit)
-        val exactWords = exact.mapTo(HashSet()) { it.word }
-        val assonant = if (ass.length >= 2)
-            byAssonance[ass].orEmpty().filter { ok(it) && it.word !in exactWords }.take(limit)
-        else emptyList()
-        return RhymeResult(exact, assonant)
-    }
-
-    companion object {
-        const val ASSET_NAME = "rimario-index.txt.gz"
-
-        @Volatile private var instance: Rimario? = null
-
-        /** Carica (una sola volta) e indicizza. Chiamare fuori dal main thread. */
-        fun load(context: Context): Rimario {
-            instance?.let { return it }
-            return synchronized(this) {
-                instance ?: build(context).also { instance = it }
-            }
-        }
-
-        private fun build(context: Context): Rimario {
-            val byKey = HashMap<String, MutableList<RhymeEntry>>(8192)
-            val byAss = HashMap<String, MutableList<RhymeEntry>>(1024)
-            val english = HashSet<String>()
-            var count = 0
-            context.applicationContext.assets.open(ASSET_NAME).use { raw ->
-                BufferedReader(InputStreamReader(GZIPInputStream(raw), Charsets.UTF_8), 65536).useLines { lines ->
-                    for (line in lines) {
-                        val a=line.split('\t'); if(a.size<5) continue
-                        val entry=RhymeEntry(a[0],a[4]=="1",a[3].toIntOrNull()?:1,a[1],a[2])
-                        byKey.getOrPut(entry.key){mutableListOf()}+=entry
-                        byAss.getOrPut(entry.assonance){mutableListOf()}+=entry
-                        if(entry.english)english+=entry.word
-                        count++
-                    }
+class Rimario private constructor(private val context: Context) {
+    data class RhymeEntry(val word: String, val english: Boolean, val syllables: Int, val key: String, val assonance: String)
+    data class RhymeResult(val exact: List<RhymeEntry>, val assonant: List<RhymeEntry>)
+    val size: Int = 123435
+    private val shardCache = java.util.concurrent.ConcurrentHashMap<String, Map<String, List<RhymeEntry>>>()
+    private fun safe(s: String) = s.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").ifEmpty { "_" }
+    private fun loadShard(prefix: String): Map<String, List<RhymeEntry>> = shardCache.getOrPut(prefix) {
+        val map = HashMap<String, MutableList<RhymeEntry>>()
+        runCatching {
+            context.assets.open("rimario/k/${safe(prefix)}.txt.gz").use { raw ->
+                BufferedReader(InputStreamReader(GZIPInputStream(raw), Charsets.UTF_8), 32768).useLines { lines ->
+                    for (line in lines) { val a=line.split('\t'); if(a.size>=3) map.getOrPut(a[0]){mutableListOf()} += RhymeEntry(a[1], a[2]=="1", 0, a[0], "") }
                 }
             }
-            return Rimario(byKey, byAss, english, count)
         }
-
+        map
+    }
+    private fun loadAssonance(ass: String): List<RhymeEntry> {
+        val out=mutableListOf<RhymeEntry>()
+        runCatching { context.assets.open("rimario/a/${safe(ass)}.txt.gz").use { raw ->
+            BufferedReader(InputStreamReader(GZIPInputStream(raw), Charsets.UTF_8), 32768).useLines { lines ->
+                for(line in lines){val a=line.split('\t'); if(a.size>=2) out+=RhymeEntry(a[0],a[1]=="1",0,"",ass)}
+            } } }
+        return out
+    }
+    fun search(query: String, includeEnglish: Boolean = true, syllables: Int? = null, limit: Int = 80): RhymeResult {
+        val q=lastWord(query); if(q.isEmpty()||limit<=0) return RhymeResult(emptyList(),emptyList())
+        // Inglesismi comuni: prova anche chiave inglese se quella italiana non trova nulla.
+        var key=rhymeKey(q,false); var exact=loadShard(key.take(2))[key].orEmpty()
+        if(exact.isEmpty()){ val ek=rhymeKey(q,true); val e=loadShard(ek.take(2))[ek].orEmpty(); if(e.isNotEmpty()){key=ek;exact=e} }
+        fun ok(e:RhymeEntry)=e.word!=q&&(includeEnglish||!e.english)
+        val ex=exact.filter(::ok).take(limit); val seen=ex.mapTo(HashSet()){it.word}
+        val ass=assonanceKey(q,false)
+        val assonant=if(ass.length>=2) loadAssonance(ass).filter{ok(it)&&it.word !in seen}.take(limit) else emptyList()
+        return RhymeResult(ex,assonant)
+    }
+    companion object {
+        @Volatile private var instance: Rimario? = null
+        fun load(context: Context): Rimario = instance ?: synchronized(this){ instance ?: Rimario(context.applicationContext).also{instance=it} }
         // ---- porting core.ts: stesse regole, stessi risultati ----
 
         // Pattern precompilati: crearli per parola rendeva l'indicizzazione

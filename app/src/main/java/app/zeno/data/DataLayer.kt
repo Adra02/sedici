@@ -158,7 +158,7 @@ class AndroidConnectivityMonitor(context: Context) : ConnectivityMonitor {
 
 /** Crea tutte le dipendenze dati per la UI, già collegate alle implementazioni vere. */
 fun createZenoData(context: Context): ZenoData {
-    val rhymes = OfflineRhymingDictionary(context).also { it.preload() }
+    val rhymes = OfflineRhymingDictionary(context)
     return ZenoData(
         notes = FileNotesRepository(context),
         rhymes = rhymes,

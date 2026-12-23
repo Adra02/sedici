@@ -55,6 +55,7 @@ fun NotesScreen(
     var searchWord by remember { mutableStateOf("") }
     var rhymeResults by remember { mutableStateOf<List<String>>(emptyList()) }
     var rhymeWord by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
 
     val lastWord = remember(text) {
         text.trimEnd()
@@ -71,13 +72,13 @@ fun NotesScreen(
     val currentWord by rememberUpdatedState(effectiveWord)
     LaunchedEffect(effectiveWord) {
         if (effectiveWord.length < 2) {
-            rhymeResults = emptyList()
+            rhymeResults = emptyList(); searching=false
             rhymeWord = effectiveWord
         } else {
-            val requestedWord = effectiveWord
+            val requestedWord = effectiveWord; searching=true
             rhymes.rhymesFor(requestedWord) { results ->
                 if (requestedWord == currentWord) {
-                    rhymeResults = results
+                    rhymeResults = results; searching=false
                     rhymeWord = requestedWord
                 }
             }
@@ -145,6 +146,8 @@ fun NotesScreen(
                 Text(
                     text = if (effectiveWord.length < 2) {
                         "Scrivi una parola e qui compaiono le rime."
+                    } else if (searching) {
+                        "Cerco rime…"
                     } else {
                         "Nessuna rima trovata."
                     },
