@@ -26,21 +26,21 @@ jobs:
         run: |
           mkdir -p "$HOME/.android"
           cp ci/debug.keystore "$HOME/.android/debug.keystore"
-          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey > "$RUNNER_TEMP/cert.txt"
+          keytool -list -v -keystore ci/debug.keystore -storepass android -alias androiddebugkey > "$RUNNER_TEMP/cert.txt"
           grep -i "SHA256:" "$RUNNER_TEMP/cert.txt"
           grep -qi "A9:1F:75:E6" "$RUNNER_TEMP/cert.txt"
-      - name: Test e build APK firmato
+      - name: Test e build APK
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - name: Verifica APK
+      - name: Firma e verifica APK
         run: |
           APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
           test -n "$APK"
-          cp "$APK" zeno.apk
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)
+          "$APKSIGNER" sign --ks ci/debug.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out zeno.apk "$APK"
           ls -lh zeno.apk
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort | tail -1)
           "$AAPT" dump badging zeno.apk | head -5
           "$AAPT" dump badging zeno.apk | grep "versionName='3.0.2'"
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)
           "$APKSIGNER" verify --print-certs zeno.apk | tee "$RUNNER_TEMP/apksig.txt"
           grep -qi "a91f75e6" "$RUNNER_TEMP/apksig.txt"
       - uses: actions/upload-artifact@v4
