@@ -15,6 +15,7 @@ import app.zeno.audio.Scale
 import app.zeno.audio.TrackId
 import app.zeno.data.ConnectivityMonitor
 import app.zeno.data.NotesRepository
+import app.zeno.data.RhymeSections
 import app.zeno.data.RhymingDictionary
 import app.zeno.data.UpdateChecker
 import app.zeno.data.UpdateInfo
@@ -342,13 +343,12 @@ fun fakeZenoData(): ZenoData {
         rhymes = object : RhymingDictionary {
             override fun rhymesFor(
                 word: String,
-                limit: Int,
-                onResult: (List<String>) -> Unit,
+                onResult: (RhymeSections) -> Unit,
             ) {
                 val key = word.lowercase()
                 val results = rhymeBank[key]
                     ?: rhymeBank.values.flatten().filter { it.takeLast(3) == key.takeLast(3) }
-                onResult(results.take(limit))
+                onResult(RhymeSections(results))
             }
         },
         updates = object : UpdateChecker {
