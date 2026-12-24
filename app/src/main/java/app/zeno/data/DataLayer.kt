@@ -89,14 +89,17 @@ class OfflineRhymingDictionary(context: Context) : RhymingDictionary {
         Thread(r, "zeno-rimario").apply { isDaemon = true }
     }
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val cache=java.util.concurrent.ConcurrentHashMap<String,RhymeSections>()
     private val generation=java.util.concurrent.atomic.AtomicInteger(0)
     override fun rhymesFor(word: String, onResult: (RhymeSections) -> Unit) {
         val gen=generation.incrementAndGet(); val key=word.lowercase()
-        cache[key]?.let{onResult(it);return}
+        // Callback sempre sul thread principale: la UI non deve mai
+        // ricevere risultati da un thread worker.
+        cache[key]?.let{mainHandler.post{onResult(it)};return}
         executor.execute { if(gen!=generation.get())return@execute
-            val sections=try{val r=Rimario.load(appContext).search(word);RhymeSections(r.perfect,r.imperfect)}catch(_:Exception){RhymeSections()}
-            cache[key]=sections; if(gen==generation.get())onResult(sections)
+            val sections=try{val r=Rimario.load(appContext).search(word);RhymeSections(r.perfect,r.imperfect)}catch(_:Throwable){RhymeSections()}
+            cache[key]=sections; if(gen==generation.get())mainHandler.post{onResult(sections)}
         }
     }
 
@@ -130,11 +133,11 @@ class AndroidConnectivityMonitor(context: Context) : ConnectivityMonitor {
         }
     }
 
-    private fun currentOnline(): Boolean {
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
+    private fun currentOnline(): Boolean = runCatching {
+        val network = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(false)
 
     private fun update() {
         val now = currentOnline()

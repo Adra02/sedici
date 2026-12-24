@@ -31,6 +31,12 @@ object VerseGenerator {
             line.replace(Regex("\\s+"), " ").trim().trimEnd(',', ';', '.')
                 .replaceFirstChar { it.uppercaseChar() }
 
+        // Grammi gia' scritti calcolati una volta sola: prima venivano
+        // ricalcolati per ogni candidato e con testo lungo l'app si bloccava.
+        val existingGrams: Set<String> = lines.flatMap { line ->
+            wordsOf(line).windowed(4).map { it.joinToString(" ") }
+        }.toSet()
+
         fun candidates(prefixes: List<String>): List<String> {
             val out = mutableListOf<String>()
             for (ending in endings) {
@@ -49,13 +55,14 @@ object VerseGenerator {
             return out.map { clean(it) }
                 .filter { it.lowercase() !in existing }
                 .filter { line -> BANNED_PHRASES.none { line.lowercase().contains(it) } }
-                .filter { line -> !sharesLongRun(line, lines) }
+                .filter { line -> !sharesLongRun(line, existingGrams) }
                 .filter { it.endsWith(rhyme, ignoreCase = true) }
                 .distinct()
         }
 
         // 1) Esatto in sillabe; a parità, preferisci il tema del testo.
-        val exact = candidates(themed + generic).filter { syllables(it) == target }
+        val scored = candidates(themed + generic).map { it to syllables(it) }
+        val exact = scored.filter { it.second == target }.map { it.first }
         if (exact.isNotEmpty()) {
             val themedExact = exact.filter { line ->
                 themed.any { line.startsWith(it.replaceFirstChar { c -> c.uppercaseChar() }) }
@@ -65,12 +72,11 @@ object VerseGenerator {
         }
         // 2) Barra precedente brevissima (es. una parola): la frase sensata
         //    più corta possibile; esatto sarebbe la sola rima, senza senso.
-        val all = candidates(themed + generic)
-        if (all.isEmpty()) return clean(endings.first())
-        return all.minWithOrNull(
-            compareBy<String> { kotlin.math.abs(syllables(it) - target) }
-                .thenBy { syllables(it) }
-        ) ?: clean(endings.first())
+        if (scored.isEmpty()) return clean(endings.first())
+        return scored.minWithOrNull(
+            compareBy<Pair<String, Int>> { kotlin.math.abs(it.second - target) }
+                .thenBy { it.second }
+        )?.first ?: clean(endings.first())
     }
 
     // Mai copie dei suoi testi/hook: frasi nuove, solo stile e temi.
@@ -80,15 +86,15 @@ object VerseGenerator {
         "ebbene sì", "grossi pensieri", "cosa penso", "tempo perso", "uh davvero",
     )
 
+    private fun wordsOf(t: String): List<String> =
+        t.lowercase().split(Regex("[^a-zàèéìòù']+")).filter { it.isNotBlank() }
+
     /** Vero se la barra condivide 4+ parole consecutive con una barra già scritta. */
-    private fun sharesLongRun(candidate: String, existingLines: List<String>): Boolean {
-        fun words(t: String) = t.lowercase().split(Regex("[^a-zàèéìòù']+")).filter { it.isNotBlank() }
-        val cw = words(candidate)
+    private fun sharesLongRun(candidate: String, existingGrams: Set<String>): Boolean {
+        if (existingGrams.isEmpty()) return false
+        val cw = wordsOf(candidate)
         if (cw.size < 4) return false
-        val grams = cw.windowed(4).map { it.joinToString(" ") }.toSet()
-        return existingLines.any { line ->
-            words(line).windowed(4).any { it.joinToString(" ") in grams }
-        }
+        return cw.windowed(4).any { it.joinToString(" ") in existingGrams }
     }
 
     /** Sillabe italiane per parola (dittonghi inclusi, niente sinalefe). */

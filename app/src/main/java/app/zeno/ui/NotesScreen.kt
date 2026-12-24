@@ -109,6 +109,14 @@ fun NotesScreen(
         }
     }
 
+    // Finali gia' usati: calcolati solo quando il testo cambia, non a
+    // ogni ricomposizione (con testo lungo bloccava la schermata).
+    val usedEndings = remember(text) {
+        text.lines().map { line ->
+            line.trim().split(Regex("\\s+")).lastOrNull()
+                ?.trim { !it.isLetterOrDigit() && it != '\'' }?.lowercase().orEmpty()
+        }.filter { it.isNotBlank() }.toSet()
+    }
     val lineCount = if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
     val wordCount = remember(text) {
         text.split(Regex("\\s+")).count { it.isNotBlank() }
@@ -218,7 +226,8 @@ fun NotesScreen(
                 val onRhymeTap: (String) -> Unit = { rhyme ->
                     // Tocco rima: crea subito la barra successiva,
                     // adatta al testo e chiusa con la rima scelta.
-                    val generated = VerseGenerator.nextLine(text, rhyme)
+                    val generated = runCatching { VerseGenerator.nextLine(text, rhyme) }
+                        .getOrDefault(rhyme)
                     val separator = when {
                         text.isEmpty() || text.endsWith("\n") -> ""
                         else -> "\n"
@@ -229,10 +238,6 @@ fun NotesScreen(
                     searchWord = ""
                 }
                 // Rime già usate come finale nelle sue barre: in fondo e segnalate.
-                val usedEndings = text.lines().map { line ->
-                    line.trim().split(Regex("\\s+")).lastOrNull()
-                        ?.trim { !it.isLetterOrDigit() && it != '\'' }?.lowercase().orEmpty()
-                }.filter { it.isNotBlank() }.toSet()
                 val perfectShown = rhymeResults.perfect.sortedBy { it.lowercase() in usedEndings }
                 val imperfectShown = rhymeResults.imperfect.sortedBy { it.lowercase() in usedEndings }
                 if (perfectShown.isNotEmpty()) {
@@ -362,7 +367,9 @@ fun NotesScreen(
                                     editor.isFocusable = true
                                     editor.isFocusableInTouchMode = true
                                     editor.requestFocus()
-                                    val offset = editor.getOffsetForPosition(event.x, event.y)
+                                    val offset = runCatching {
+                                        editor.getOffsetForPosition(event.x, event.y)
+                                    }.getOrDefault(editor.text.length)
                                     editor.setSelection(offset.coerceIn(0, editor.text.length))
                                     val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager
                                     imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
