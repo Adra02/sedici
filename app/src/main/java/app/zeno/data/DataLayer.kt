@@ -79,9 +79,9 @@ class FileNotesRepository(context: Context) : NotesRepository {
 }
 
 /**
- * Rimario per la UI: carica/indicizza l'asset una volta su thread dedicato
- * (le prime richieste aspettano in coda), poi risponde con rime piene
- * seguite da assonanze, inglesismi inclusi. Callback su thread worker.
+ * Rimario per la UI: shard per chiave su thread dedicato, risposte
+ * istantanee con rime perfette e imperfette separate come cercarime.it,
+ * inglesismi inclusi. Callback su thread worker.
  */
 class OfflineRhymingDictionary(context: Context) : RhymingDictionary {
     private val appContext = context.applicationContext
@@ -89,14 +89,14 @@ class OfflineRhymingDictionary(context: Context) : RhymingDictionary {
         Thread(r, "zeno-rimario").apply { isDaemon = true }
     }
 
-    private val cache=java.util.concurrent.ConcurrentHashMap<String,List<String>>()
+    private val cache=java.util.concurrent.ConcurrentHashMap<String,RhymeSections>()
     private val generation=java.util.concurrent.atomic.AtomicInteger(0)
-    override fun rhymesFor(word: String, limit: Int, onResult: (List<String>) -> Unit) {
-        val gen=generation.incrementAndGet(); val key=word.lowercase()+"|"+limit
+    override fun rhymesFor(word: String, onResult: (RhymeSections) -> Unit) {
+        val gen=generation.incrementAndGet(); val key=word.lowercase()
         cache[key]?.let{onResult(it);return}
         executor.execute { if(gen!=generation.get())return@execute
-            val words=try{val r=Rimario.load(appContext).search(word,limit=limit);(r.exact+r.assonant).map{it.word}.take(limit)}catch(_:Exception){emptyList()}
-            cache[key]=words; if(gen==generation.get())onResult(words)
+            val sections=try{val r=Rimario.load(appContext).search(word);RhymeSections(r.perfect,r.imperfect)}catch(_:Exception){RhymeSections()}
+            cache[key]=sections; if(gen==generation.get())onResult(sections)
         }
     }
 

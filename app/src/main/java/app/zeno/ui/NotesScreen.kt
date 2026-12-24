@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.zeno.data.NotesRepository
+import app.zeno.data.RhymeSections
 import app.zeno.data.RhymingDictionary
 import app.zeno.data.VerseGenerator
 import app.zeno.BeatPlayer
@@ -63,7 +64,7 @@ fun NotesScreen(
 ) {
     var text by remember { mutableStateOf(notes.loadNote()) }
     var searchWord by remember { mutableStateOf("") }
-    var rhymeResults by remember { mutableStateOf<List<String>>(emptyList()) }
+    var rhymeResults by remember { mutableStateOf(RhymeSections()) }
     var rhymeWord by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
 
@@ -82,7 +83,7 @@ fun NotesScreen(
     val currentWord by rememberUpdatedState(effectiveWord)
     LaunchedEffect(effectiveWord) {
         if (effectiveWord.length < 2) {
-            rhymeResults = emptyList(); searching=false
+            rhymeResults = RhymeSections(); searching=false
             rhymeWord = effectiveWord
         } else {
             val requestedWord = effectiveWord; searching=true
@@ -187,7 +188,7 @@ fun NotesScreen(
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
-            if (rhymeResults.isEmpty()) {
+            if (rhymeResults.perfect.isEmpty() && rhymeResults.imperfect.isEmpty()) {
                 Text(
                     text = if (effectiveWord.length < 2) {
                         "Scrivi una parola e qui compaiono le rime."
@@ -200,25 +201,46 @@ fun NotesScreen(
                     fontSize = 13.sp,
                 )
             } else {
-                LazyRow {
-                    items(rhymeResults) { rhyme ->
-                        PillChip(
-                            text = rhyme,
-                            selected = false,
-                            onClick = {
-                                // Tocco rima: crea subito la barra successiva,
-                                // adatta al testo e chiusa con la rima scelta.
-                                val generated = VerseGenerator.nextLine(text, rhyme)
-                                val separator = when {
-                                    text.isEmpty() || text.endsWith("\n") -> ""
-                                    else -> "\n"
-                                }
-                                text = text + separator + generated
-                                notes.saveNote(text)
-                                searchWord = ""
-                            },
-                            modifier = Modifier.padding(end = 8.dp),
-                        )
+                // Come cercarime.it: prima le perfette, poi le imperfette separate.
+                val onRhymeTap: (String) -> Unit = { rhyme ->
+                    // Tocco rima: crea subito la barra successiva,
+                    // adatta al testo e chiusa con la rima scelta.
+                    val generated = VerseGenerator.nextLine(text, rhyme)
+                    val separator = when {
+                        text.isEmpty() || text.endsWith("\n") -> ""
+                        else -> "\n"
+                    }
+                    text = text + separator + generated
+                    notes.saveNote(text)
+                    searchWord = ""
+                }
+                if (rhymeResults.perfect.isNotEmpty()) {
+                    Text("Perfette", color = ZenoColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    LazyRow {
+                        items(rhymeResults.perfect) { rhyme ->
+                            PillChip(
+                                text = rhyme,
+                                selected = false,
+                                onClick = { onRhymeTap(rhyme) },
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        }
+                    }
+                }
+                if (rhymeResults.imperfect.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Imperfette", color = ZenoColors.TextSecondary, fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    LazyRow {
+                        items(rhymeResults.imperfect) { rhyme ->
+                            PillChip(
+                                text = rhyme,
+                                selected = false,
+                                onClick = { onRhymeTap(rhyme) },
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        }
                     }
                 }
             }

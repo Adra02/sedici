@@ -10,8 +10,8 @@ android {
         applicationId = "app.sedici.rap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "3.1.7"
+        versionCode = 36
+        versionName = "3.1.8"
     }
     buildTypes {
         release { isMinifyEnabled = false }

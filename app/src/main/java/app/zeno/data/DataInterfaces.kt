@@ -16,13 +16,20 @@ interface NotesRepository {
     fun saveNote(text: String)
 }
 
+/** Rime divise come cercarime.it: perfette prima, imperfette separate. */
+data class RhymeSections(
+    val perfect: List<String> = emptyList(),
+    val imperfect: List<String> = emptyList(),
+)
+
 /** Rimario. Risposte asincrone: il callback può arrivare da qualsiasi thread. */
 interface RhymingDictionary {
     /**
-     * Rime per [word] (per suono, inglesismi rap/trap inclusi).
-     * [onResult] riceve al massimo [limit] parole, le migliori per prime.
+     * Rime per [word]: perfette (stessa terminazione accentata) e
+     * imperfette assonanti/consonanti, ordinate per lunghezza e
+     * alfabeto, inglesismi rap/trap inclusi.
      */
-    fun rhymesFor(word: String, limit: Int = 40, onResult: (List<String>) -> Unit)
+    fun rhymesFor(word: String, onResult: (RhymeSections) -> Unit)
 }
 
 data class UpdateInfo(
