@@ -1,12 +1,14 @@
 package app.zeno.data
 
 /**
- * Generatore offline e istantaneo della barra successiva.
+ * Generatore offline della barra successiva.
  *
- * Non usa rete né modelli: legge tema, persona e lunghezza delle ultime
- * barre, riconosce la forma grammaticale della rima scelta e compone una
- * frase italiana coerente che termina esattamente con quella parola.
- * La rotazione deterministica evita di riproporre la stessa barra.
+ * Regole (richiesta Alessandro 2026-12-24):
+ * - stessa lunghezza in sillabe della barra precedente;
+ * - frase logica e coerente col tema del testo;
+ * - chiude esattamente con la rima toccata.
+ * Niente modelli possessivi generici ("tutta la panama"): la rima entra
+ * con costruzioni grammaticalmente neutre (penso a..., parlo di...).
  */
 object VerseGenerator {
 
@@ -15,38 +17,99 @@ object VerseGenerator {
         if (rhyme.isBlank()) return ""
         val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
         val previous = lines.lastOrNull().orEmpty()
+        val target = if (previous.isBlank()) 11 else syllables(previous)
         val context = lines.takeLast(8).joinToString(" ").lowercase()
-        val previousWords = previous.split(Regex("\\s+")).count { it.isNotBlank() }
         val form = formOf(rhyme.lowercase())
-        val templates = templatesFor(form)
-        val clauses = clausesFor(context, rhyme.lowercase())
+        val endings = endingsFor(form, rhyme)
+        val themed = prefixesFor(context)
+        val generic = GENERIC_PREFIXES
         val existing = lines.map { it.lowercase() }.toSet()
         val seed = (text.hashCode() * 31 + rhyme.lowercase().hashCode() + lines.size * 101)
             .let { if (it == Int.MIN_VALUE) 0 else kotlin.math.abs(it) }
 
-        for (attempt in 0 until templates.size * clauses.size + templates.size) {
-            val template = templates[(seed + attempt) % templates.size]
-            if (Regex("\\b" + Regex.escape(rhyme.lowercase()) + "\\b").containsMatchIn(template.lowercase())) continue
-            val clause = clauses[(seed / 7 + attempt) % clauses.size]
-            val article = if (rhyme.firstOrNull()?.lowercaseChar() in listOf('a','e','i','o','u')) "l'" else "la "
-            var line = template.replace("{C}", clause).replace("{A}", article).replace("{R}", rhyme)
-            line = when {
-                previousWords in 1..5 -> shorten(line)
-                previousWords >= 11 && !line.startsWith("e ") -> "e mentre il tempo passa, $line"
-                else -> line
+        fun clean(line: String): String =
+            line.replace(Regex("\\s+"), " ").trim().trimEnd(',', ';', '.')
+                .replaceFirstChar { it.uppercaseChar() }
+
+        fun candidates(prefixes: List<String>): List<String> {
+            val out = mutableListOf<String>()
+            for (ending in endings) {
+                out += ending
+                for (prefix in prefixes) {
+                    if (prefix.lowercase().contains(rhyme.lowercase())) continue
+                    out += "$prefix, $ending"
+                    out += "$prefix e $ending"
+                }
+                // Barre lunghe: due clausole coerenti prima della chiusura.
+                for (a in prefixes) for (b in prefixes) {
+                    if (a == b) continue
+                    out += "$a, $b, ${endings.first()}"
+                }
             }
-            line = line.replace(Regex("\\s+"), " ").trim().trimEnd(',', ';', '.')
-            if (rhyme.firstOrNull()?.lowercaseChar() in listOf('a','e','i','o','u')) {
-                line = line.replace(" la $rhyme", " l'$rhyme")
-                    .replace(" una $rhyme", " un'$rhyme")
-                    .replace(" questa $rhyme", " quest'$rhyme")
-            }
-            if (line.lowercase() !in existing && line.endsWith(rhyme, ignoreCase = true)) {
-                return line.replaceFirstChar { it.uppercaseChar() }
-            }
+            return out.map { clean(it) }
+                .filter { it.lowercase() !in existing }
+                .filter { it.endsWith(rhyme, ignoreCase = true) }
+                .distinct()
         }
-        return "Resto in piedi, sempre $rhyme"
+
+        // 1) Esatto in sillabe; a parità, preferisci il tema del testo.
+        val exact = candidates(themed + generic).filter { syllables(it) == target }
+        if (exact.isNotEmpty()) {
+            val themedExact = exact.filter { line ->
+                themed.any { line.startsWith(it.replaceFirstChar { c -> c.uppercaseChar() }) }
+            }
+            val pool = themedExact.ifEmpty { exact }
+            return pool[seed % minOf(4, pool.size)]
+        }
+        // 2) Barra precedente brevissima (es. una parola): la frase sensata
+        //    più corta possibile; esatto sarebbe la sola rima, senza senso.
+        val all = candidates(themed + generic)
+        if (all.isEmpty()) return clean(endings.first())
+        return all.minWithOrNull(
+            compareBy<String> { kotlin.math.abs(syllables(it) - target) }
+                .thenBy { syllables(it) }
+        ) ?: clean(endings.first())
     }
+
+    /** Sillabe italiane per parola (dittonghi inclusi, niente sinalefe). */
+    fun syllables(text: String): Int =
+        text.lowercase().split(Regex("[^a-zàèéìòù']+"))
+            .filter { it.isNotBlank() }
+            .sumOf { wordSyllables(it.trim('\'')) }
+
+    private fun wordSyllables(w: String): Int {
+        if (w.isBlank()) return 0
+        SYLLABLE_OVERRIDES[w]?.let { return it }
+        val vowels = "aeiouàèéìòù"
+        var nuclei = 0
+        var prevVowel: Char? = null
+        var nucleusSize = 0
+        for (c in w) {
+            if (c !in vowels) { prevVowel = null; nucleusSize = 0; continue }
+            val weak = c == 'i' || c == 'u'
+            val prevWeak = prevVowel == 'i' || prevVowel == 'u'
+            val diphthong = prevVowel != null && nucleusSize < 2 &&
+                (weak != prevWeak || (weak && prevWeak)) &&
+                c !in "àèéìòù" && prevVowel !in "àèéìòù"
+            if (!diphthong) { nuclei++; nucleusSize = 1 } else nucleusSize++
+            prevVowel = c
+        }
+        return maxOf(1, nuclei)
+    }
+
+    private val SYLLABLE_OVERRIDES = mapOf(
+        "aiuto" to 3, "mia" to 2, "mio" to 2, "via" to 2, "buio" to 2,
+        "paura" to 3, "ansia" to 3, "storia" to 3, "indietro" to 3,
+        "riesco" to 3, "continuo" to 4, "cash" to 1, "flow" to 1, "play" to 1, "bro" to 1,
+        "show" to 1, "love" to 1, "life" to 1, "night" to 1, "light" to 1,
+        "game" to 1, "fame" to 1, "name" to 1, "time" to 1, "beat" to 1,
+        "street" to 1, "dream" to 1, "team" to 1, "king" to 1, "trap" to 1,
+        "rap" to 1, "flex" to 1, "stress" to 1, "drip" to 1, "gang" to 1,
+        "money" to 2, "sorry" to 2, "story" to 2, "baby" to 2, "crazy" to 2,
+        "party" to 2, "homie" to 2, "lonely" to 2, "only" to 2, "okay" to 2,
+        "display" to 2, "replay" to 2, "delay" to 2, "stay" to 1, "way" to 1,
+        "day" to 1, "say" to 1,
+    )
 
     private enum class Form {
         GERUND, INFINITIVE, PARTICIPLE_M, PARTICIPLE_F, PARTICIPLE_P,
@@ -101,174 +164,164 @@ object VerseGenerator {
         }
     }
 
-    private fun templatesFor(form: Form): List<String> = when (form) {
-        Form.GERUND -> listOf(
-            "resto sveglio, {C}, continuo {R}",
-            "guardo avanti, {C}, vado {R}",
-            "non mi fermo, {C}, resto {R}",
-            "stringo i denti, {C}, vivo {R}",
-            "ogni passo pesa, {C}, torno {R}",
-            "tengo il fiato, {C}, continuo {R}",
-            "la voce trema ma resta {R}",
-            "cammino piano, {C}, sempre {R}",
-        )
-        Form.INFINITIVE -> listOf(
-            "non ho più voglia di {R}",
-            "sto imparando ancora a {R}",
-            "non smetto mai di {R}",
-            "{C}, continuo a {R}",
-            "mi resta solo da {R}",
-            "ho scelto ancora di {R}",
-            "non serve scappare per {R}",
-            "{C}, provo a {R}",
-        )
-        Form.PARTICIPLE_M -> listOf(
-            "resto in piedi, {C}, anche se sono {R}",
-            "guardo lo specchio e mi vedo {R}",
-            "porto i segni di chi è {R}",
-            "{C}, non mi sento più {R}",
-            "torno a casa col passo {R}",
-            "resto vero, {C}, mai {R}",
-        )
-        Form.PARTICIPLE_F -> listOf(
-            "la mia voce resta {R}",
-            "{C}, la strada sembra {R}",
-            "porto una storia mai {R}",
-            "resta viva una promessa {R}",
-            "la notte scende, {C}, quasi {R}",
-            "guardo la luna, {C}, sembra {R}",
-        )
-        Form.PARTICIPLE_P -> listOf(
-            "siamo rimasti soli e {R}",
-            "{C}, restiamo sempre {R}",
-            "porto i ricordi ormai {R}",
-            "siamo cresciuti, {C}, mai {R}",
-            "restano i sogni ancora {R}",
-            "siamo partiti, {C}, già {R}",
-        )
-        Form.ADJECTIVE_M -> listOf(
-            "resto sveglio, {C}, sempre {R}",
-            "guardo avanti e resto {R}",
-            "non cambio faccia, resto {R}",
-            "{C}, mi sento ancora {R}",
-            "porto un cuore stanco ma {R}",
-            "resto da solo, {C}, più {R}",
-        )
-        Form.ADJECTIVE_F -> listOf(
-            "la mia voce resta {R}",
-            "{C}, la strada sembra {R}",
-            "porto una ferita ancora {R}",
-            "resta viva la parte più {R}",
-            "la notte arriva, {C}, lenta e {R}",
-            "guardo la luna, {C}, sempre {R}",
-        )
-        Form.ADJECTIVE_P -> listOf(
-            "restiamo svegli, {C}, sempre {R}",
-            "siamo cresciuti, {C}, ancora {R}",
-            "porto ricordi vivi e {R}",
-            "restano i sogni, {C}, sempre {R}",
-            "siamo partiti, {C}, già {R}",
-            "guardo i miei passi, {C}, mai {R}",
-        )
-        Form.ORDINAL_F -> listOf(
-            "non è finita, {C}, non è {A}{R}",
-            "guardo avanti, {C}, questa è la {R}",
-            "tra mille strade, {C}, scelgo la {R}",
-            "non chiudo gli occhi, {C}, aspetto la {R}",
-            "resta accesa l'anima, {C}, non è {A}{R}",
-            "se cade il mondo, {C}, resto per {A}{R}",
-            "conto le ore, {C}, voglio la {R}",
-            "non torno indietro, {C}, cerco la {R}",
-        )
-        Form.NOUN_M -> listOf(
-            "porto dentro, {C}, tutto il mio {R}",
-            "cerco ancora, {C}, un vero {R}",
-            "resto sveglio col peso del {R}",
-            "{C}, non perdo mai il mio {R}",
-            "guardo avanti, {C}, verso il {R}",
-            "mi resta addosso tutto il {R}",
-            "non vendo l'anima per un {R}",
-            "{C}, difendo ancora il mio {R}",
-        )
-        Form.NOUN_F -> listOf(
-            "porto dentro, {C}, tutta la mia {R}",
-            "cerco ancora, {C}, una vera {R}",
-            "resto sveglio col peso della {R}",
-            "{C}, non perdo mai la mia {R}",
-            "guardo avanti, {C}, verso la {R}",
-            "mi resta addosso tutta la {R}",
-            "non vendo l'anima per una {R}",
-            "{C}, difendo ancora la mia {R}",
-        )
-        Form.NOUN_E -> listOf(
-            "porto dentro, {C}, tutto questo {R}",
-            "cerco ancora, {C}, un po' di {R}",
-            "resto sveglio col peso di questo {R}",
-            "{C}, non perdo mai il mio {R}",
-            "guardo avanti, {C}, verso questo {R}",
-            "mi resta addosso tutto il {R}",
-            "non vendo l'anima per questo {R}",
-            "{C}, difendo ancora il mio {R}",
-        )
-        Form.NOUN_P -> listOf(
-            "porto dentro, {C}, tutti i miei {R}",
-            "conto ancora, {C}, i miei {R}",
-            "resto sveglio tra tutti questi {R}",
-            "{C}, non perdo mai i miei {R}",
-            "guardo avanti, {C}, oltre i {R}",
-            "mi restano addosso tutti i {R}",
-            "non vendo l'anima per i {R}",
-            "{C}, difendo ancora i miei {R}",
-        )
-        Form.ENGLISH -> listOf(
-            "resto vero, {C}, niente {R}",
-            "parlo chiaro, {C}, vivo il {R}",
-            "non cambio faccia per il {R}",
-            "{C}, tengo stretto il mio {R}",
-            "guardo avanti, {C}, sempre {R}",
-            "porto addosso, {C}, questo {R}",
-            "non vendo l'anima per il {R}",
-            "{C}, resto dentro il mio {R}",
-        )
+
+    /** Chiusure grammaticalmente neutre: la rima ha un ruolo sensato. */
+    private fun endingsFor(form: Form, r: String): List<String> {
+        val vowelStart = r.firstOrNull()?.lowercaseChar() in listOf('a', 'e', 'i', 'o', 'u')
+        val la = if (vowelStart) "l'$r" else "la $r"
+        val alla = if (vowelStart) "all'$r" else "alla $r"
+        val della = if (vowelStart) "dell'$r" else "della $r"
+        val il = when {
+            vowelStart -> "l'$r"
+            Regex("^(s[^aeiou]|z|gn|ps|pn|x|y)").containsMatchIn(r.lowercase()) -> "lo $r"
+            else -> "il $r"
+        }
+        val al = when {
+            vowelStart -> "all'$r"
+            il.startsWith("lo ") -> "allo $r"
+            else -> "al $r"
+        }
+        val del = when {
+            vowelStart -> "dell'$r"
+            il.startsWith("lo ") -> "dello $r"
+            else -> "del $r"
+        }
+        val a = if (vowelStart) "ad $r" else "a $r"
+        return when (form) {
+            Form.NOUN_F -> listOf(
+                "penso ancora $alla", "non dimentico $la", "parlo ancora $della",
+                "torno ancora $alla", "guardo lontano verso $la",
+                "resto vicino $alla", "penso $alla", "torno $alla",
+                "guardo $la", "cerco $la", "vedo $la", "sogno $la",
+                "guardo verso $la", "penso sempre $alla", "torno sempre $alla",
+                "parlo sempre $della", "non dimentico mai $la", "guardo solo $la",
+                "cerco solo $la", "penso solo $alla", "sento forte $la",
+                "porto dentro $la", "resto dentro $alla", "mi resta $la",
+            )
+            Form.NOUN_M -> listOf(
+                "penso ancora $al", "non dimentico $il", "parlo ancora $del",
+                "torno ancora $al", "guardo lontano verso $il",
+                "resto vicino $al", "penso $al", "torno $al",
+                "guardo $il", "cerco $il", "vedo $il", "sogno $il",
+                "guardo verso $il", "penso sempre $al", "torno sempre $al",
+                "parlo sempre $del", "non dimentico mai $il", "parlo $del",
+                "guardo solo $il", "cerco solo $il", "penso solo $al",
+                "sento forte $il", "porto dentro $il", "resto dentro $al",
+                "mi resta $il",
+            )
+            Form.NOUN_E, Form.NOUN_P -> listOf(
+                "penso ancora $a", "parlo ancora di $r", "non dimentico $r",
+                "torno ancora $a", "sento il peso di $r", "penso $a",
+            )
+            Form.GERUND -> listOf(
+                "continuo $r", "resto $r", "vado avanti $r",
+                "passo le notti $r", "vivo $r", "resto sveglio $r",
+                "continuo sempre $r", "continuo ancora $r", "vado $r", "resto qui $r",
+            )
+            Form.INFINITIVE -> listOf(
+                "non smetto di $r", "imparo a $r", "provo ancora a $r",
+                "continuo a $r", "scelgo di $r", "voglio $r", "devo $r",
+                "posso $r", "voglio sempre $r", "voglio davvero $r",
+                "non smetto mai di $r", "scelgo ancora di $r",
+            )
+            Form.PARTICIPLE_M, Form.ADJECTIVE_M -> listOf(
+                "resto $r", "mi sento $r", "sono ancora $r",
+                "resto in piedi $r", "torno a casa $r", "resto molto $r",
+                "sono molto $r", "resto sempre $r", "sono davvero $r",
+                "mi sento ancora $r",
+            )
+            Form.PARTICIPLE_F, Form.ADJECTIVE_F -> listOf(
+                "la voce resta $r", "la notte è $r", "la strada sembra $r",
+                "resta $r", "la mia anima è $r",
+            )
+            Form.PARTICIPLE_P, Form.ADJECTIVE_P -> listOf(
+                "restiamo $r", "siamo ancora $r", "siamo $r",
+                "restiamo in piedi $r",
+            )
+            Form.ORDINAL_F -> listOf(
+                "non è $la", "aspetto $la", "scelgo $la",
+                "questa è $la", "voglio $la", "cerco $la", "sogno $la",
+                "scelgo solo $la", "voglio solo $la", "aspetto solo $la",
+                "voglio sempre $la", "aspetto sempre $la", "aspetto ancora $la",
+            )
+            Form.ENGLISH -> listOf(
+                "parlo di $r", "resto senza $r", "vivo di $r",
+                "sempre $r", "ancora $r", "niente $r", "solo $r",
+            )
+        }
     }
 
-    private fun clausesFor(context: String, rhyme: String): List<String> {
-        val themed = when {
-            Regex("amore|cuore|lei|baci|addio|manca").containsMatchIn(context) -> listOf(
-                "col cuore in mano", "tra i ricordi di noi", "senza dire addio", "con il fiato corto")
-            Regex("dolore|ferit|cicatric|pianto|lacrim|soffr").containsMatchIn(context) -> listOf(
-                "con le cicatrici addosso", "tra le lacrime e il fumo", "col dolore in gola", "senza chiedere aiuto")
-            Regex("strada|quartiere|palermo|città|vicoli|marciapiede").containsMatchIn(context) -> listOf(
-                "tra queste strade vuote", "sotto i lampioni spenti", "tra i vicoli del quartiere", "con le scarpe consumate")
-            Regex("notte|luna|buio|sonno|sveglio").containsMatchIn(context) -> listOf(
-                "quando cala la notte", "sotto una luna stanca", "mentre il buio mi guarda", "senza chiudere occhio")
-            Regex("sogno|traguardo|futuro|successo|fama|palco").containsMatchIn(context) -> listOf(
-                "con gli occhi sul traguardo", "senza vendere la faccia", "mentre inseguo il futuro", "col sogno tra le mani")
-            Regex("soldi|cash|euro|povero|ricco|tasche").containsMatchIn(context) -> listOf(
-                "con le tasche vuote", "senza vendere la faccia", "tra i conti e la fame", "col prezzo da pagare")
-            Regex("paura|ansia|trem|panico|ansioso").containsMatchIn(context) -> listOf(
-                "anche se trema la voce", "con la paura addosso", "senza fare un passo indietro", "col fiato che si spezza")
-            Regex("rabbia|odio|nemici|infami|tradit").containsMatchIn(context) -> listOf(
-                "con la rabbia in gola", "senza abbassare lo sguardo", "tra gli infami e il fumo", "col sangue che bolle")
-            Regex("mamma|famiglia|fratello|padre|figlio|casa").containsMatchIn(context) -> listOf(
-                "pensando a chi mi aspetta", "con la famiglia nel cuore", "per chi mi ha visto cadere", "senza dimenticare casa")
-            Regex("libert|catene|gabbia|prigione|libero").containsMatchIn(context) -> listOf(
-                "senza catene addosso", "fuori da questa gabbia", "con le mani libere", "senza chiedere permesso")
-            else -> listOf(
-                "da solo contro il vento", "con la testa alta", "tra il fumo e i ricordi",
-                "senza perdere la strada", "col fiato in gola", "mentre il tempo scappa")
-        }
-        val clean = themed.filter { clause ->
-            clause.split(Regex("\\s+")).none { it.trim(',', '.') == rhyme }
-        }
-        return clean.ifEmpty { listOf("con la testa alta", "senza perdere la strada") }
+    private fun prefixesFor(context: String): List<String> = when {
+        Regex("amore|cuore|lei|baci|addio|manca|sorriso|profumo").containsMatchIn(context) -> listOf(
+            "mi manchi", "penso a te", "resto sveglio", "mi manca il tuo sorriso", "resto sveglio a pensarti",
+            "ogni notte cerco il tuo nome", "ho il cuore pieno di ricordi",
+            "tra noi resta solo il silenzio", "guardo le foto e mi manchi",
+            "porto addosso il tuo profumo", "l'amore lascia sempre un segno",
+            "non riesco a dimenticarti", "se tornassi non direi niente",
+        )
+        Regex("dolore|ferit|cicatric|pianto|lacrim|soffr|sanguin").containsMatchIn(context) -> listOf(
+            "fa male", "stringo i denti", "ho ferite che non si chiudono", "piango in silenzio da solo",
+            "il dolore mi tiene sveglio", "ogni cicatrice fa ancora male",
+            "resto in piedi anche se sanguino", "ho perso il sonno da settimane",
+            "stringo i denti e vado avanti", "nessuno vede quanto fa male",
+        )
+        Regex("strada|quartiere|città|vicoli|marciapiede|lampioni|asfalto").containsMatchIn(context) -> listOf(
+            "cammino solo", "tra queste strade", "cammino solo tra queste strade", "sotto i lampioni spenti",
+            "il quartiere mi ha visto crescere", "tra i vicoli cerco una via",
+            "ho le scarpe consumate dall'asfalto", "la città dorme e io resto sveglio",
+            "guardo i palazzi e respiro piano",
+        )
+        Regex("notte|luna|buio|sonno|sveglio|alba").containsMatchIn(context) -> listOf(
+            "guardo la luna", "resto sveglio fino all'alba", "la notte non mi lascia dormire",
+            "guardo la luna dalla finestra", "nel buio cerco un po' di pace",
+            "conto le ore fino al mattino", "il silenzio pesa più del rumore",
+        )
+        Regex("sogno|traguardo|futuro|successo|fama|palco").containsMatchIn(context) -> listOf(
+            "non mollo", "inseguo un sogno", "inseguo un sogno da anni", "guardo il traguardo da lontano",
+            "non mollo proprio adesso", "ho gli occhi fissi sul futuro",
+            "ogni passo mi porta più in alto", "costruisco il mio domani da solo",
+            "se cado mi rialzo più forte",
+        )
+        Regex("soldi|cash|euro|povero|ricco|tasche|fame").containsMatchIn(context) -> listOf(
+            "tasche vuote", "conto i soldi", "ho le tasche vuote da mesi", "conto i soldi e non bastano mai",
+            "la fame mi ha insegnato tutto", "non vendo la faccia per niente",
+            "cerco una via per uscire dal buco", "ogni euro pesa come un macigno",
+        )
+        Regex("paura|ansia|trem|panico").containsMatchIn(context) -> listOf(
+            "ho paura", "trema la voce", "trema la voce ma resto qui", "ho paura ma vado avanti",
+            "l'ansia mi stringe la gola", "respiro piano e non scappo",
+            "il panico bussa alla porta", "guardo in faccia la mia paura",
+        )
+        Regex("rabbia|odio|nemici|infami|tradit|venduto").containsMatchIn(context) -> listOf(
+            "ho la rabbia", "resto calmo", "ho la rabbia chiusa in gola", "non abbasso lo sguardo davanti a nessuno",
+            "mi hanno tradito e non dimentico", "il sangue bolle e resto calmo",
+            "guardo gli infami e sorrido", "non perdono chi mi ha venduto",
+        )
+        Regex("mamma|famiglia|fratello|padre|figlio|casa").containsMatchIn(context) -> listOf(
+            "penso a mamma", "torno a casa", "penso a mamma e resto forte", "la famiglia è la mia forza",
+            "per chi mi aspetta torno a casa", "ho promesso a mio fratello",
+            "casa mia mi manca ogni notte", "porto il cognome con orgoglio",
+        )
+        Regex("libert|catene|gabbia|prigione|libero").containsMatchIn(context) -> listOf(
+            "voglio aria", "mani libere", "non voglio catene ai polsi", "voglio respirare senza permesso",
+            "le mani libere e la testa alta", "nessuno decide per me",
+            "esco da qui senza guardarmi indietro",
+        )
+        else -> GENERIC_PREFIXES
     }
 
-    private fun shorten(line: String): String {
-        // Barre brevi: via la subordinata centrale, resta il senso e la rima.
-        val parts = line.split(", ").filter { it.isNotBlank() }
-        return if (parts.size >= 3) parts.first() + ", " + parts.last() else line
-    }
+    private val GENERIC_PREFIXES = listOf(
+        "resto qui", "non mollo", "non scappo", "sono qui",
+        "vado avanti", "tengo duro", "resto vero", "vado dritto",
+        "resto in piedi", "guardo avanti", "respiro piano",
+        "non abbasso lo sguardo", "stringo i denti e respiro",
+        "cammino piano senza fermarmi", "tengo la testa alta anche stanotte",
+        "non ho più paura del buio", "resto vero anche quando fa male",
+        "conto i passi e non torno indietro", "guardo il cielo e riprendo fiato",
+        "sono caduto ma resto in piedi", "la strada è lunga ma continuo",
+        "non cerco scuse, cerco una via", "porto i segni di ogni battaglia",
+        "ho imparato a cadere e rialzarmi",
+    )
 
     private val ENGLISH = setOf(
         "cash", "flow", "show", "bro", "love", "life", "night", "light", "dark", "heart",
