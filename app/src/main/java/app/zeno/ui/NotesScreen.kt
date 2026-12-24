@@ -42,7 +42,12 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.widget.OverScroller
 import android.widget.EditText
 import app.zeno.data.NotesRepository
 import app.zeno.data.RhymeSections
@@ -285,6 +290,86 @@ fun NotesScreen(
                     overScrollMode = android.view.View.OVER_SCROLL_ALWAYS
                     isNestedScrollingEnabled = true
                     setPadding(48, 32, 48, 96)
+                    // Scorrimento fluido: trascinare scorre soltanto e non
+                    // apre la tastiera; solo un tocco breve mette il cursore
+                    // e apre la tastiera.
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+                    val scroller = OverScroller(context).apply { setFriction(0.008f) }
+                    var downY = 0f
+                    var lastY = 0f
+                    var dragging = false
+                    var tracker: VelocityTracker? = null
+                    fun maxScrollY(): Int {
+                        val content = layout?.height ?: 0
+                        return maxOf(0, content + paddingTop + paddingBottom - height)
+                    }
+                    fun flingStep() {
+                        if (scroller.computeScrollOffset()) {
+                            scrollY = scroller.currY.coerceIn(0, maxScrollY())
+                            postOnAnimation { flingStep() }
+                        }
+                    }
+                    setOnTouchListener { view, event ->
+                        val editor = view as EditText
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                scroller.forceFinished(true)
+                                downY = event.y; lastY = event.y; dragging = false
+                                tracker?.recycle(); tracker = VelocityTracker.obtain()
+                                tracker?.addMovement(event)
+                                true
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                tracker?.addMovement(event)
+                                if (!dragging && kotlin.math.abs(event.y - downY) > touchSlop) {
+                                    dragging = true
+                                    // Se la tastiera era aperta, chiudila: sta scorrendo.
+                                    if (editor.isFocused) {
+                                        val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                                        imm.hideSoftInputFromWindow(editor.windowToken, 0)
+                                        editor.clearFocus()
+                                        editor.isFocusable = false
+                                        editor.isFocusableInTouchMode = false
+                                    }
+                                }
+                                if (dragging) {
+                                    val dy = (lastY - event.y) * 1.18f
+                                    editor.scrollY = (editor.scrollY + dy.roundToInt()).coerceIn(0, maxScrollY())
+                                }
+                                lastY = event.y
+                                true
+                            }
+                            MotionEvent.ACTION_UP -> {
+                                tracker?.addMovement(event)
+                                if (dragging) {
+                                    tracker?.computeCurrentVelocity(1000)
+                                    val velocity = (-(tracker?.yVelocity ?: 0f) * 1.18f).roundToInt()
+                                    if (kotlin.math.abs(velocity) > ViewConfiguration.get(context).scaledMinimumFlingVelocity) {
+                                        scroller.fling(0, editor.scrollY, 0, velocity, 0, 0, 0, maxScrollY())
+                                        editor.postOnAnimation { flingStep() }
+                                    }
+                                } else {
+                                    // Tocco breve: cursore lì e tastiera aperta.
+                                    editor.isFocusable = true
+                                    editor.isFocusableInTouchMode = true
+                                    editor.requestFocus()
+                                    val offset = editor.getOffsetForPosition(event.x, event.y)
+                                    editor.setSelection(offset.coerceIn(0, editor.text.length))
+                                    val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                                    imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+                                }
+                                tracker?.recycle(); tracker = null
+                                true
+                            }
+                            MotionEvent.ACTION_CANCEL -> {
+                                tracker?.recycle(); tracker = null
+                                true
+                            }
+                            else -> true
+                        }
+                    }
                     addTextChangedListener(object : TextWatcher {
                         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -306,6 +391,8 @@ fun NotesScreen(
                 }
                 if (pendingCursorEnd.value) {
                     pendingCursorEnd.value = false
+                    editor.isFocusable = true
+                    editor.isFocusableInTouchMode = true
                     editor.requestFocus()
                     editor.setSelection(editor.text.length)
                     editor.post {
