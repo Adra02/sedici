@@ -28,55 +28,96 @@ object VerseGenerator {
             .let { if (it == Int.MIN_VALUE) 0 else kotlin.math.abs(it) }
 
         fun clean(line: String): String =
-            line.replace(Regex("\\s+"), " ").trim().trimEnd(',', ';', '.')
+            line.trim().trimEnd(',', ';', '.')
                 .replaceFirstChar { it.uppercaseChar() }
 
-        // Grammi gia' scritti calcolati una volta sola: prima venivano
-        // ricalcolati per ogni candidato e con testo lungo l'app si bloccava.
+        // Grammi gia' scritti calcolati una volta sola.
         val existingGrams: Set<String> = lines.flatMap { line ->
             wordsOf(line).windowed(4).map { it.joinToString(" ") }
         }.toSet()
 
-        fun candidates(prefixes: List<String>): List<String> {
-            val out = mutableListOf<String>()
-            for (ending in endings) {
-                out += ending
-                for (prefix in prefixes) {
-                    if (prefix.lowercase().contains(rhyme.lowercase())) continue
-                    out += "$prefix, $ending"
-                    out += "$prefix e $ending"
-                }
-                // Barre lunghe: due clausole coerenti prima della chiusura.
-                for (a in prefixes) for (b in prefixes) {
-                    if (a == b) continue
-                    out += "$a, $b, ${endings.first()}"
-                }
-            }
-            return out.map { clean(it) }
-                .filter { it.lowercase() !in existing }
-                .filter { line -> BANNED_PHRASES.none { line.lowercase().contains(it) } }
-                .filter { line -> !sharesLongRun(line, existingGrams) }
-                .filter { it.endsWith(rhyme, ignoreCase = true) }
-                .distinct()
+        // CORREZIONE CRASH 3.1.14: prima venivano materializzate circa
+        // 37.000 frasi candidate (ogni prefisso x ogni chiusura, piu' le
+        // coppie di prefissi) e su ognuna giravano regex, lowercase e
+        // conteggio sillabe, tutto sul thread principale al tocco della
+        // rima: sul telefono l'app si bloccava e veniva uccisa (crash).
+        // Ora le sillabe di prefissi e chiusure si contano una volta sola
+        // e le combinazioni si valutano con sola aritmetica: la frase
+        // viene costruita solo se le sillabe tornano (o per le poche
+        // migliori di riserva). Stesse regole, lavoro quasi zero.
+        val allPrefixes = (themed + generic).distinct()
+        val themedSet = themed.toSet()
+        val prefixSyllables = allPrefixes.associateWith { syllables(it) }
+        val endingSyllables = endings.associateWith { syllables(it) }
+        val rhymeLower = rhyme.lowercase()
+
+        data class Combo(val line: String, val syllableCount: Int, val themed: Boolean)
+
+        fun acceptable(line: String): Boolean {
+            val lower = line.lowercase()
+            return lower !in existing &&
+                BANNED_PHRASES.none { lower.contains(it) } &&
+                !sharesLongRun(line, existingGrams) &&
+                line.endsWith(rhyme, ignoreCase = true)
         }
 
-        // 1) Esatto in sillabe; a parità, preferisci il tema del testo.
-        val scored = candidates(themed + generic).map { it to syllables(it) }
-        val exact = scored.filter { it.second == target }.map { it.first }
-        if (exact.isNotEmpty()) {
-            val themedExact = exact.filter { line ->
-                themed.any { line.startsWith(it.replaceFirstChar { c -> c.uppercaseChar() }) }
+        val exact = mutableListOf<Combo>()
+        // Riserva (nessuna esatta): solo le 40 combinazioni piu' vicine.
+        val reserve = mutableListOf<Combo>()
+        fun consider(raw: String, count: Int, isThemed: Boolean) {
+            if (count == target) {
+                val line = clean(raw)
+                if (acceptable(line)) exact += Combo(line, count, isThemed)
+            } else if (exact.isEmpty()) {
+                reserve += Combo(raw, count, isThemed)
+                if (reserve.size > 80) {
+                    reserve.sortWith(
+                        compareBy<Combo> { kotlin.math.abs(it.syllableCount - target) }
+                            .thenBy { it.syllableCount }
+                    )
+                    while (reserve.size > 40) reserve.removeAt(reserve.lastIndex)
+                }
             }
-            val pool = themedExact.ifEmpty { exact }
-            return pool[seed % minOf(4, pool.size)]
         }
-        // 2) Barra precedente brevissima (es. una parola): la frase sensata
-        //    più corta possibile; esatto sarebbe la sola rima, senza senso.
-        if (scored.isEmpty()) return clean(endings.first())
-        return scored.minWithOrNull(
-            compareBy<Pair<String, Int>> { kotlin.math.abs(it.second - target) }
-                .thenBy { it.second }
-        )?.first ?: clean(endings.first())
+
+        for (ending in endings) {
+            val endCount = endingSyllables.getValue(ending)
+            consider(ending, endCount, false)
+            for (prefix in allPrefixes) {
+                if (prefix.lowercase().contains(rhymeLower)) continue
+                val count = prefixSyllables.getValue(prefix) + endCount
+                val isThemed = prefix in themedSet
+                consider("$prefix, $ending", count, isThemed)
+                consider("$prefix e $ending", count + 1, isThemed)
+            }
+        }
+        // Barre lunghe: due clausole coerenti prima della chiusura.
+        val firstEnding = endings.first()
+        val firstEndCount = endingSyllables.getValue(firstEnding)
+        for (a in allPrefixes) for (b in allPrefixes) {
+            if (a == b) continue
+            val count = prefixSyllables.getValue(a) +
+                prefixSyllables.getValue(b) + firstEndCount
+            consider("$a, $b, $firstEnding", count, a in themedSet || b in themedSet)
+        }
+
+        if (exact.isNotEmpty()) {
+            val distinctExact = exact.distinctBy { it.line }
+            val themedExact = distinctExact.filter { it.themed }
+            val pool = themedExact.ifEmpty { distinctExact }
+            return pool[seed % minOf(4, pool.size)].line
+        }
+        // Barra precedente brevissima (es. una parola): la frase sensata
+        // piu' vicina possibile; esatto sarebbe la sola rima, senza senso.
+        val best = reserve
+            .sortedWith(
+                compareBy<Combo> { kotlin.math.abs(it.syllableCount - target) }
+                    .thenBy { it.syllableCount }
+            )
+            .map { clean(it.line) }
+            .distinct()
+            .firstOrNull { acceptable(it) }
+        return best ?: clean(firstEnding)
     }
 
     // Mai copie dei suoi testi/hook: frasi nuove, solo stile e temi.

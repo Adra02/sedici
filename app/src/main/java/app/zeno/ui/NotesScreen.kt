@@ -25,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +57,9 @@ import app.zeno.data.VerseGenerator
 import app.zeno.BeatPlayer
 import app.zeno.data.UpdateInfo
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Blocco note libero (testo esatto, niente raggruppamenti) + rimario.
@@ -79,7 +83,12 @@ fun NotesScreen(
     var rhymeResults by remember { mutableStateOf(RhymeSections()) }
     var rhymeWord by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var generating by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val pendingCursorEnd = remember { object { var value = false } }
+    // Ultimo testo gia' presente nell'editor: evita di ricopiare tutto
+    // il testo a ogni ricomposizione (col beat che suona sono 10/s).
+    val editorText = remember { object { var value: String? = null } }
 
     val lastWord = remember(text) {
         text.trimEnd()
@@ -224,22 +233,39 @@ fun NotesScreen(
             } else {
                 // Come cercarime.it: prima le perfette, poi le imperfette separate.
                 val onRhymeTap: (String) -> Unit = { rhyme ->
-                    // Tocco rima: crea subito la barra successiva,
-                    // adatta al testo e chiusa con la rima scelta.
-                    val generated = runCatching { VerseGenerator.nextLine(text, rhyme) }
-                        .getOrDefault(rhyme)
-                    val separator = when {
-                        text.isEmpty() || text.endsWith("\n") -> ""
-                        else -> "\n"
+                    // Tocco rima: crea la barra successiva adatta al testo
+                    // e chiusa con la rima scelta. Generazione fuori dal
+                    // thread principale: prima bloccava l'app fino al crash.
+                    if (!generating) {
+                        generating = true
+                        val snapshot = text
+                        scope.launch {
+                            val generated = withContext(Dispatchers.Default) {
+                                runCatching { VerseGenerator.nextLine(snapshot, rhyme) }
+                                    .getOrDefault(rhyme)
+                            }
+                            generating = false
+                            // Se nel frattempo ha scritto altro, non toccare nulla.
+                            if (text == snapshot && generated.isNotBlank()) {
+                                val separator = when {
+                                    text.isEmpty() || text.endsWith("\n") -> ""
+                                    else -> "\n"
+                                }
+                                pendingCursorEnd.value = true
+                                text = text + separator + generated
+                                runCatching { notes.saveNote(text) }
+                                searchWord = ""
+                            }
+                        }
                     }
-                    pendingCursorEnd.value = true
-                    text = text + separator + generated
-                    notes.saveNote(text)
-                    searchWord = ""
                 }
                 // Rime già usate come finale nelle sue barre: in fondo e segnalate.
-                val perfectShown = rhymeResults.perfect.sortedBy { it.lowercase() in usedEndings }
-                val imperfectShown = rhymeResults.imperfect.sortedBy { it.lowercase() in usedEndings }
+                val perfectShown = remember(rhymeResults, usedEndings) {
+                    rhymeResults.perfect.sortedBy { it.lowercase() in usedEndings }
+                }
+                val imperfectShown = remember(rhymeResults, usedEndings) {
+                    rhymeResults.imperfect.sortedBy { it.lowercase() in usedEndings }
+                }
                 if (perfectShown.isNotEmpty()) {
                     Text("Perfette", color = ZenoColors.TextSecondary, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(4.dp))
@@ -389,6 +415,7 @@ fun NotesScreen(
                         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                         override fun afterTextChanged(editable: Editable?) {
                             val newText = editable?.toString().orEmpty()
+                            editorText.value = newText
                             if (newText != text) {
                                 text = newText
                                 notes.saveNote(newText)
@@ -400,17 +427,30 @@ fun NotesScreen(
             update = { editor ->
                 // Solo modifiche esterne (frase da rima): mai resettare
                 // testo/cursore mentre Alessandro scrive o scorre.
-                if (editor.text.toString() != text) {
-                    editor.setText(text)
+                // Niente setText di tutto il testo: si aggiunge solo la
+                // parte nuova, cosi' l'editor non rifa' il layout intero.
+                if (editorText.value != text) {
+                    runCatching {
+                        val current = editor.text.toString()
+                        when {
+                            current == text -> Unit
+                            text.startsWith(current) ->
+                                editor.append(text.substring(current.length))
+                            else -> editor.setText(text)
+                        }
+                        editorText.value = text
+                    }
                 }
                 if (pendingCursorEnd.value) {
                     pendingCursorEnd.value = false
-                    editor.isFocusable = true
-                    editor.isFocusableInTouchMode = true
-                    editor.requestFocus()
-                    editor.setSelection(editor.text.length)
                     editor.post {
-                        editor.bringPointIntoView(editor.text.length)
+                        runCatching {
+                            editor.isFocusable = true
+                            editor.isFocusableInTouchMode = true
+                            editor.requestFocus()
+                            editor.setSelection(editor.text.length)
+                            editor.bringPointIntoView(editor.text.length)
+                        }
                     }
                 }
             },
