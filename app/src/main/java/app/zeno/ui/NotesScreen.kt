@@ -37,6 +37,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.EditText
 import app.zeno.data.NotesRepository
 import app.zeno.data.RhymeSections
 import app.zeno.data.RhymingDictionary
@@ -67,6 +74,7 @@ fun NotesScreen(
     var rhymeResults by remember { mutableStateOf(RhymeSections()) }
     var rhymeWord by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    val pendingCursorEnd = remember { object { var value = false } }
 
     val lastWord = remember(text) {
         text.trimEnd()
@@ -210,6 +218,7 @@ fun NotesScreen(
                         text.isEmpty() || text.endsWith("\n") -> ""
                         else -> "\n"
                     }
+                    pendingCursorEnd.value = true
                     text = text + separator + generated
                     notes.saveNote(text)
                     searchWord = ""
@@ -246,26 +255,64 @@ fun NotesScreen(
             }
         }
 
-        // Editor libero a tutto schermo.
-        TextField(
-            value = text,
-            onValueChange = {
-                text = it
-                notes.saveNote(it)
+        // Editor libero a tutto schermo: EditText nativo con altezza
+        // limitata all'area rimasta (anche con tastiera aperta), così
+        // trascinando in alto/basso il testo scorre davvero e Android
+        // mantiene sempre visibile il cursore mentre si scrive.
+        AndroidView(
+            factory = { context ->
+                EditText(context).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    setText(text)
+                    setSelection(text.length)
+                    hint = "Scrivi qui il tuo testo…"
+                    setHintTextColor(0xFF9A9A9A.toInt())
+                    setTextColor(0xFFFFFFFF.toInt())
+                    textSize = 17f
+                    setLineSpacing(0f, 1.35f)
+                    gravity = Gravity.TOP or Gravity.START
+                    background = null
+                    inputType = InputType.TYPE_CLASS_TEXT or
+                        InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                        InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                    isSingleLine = false
+                    maxLines = Int.MAX_VALUE
+                    isVerticalScrollBarEnabled = true
+                    scrollBarStyle = android.view.View.SCROLLBARS_INSIDE_OVERLAY
+                    overScrollMode = android.view.View.OVER_SCROLL_ALWAYS
+                    isNestedScrollingEnabled = true
+                    setPadding(48, 32, 48, 96)
+                    addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                        override fun afterTextChanged(editable: Editable?) {
+                            val newText = editable?.toString().orEmpty()
+                            if (newText != text) {
+                                text = newText
+                                notes.saveNote(newText)
+                            }
+                        }
+                    })
+                }
             },
-            placeholder = {
-                Text(
-                    "Scrivi qui il tuo testo…",
-                    color = ZenoColors.TextSecondary,
-                    fontSize = 17.sp,
-                )
+            update = { editor ->
+                // Solo modifiche esterne (frase da rima): mai resettare
+                // testo/cursore mentre Alessandro scrive o scorre.
+                if (editor.text.toString() != text) {
+                    editor.setText(text)
+                }
+                if (pendingCursorEnd.value) {
+                    pendingCursorEnd.value = false
+                    editor.requestFocus()
+                    editor.setSelection(editor.text.length)
+                    editor.post {
+                        editor.bringPointIntoView(editor.text.length)
+                    }
+                }
             },
-            textStyle = TextStyle(
-                color = ZenoColors.TextPrimary,
-                fontSize = 17.sp,
-                lineHeight = 26.sp,
-            ),
-            colors = darkTextFieldColors(),
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),

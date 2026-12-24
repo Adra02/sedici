@@ -244,10 +244,20 @@ object VerseGenerator {
                 "scelgo solo $la", "voglio solo $la", "aspetto solo $la",
                 "voglio sempre $la", "aspetto sempre $la", "aspetto ancora $la",
             )
-            Form.ENGLISH -> listOf(
-                "parlo di $r", "resto senza $r", "vivo di $r",
-                "sempre $r", "ancora $r", "niente $r", "solo $r",
-            )
+            Form.ENGLISH -> when (r.lowercase()) {
+                "play", "game", "flow", "show", "replay", "display" -> listOf(
+                    "resto in $r", "ancora in $r", "sempre in $r",
+                    "non esco dal $r", "torno in $r",
+                )
+                "cash", "money", "gold" -> listOf(
+                    "parlo di $r", "inseguo il $r", "senza $r",
+                    "non vendo l'anima per il $r",
+                )
+                else -> listOf(
+                    "parlo di $r", "resto senza $r", "vivo di $r",
+                    "sempre $r", "ancora $r", "niente $r", "solo $r",
+                )
+            }
         }
     }
 
@@ -311,19 +321,20 @@ object VerseGenerator {
     }
 
     private val GENERIC_PREFIXES = listOf(
-        "resto qui", "non mollo", "non scappo", "sono qui",
-        "vado avanti", "tengo duro", "resto vero", "vado dritto",
-        "resto in piedi", "guardo avanti", "respiro piano",
-        "non abbasso lo sguardo", "stringo i denti e respiro",
-        "cammino piano senza fermarmi", "tengo la testa alta anche stanotte",
-        "non ho più paura del buio", "resto vero anche quando fa male",
-        "conto i passi e non torno indietro", "guardo il cielo e riprendo fiato",
-        "sono caduto ma resto in piedi", "la strada è lunga ma continuo",
-        "non cerco scuse, cerco una via", "porto i segni di ogni battaglia",
-        "ho imparato a cadere e rialzarmi",
+        "e dico ok", "piano piano", "non lo dico a nessuno", "resto in piedi",
+        "ho la testa piena", "non faccio finta", "vado avanti piano",
+        "e dico ok anche se fa male", "piano piano sto tornando",
+        "non lo dico a nessuno, resto zitto", "ho la testa piena di pensieri",
+        "non faccio finta di niente", "se mi guardi vedi tutto",
+        "non ho bisogno di parlare", "mi porto addosso il passato",
+        "resto sveglio e penso a tutto", "non voglio più stare male",
+        "guardo avanti e non mi fermo", "sono caduto e mi rialzo",
+        "la notte passa e resto qui", "non cerco scuse, vado avanti",
+        "ho imparato a stare da solo", "stringo i denti e dico ok",
     )
 
     private val ENGLISH = setOf(
+        "play", "day", "way", "say", "stay", "delay", "replay", "display", "okay",
         "cash", "flow", "show", "bro", "love", "life", "night", "light", "dark", "heart",
         "pain", "rain", "game", "fame", "name", "time", "mind", "soul", "cold", "gold",
         "street", "beat", "real", "feel", "dream", "team", "king", "bling", "trap", "rap",

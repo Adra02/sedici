@@ -25,7 +25,7 @@ import java.util.zip.GZIPInputStream
  */
 class Rimario private constructor(private val context: Context) {
     data class RhymeResult(val perfect: List<String>, val imperfect: List<String>)
-    val size: Int = 44245
+    val size: Int = 45188
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Map<String, List<String>>>()
 
     private fun safe(s: String) = s.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").ifEmpty { "_" }
@@ -49,7 +49,7 @@ class Rimario private constructor(private val context: Context) {
             map
         }
 
-    fun search(query: String, limitPerfect: Int = 120, limitImperfect: Int = 80): RhymeResult {
+    fun search(query: String, limitPerfect: Int = 220, limitImperfect: Int = 140): RhymeResult {
         val q = lastWord(query)
         if (q.length < 2) return RhymeResult(emptyList(), emptyList())
         val key = rhymeKey(q)
@@ -98,6 +98,7 @@ class Rimario private constructor(private val context: Context) {
         }
 
         private fun englishKey(w: String): String {
+            if (w.endsWith("ay") || w.endsWith("ey")) return "ei"
             var s = w
             s = s.replace(Regex("tion$"), "scion").replace(Regex("sion$"), "scion")
                 .replace(Regex("ture$"), "ciur")
@@ -174,6 +175,7 @@ class Rimario private constructor(private val context: Context) {
 
         /** 0 = ultima sillaba (tronca), 1 = penultima (piana), 2 = terzultima (sdrucciola). */
         private fun stressFromEnd(w: String): Int {
+            if (w.endsWith("rei")) return 0
             if (w in PIANE) return 1
             if (w in TRONCHE) return 0
             if (w in SDRUCCIOLE) return 2
@@ -231,7 +233,7 @@ class Rimario private constructor(private val context: Context) {
             "impegno", "ingegno", "sostegno", "disegno", "bagno", "ragno", "stagno", "guadagno",
             "compagno", "pugno", "giugno", "sonno", "nonno", "tonno")
     private val EN_QUERY = setOf(
-        "above", "again", "art", "attack", "back", "bar", "beat", "black",
+        "above", "again", "play", "day", "way", "say", "stay", "delay", "replay", "display", "okay", "today", "away", "pray", "spray", "sway", "tray", "lay", "may", "pay", "ray", "slay", "hey", "they", "grey", "art", "attack", "back", "bar", "beat", "black",
         "blame", "blood", "blow", "brain", "bright", "bring", "bro", "car",
         "cash", "clash", "crash", "cream", "crime", "dark", "dash", "deal",
         "done", "door", "dove", "dream", "far", "feat", "feel", "fight",
