@@ -228,13 +228,20 @@ fun NotesScreen(
                     notes.saveNote(text)
                     searchWord = ""
                 }
-                if (rhymeResults.perfect.isNotEmpty()) {
+                // Rime già usate come finale nelle sue barre: in fondo e segnalate.
+                val usedEndings = text.lines().map { line ->
+                    line.trim().split(Regex("\\s+")).lastOrNull()
+                        ?.trim { !it.isLetterOrDigit() && it != '\'' }?.lowercase().orEmpty()
+                }.filter { it.isNotBlank() }.toSet()
+                val perfectShown = rhymeResults.perfect.sortedBy { it.lowercase() in usedEndings }
+                val imperfectShown = rhymeResults.imperfect.sortedBy { it.lowercase() in usedEndings }
+                if (perfectShown.isNotEmpty()) {
                     Text("Perfette", color = ZenoColors.TextSecondary, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(4.dp))
                     LazyRow {
-                        items(rhymeResults.perfect) { rhyme ->
+                        items(perfectShown) { rhyme ->
                             PillChip(
-                                text = rhyme,
+                                text = if (rhyme.lowercase() in usedEndings) "$rhyme · già usata" else rhyme,
                                 selected = false,
                                 onClick = { onRhymeTap(rhyme) },
                                 modifier = Modifier.padding(end = 8.dp),
@@ -242,14 +249,14 @@ fun NotesScreen(
                         }
                     }
                 }
-                if (rhymeResults.imperfect.isNotEmpty()) {
+                if (imperfectShown.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text("Imperfette", color = ZenoColors.TextSecondary, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(4.dp))
                     LazyRow {
-                        items(rhymeResults.imperfect) { rhyme ->
+                        items(imperfectShown) { rhyme ->
                             PillChip(
-                                text = rhyme,
+                                text = if (rhyme.lowercase() in usedEndings) "$rhyme · già usata" else rhyme,
                                 selected = false,
                                 onClick = { onRhymeTap(rhyme) },
                                 modifier = Modifier.padding(end = 8.dp),

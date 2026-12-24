@@ -48,6 +48,8 @@ object VerseGenerator {
             }
             return out.map { clean(it) }
                 .filter { it.lowercase() !in existing }
+                .filter { line -> BANNED_PHRASES.none { line.lowercase().contains(it) } }
+                .filter { line -> !sharesLongRun(line, lines) }
                 .filter { it.endsWith(rhyme, ignoreCase = true) }
                 .distinct()
         }
@@ -69,6 +71,24 @@ object VerseGenerator {
             compareBy<String> { kotlin.math.abs(syllables(it) - target) }
                 .thenBy { syllables(it) }
         ) ?: clean(endings.first())
+    }
+
+    // Mai copie dei suoi testi/hook: frasi nuove, solo stile e temi.
+    private val BANNED_PHRASES = listOf(
+        "e dico ok", "dico ok", "piano piano", "non ci sto più", "see you soon",
+        "mani in alto", "prima o poi", "in un secondo", "who oh oh", "ebene sì",
+        "ebbene sì", "grossi pensieri", "cosa penso", "tempo perso", "uh davvero",
+    )
+
+    /** Vero se la barra condivide 4+ parole consecutive con una barra già scritta. */
+    private fun sharesLongRun(candidate: String, existingLines: List<String>): Boolean {
+        fun words(t: String) = t.lowercase().split(Regex("[^a-zàèéìòù']+")).filter { it.isNotBlank() }
+        val cw = words(candidate)
+        if (cw.size < 4) return false
+        val grams = cw.windowed(4).map { it.joinToString(" ") }.toSet()
+        return existingLines.any { line ->
+            words(line).windowed(4).any { it.joinToString(" ") in grams }
+        }
     }
 
     /** Sillabe italiane per parola (dittonghi inclusi, niente sinalefe). */
@@ -321,16 +341,18 @@ object VerseGenerator {
     }
 
     private val GENERIC_PREFIXES = listOf(
-        "e dico ok", "piano piano", "non lo dico a nessuno", "resto in piedi",
+        "guardo lo specchio", "chiudo la porta", "conto i passi", "resto in piedi",
         "ho la testa piena", "non faccio finta", "vado avanti piano",
-        "e dico ok anche se fa male", "piano piano sto tornando",
-        "non lo dico a nessuno, resto zitto", "ho la testa piena di pensieri",
+        "guardo lo specchio e resto calmo", "chiudo la porta e respiro forte",
+        "conto i passi in questa camera", "ho la testa piena di rumori",
         "non faccio finta di niente", "se mi guardi vedi tutto",
         "non ho bisogno di parlare", "mi porto addosso il passato",
         "resto sveglio e penso a tutto", "non voglio più stare male",
         "guardo avanti e non mi fermo", "sono caduto e mi rialzo",
         "la notte passa e resto qui", "non cerco scuse, vado avanti",
-        "ho imparato a stare da solo", "stringo i denti e dico ok",
+        "ho imparato a stare da solo", "stringo i denti e resto calmo",
+        "tra falsi sorrisi resto vero", "nella mia camera cerco aria",
+        "per la mia famiglia resto forte", "voglio il riscatto senza maschere",
     )
 
     private val ENGLISH = setOf(
