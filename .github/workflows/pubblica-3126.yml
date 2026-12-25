@@ -1,0 +1,69 @@
+name: Importa e pubblica ZENO 3.1.26
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  importa-pubblica:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Sostituisci sorgente con lo ZIP
+        run: |
+          set -eux
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          unzip -q zeno-notes-3.1.26-repository.zip -d /tmp/src
+          rm -rf /tmp/src/__MACOSX
+          SRC=/tmp/src
+          if [ ! -d "$SRC/app" ]; then
+            D=$(find /tmp/src -mindepth 1 -maxdepth 1 -type d | head -1)
+            SRC="$D"
+          fi
+          test -d "$SRC/app"
+          rsync -a --delete --exclude '.git' --exclude 'zeno-notes-3.1.26-repository.zip' --exclude '.github/workflows/android.yml' --exclude 'ci/' "$SRC/" ./
+          sed -i 's/3\.1\.25/3.1.26/g; s/versionCode.53/versionCode 54/g' .github/workflows/android.yml
+          grep -R -E 'versionCode[ =]+54([^0-9]|$)' app/build.gradle*
+          grep -R -F '3.1.26' app/build.gradle*
+          grep -F '3.1.26' .github/workflows/android.yml
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m 'ZENO 3.1.26: audit completo testo beat registrazione'
+            git push origin HEAD:main
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build e verifica firma stabile
+        run: |
+          set -eux
+          base64 -d ci/debug.keystore.b64 > ci/debug.keystore
+          gradle --no-daemon testDebugUnitTest assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk zeno.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt" dump badging zeno.apk | tee /tmp/badging.txt
+          grep -F "package: name='app.sedici.rap'" /tmp/badging.txt
+          grep -F "versionCode='54'" /tmp/badging.txt
+          grep -F "versionName='3.1.26'" /tmp/badging.txt
+          grep -F "application-label:'ZENO'" /tmp/badging.txt
+          "$BT/apksigner" verify --print-certs zeno.apk | tee /tmp/certs.txt
+          grep -i -F 'a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f' /tmp/certs.txt
+      - name: Pubblica release v3.1.26
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          NOTES='ZENO 3.1.26: audit completo testo, beat e registrazione. APK zeno.apk e ZIP sorgente allegati. Firma stabile.'
+          if gh release view v3.1.26 >/dev/null 2>&1; then
+            gh release upload v3.1.26 zeno.apk zeno-notes-3.1.26-repository.zip --clobber
+            gh release edit v3.1.26 --title 'ZENO 3.1.26' --notes "$NOTES"
+          else
+            gh release create v3.1.26 zeno.apk zeno-notes-3.1.26-repository.zip --target "$(git rev-parse HEAD)" --title 'ZENO 3.1.26' --notes "$NOTES"
+          fi
