@@ -23,18 +23,14 @@ jobs:
           GRADLE=$(find /tmp/import -path '*/app/build.gradle*' | head -1)
           test -n "$GRADLE"
           ROOT=$(dirname "$(dirname "$GRADLE")")
-          echo "ROOT=$ROOT"
           rsync -a --delete --exclude .git --exclude __MACOSX --exclude zeno-notes-3.1.24-repository.zip --exclude .github/workflows/import-3124.yml "$ROOT"/ ./
           mkdir -p ci .github/workflows
           cp /tmp/stable.keystore ci/debug.keystore
           cp /tmp/android.yml .github/workflows/android.yml
           find .github/workflows -type f ! -name android.yml ! -name import-3124.yml -delete
-          VC=$(grep -hEo 'versionCode[[:space:]=]+[0-9]+' app/build.gradle* | grep -Eo '[0-9]+' | head -1)
-          if [ -z "$VC" ] || [ "$VC" -le 51 ]; then VC=52; fi
-          echo "versionCode=$VC"
-          VC=$VC perl -pi -e 's/versionCode(\s*=?\s*)[0-9]+/versionCode$1.$ENV{VC}/e; s/versionName(\s*=?\s*)"[^"]+"/versionName$1"3.1.24"/' app/build.gradle*
+          perl -pi -e 's/versionCode(\s*=?\s*)[0-9]+/versionCode${1}52/; s/versionName(\s*=?\s*)"[^"]+"/versionName$1"3.1.24"/' app/build.gradle*
           sed -i 's/3\.1\.23/3.1.24/g' .github/workflows/android.yml
-          VC=$VC perl -pi -e "s/versionCode='[0-9]+'/versionCode='$ENV{VC}'/" .github/workflows/android.yml
+          perl -pi -e "s/versionCode='[0-9]+'/versionCode='52'/" .github/workflows/android.yml
           grep -R "ci/debug.keystore" app/build.gradle*
           grep -n "3.1.24" app/build.gradle* .github/workflows/android.yml
           rm -f zeno-notes-3.1.24-repository.zip .github/workflows/import-3124.yml
