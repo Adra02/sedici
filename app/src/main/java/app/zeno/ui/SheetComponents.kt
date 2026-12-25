@@ -1,4 +1,4 @@
-]633;E;head -51 /tmp/OldComponents.kt;8561b019-6940-49fe-8882-bdf00668fae8]633;Cpackage app.zeno.ui
+package app.zeno.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
