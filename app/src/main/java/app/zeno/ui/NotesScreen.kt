@@ -490,7 +490,7 @@ fun NotesScreen(
                         override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?) = false
                         override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
                             if (item?.itemId == 9001) {
-                                editorRef.value?.setText(""); setSelection(0); mode?.finish(); return true
+                                setText(""); setSelection(0); mode?.finish(); return true
                             }
                             return false
                         }
