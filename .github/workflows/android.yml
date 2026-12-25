@@ -3,7 +3,7 @@ name: APK Android ZENO nativa
 on:
   push:
     branches: [main]
-    tags: ['v3.1.23']
+    tags: ['v3.1.24']
   workflow_dispatch:
 
 permissions:
@@ -60,8 +60,8 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           "$AAPT" dump badging dist/zeno.apk | tee dist/badging.txt
           grep -q "package: name='app.sedici.rap'" dist/badging.txt
-          grep -q "versionCode='51'" dist/badging.txt
-          grep -q "versionName='3.1.23'" dist/badging.txt
+          grep -q "versionCode='52'" dist/badging.txt
+          grep -q "versionName='3.1.24'" dist/badging.txt
           grep -q "application-label:'ZENO'" dist/badging.txt
           "$APKSIGNER" verify --verbose --print-certs dist/zeno.apk | tee dist/certs.txt
           tr -d ': \n' < dist/certs.txt | tr 'A-Z' 'a-z' | grep -q 'a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f'
@@ -71,18 +71,18 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zeno-apk-3.1.23
+          name: zeno-apk-3.1.24
           path: dist/zeno.apk
           if-no-files-found: error
 
-      - name: Publish GitHub Release for v3.1.23
-        if: github.ref == 'refs/tags/v3.1.23'
+      - name: Publish GitHub Release for v3.1.24
+        if: github.ref == 'refs/tags/v3.1.24'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.23
-          name: ZENO 3.1.23
+          tag_name: v3.1.24
+          name: ZENO 3.1.24
           body: |
-            ZENO 3.1.23 (versionCode 51). Import testo corretto.
+            ZENO 3.1.24 (versionCode 51). Import testo corretto.
             APK nativa Android con firma stabile a91f75e6.
             Scarica e installa zeno.apk.
           files: dist/zeno.apk
