@@ -38,9 +38,9 @@ jobs:
         shell: bash
         run: |
           test -f ci/debug.keystore
-          keytool -list -keystore ci/debug.keystore -storepass android -alias androiddebugkey > "$RUNNER_TEMP/keystore.txt"
+          keytool -list -v -keystore ci/debug.keystore -storepass android -alias androiddebugkey > "$RUNNER_TEMP/keystore.txt"
           cat "$RUNNER_TEMP/keystore.txt"
-          grep -Eiq 'a91f75e6|Android Debug' "$RUNNER_TEMP/keystore.txt"
+          grep -Eiq 'A9:1F:75:E6' "$RUNNER_TEMP/keystore.txt"
 
       - name: Test unitari
         run: gradle --no-daemon :app:testDebugUnitTest
