@@ -1,19 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Separazione demo online + controllo aggiornamenti GitHub. -->
+    <!-- Controllo aggiornamenti GitHub. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-
-    <!-- Registrazione voce sulle tracce Vocals. -->
-
-    <!-- Avvisi (traccia pronta, aggiornamento disponibile). -->
 
     <!-- Aggiornamento automatico: installazione dell'APK scaricato. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="ZENO"
         android:roundIcon="@mipmap/ic_launcher_round"

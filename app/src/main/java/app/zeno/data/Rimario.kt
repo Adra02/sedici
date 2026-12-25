@@ -30,26 +30,28 @@ class Rimario private constructor(private val context: Context) {
 
     private fun safe(s: String) = s.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").ifEmpty { "_" }
 
-    private fun loadShard(kind: String, prefix: String): Map<String, List<String>> =
-        cache.getOrPut("$kind/$prefix") {
-            val map = HashMap<String, List<String>>()
-            runCatching {
-                context.assets.open("rimario/$kind/${safe(prefix)}.txt.dat").use { raw ->
-                    BufferedReader(InputStreamReader(GZIPInputStream(raw), Charsets.UTF_8), 32768).useLines { lines ->
-                        for (line in lines) {
-                            val tab = line.indexOf('\t')
-                            if (tab > 0) {
-                                val words = line.substring(tab + 1).split(' ').filter { it.isNotEmpty() }
-                                map[line.substring(0, tab)] = words
-                            }
+    private fun loadShard(kind: String, prefix: String): Map<String, List<String>> {
+        cache["$kind/$prefix"]?.let { return it }
+        val map = HashMap<String, List<String>>()
+        val loaded = runCatching {
+            context.assets.open("rimario/$kind/${safe(prefix)}.txt.dat").use { raw ->
+                BufferedReader(InputStreamReader(GZIPInputStream(raw), Charsets.UTF_8), 32768).useLines { lines ->
+                    for (line in lines) {
+                        val tab = line.indexOf('\t')
+                        if (tab > 0) {
+                            val words = line.substring(tab + 1).split(' ').filter { it.isNotEmpty() }
+                            map[line.substring(0, tab)] = words
                         }
                     }
                 }
             }
-            map
-        }
+        }.let { it.isSuccess || it.exceptionOrNull() is java.io.FileNotFoundException }
+        // Shard non letto (errore transitorio): non mettere in cache il vuoto.
+        if (loaded) cache["$kind/$prefix"] = map
+        return map
+    }
 
-    fun search(query: String, limitPerfect: Int = 220, limitImperfect: Int = 140): RhymeResult {
+    fun search(query: String, limitPerfect: Int = Int.MAX_VALUE, limitImperfect: Int = 140): RhymeResult {
         val q = lastWord(query)
         if (q.length < 2) return RhymeResult(emptyList(), emptyList())
         val key = rhymeKey(q)

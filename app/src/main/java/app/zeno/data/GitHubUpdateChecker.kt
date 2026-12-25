@@ -67,7 +67,8 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
                         }
                 }
             } catch (_: Exception) { null }
-            onResult(info)
+            // Callback sul thread principale: la UI aggiorna lo stato da li'.
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(info) }
         }
     }
 
@@ -191,6 +192,12 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
      */
     fun download(release: ReleaseInfo, onProgress: (percent: Int) -> Unit = {}): File {
         val dir = File(appContext.filesDir, "updates").apply { mkdirs() }
+        // Via APK di versioni vecchie: non accumulare file da 11 MB a ogni aggiornamento.
+        runCatching {
+            dir.listFiles()?.forEach { f ->
+                if (f.name != "zeno-${release.version}.apk") f.delete()
+            }
+        }
         val dest = File(dir, "zeno-${release.version}.apk")
         if (dest.isFile && dest.length() == release.apkSize) {
             val hashOk = release.apkSha256 == null ||
@@ -233,9 +240,13 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
+                        total += n
+                        // Oltre la dimensione dichiarata: stop subito, niente disco pieno.
+                        if (total > release.apkSize) {
+                            throw UpdateException("size_mismatch", "Download aggiornamento non valido: lo scarto.")
+                        }
                         out.write(buf, 0, n)
                         digest.update(buf, 0, n)
-                        total += n
                         if (release.apkSize > 0) {
                             val pct = (total * 100 / release.apkSize).toInt().coerceIn(0, 100)
                             if (pct != lastPercent) { lastPercent = pct; onProgress(pct) }

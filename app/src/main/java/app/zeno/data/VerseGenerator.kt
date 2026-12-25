@@ -96,6 +96,7 @@ object VerseGenerator {
         val firstEndCount = endingSyllables.getValue(firstEnding)
         for (a in allPrefixes) for (b in allPrefixes) {
             if (a == b) continue
+            if (a.lowercase().contains(rhymeLower) || b.lowercase().contains(rhymeLower)) continue
             val count = prefixSyllables.getValue(a) +
                 prefixSyllables.getValue(b) + firstEndCount
             consider("$a, $b, $firstEnding", count, a in themedSet || b in themedSet)

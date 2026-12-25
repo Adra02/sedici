@@ -12,13 +12,11 @@ import app.zeno.data.ZenoData
 import kotlinx.coroutines.delay
 @Composable fun ZenoApp(beat:BeatPlayer,data:ZenoData,modifier:Modifier=Modifier){
  ZenoTheme{
-  var tick by remember{mutableIntStateOf(0)}
-  DisposableEffect(beat){val l={tick+=1;Unit};beat.addListener(l);onDispose{beat.removeListener(l)}}
   var update by remember{mutableStateOf<UpdateInfo?>(null)}
   LaunchedEffect(Unit){while(true){data.updates.checkForUpdate{if(it!=null)update=it};delay(11*60*1000L)}}
   val launcher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)beat.import(uri)}
   Box(modifier.fillMaxSize().background(ZenoColors.Background)){
-   tick.hashCode();NotesScreen(data.notes,data.rhymes,beat,update,{launcher.launch(arrayOf("audio/*"))},{data.updates.downloadAndInstall(it)},{update?.let{data.updates.snooze(it.versionName)};update=null})
+   NotesScreen(data.notes,data.rhymes,beat,update,{launcher.launch(arrayOf("audio/*"))},{data.updates.downloadAndInstall(it)},{update?.let{data.updates.snooze(it.versionName)};update=null})
   }
  }
 }

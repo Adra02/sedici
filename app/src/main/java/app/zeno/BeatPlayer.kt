@@ -42,7 +42,10 @@ class BeatPlayer(private val context: Context) {
     private var currentUri: Uri? = null
     private var currentFile: File? = null
     private var generation = 0
-    private var wantPlay = false
+    // wantPlay e' stato Compose: mentre il beat si prepara il pulsante
+    // deve gia' mostrare Pausa, cosi' si puo' fermare prima che parta.
+    var wantPlay by mutableStateOf(false); private set
+    private var resumeOnFocusGain = false
     private var completed = false
     private var pendingSeekMs = 0
 
@@ -65,7 +68,10 @@ class BeatPlayer(private val context: Context) {
         override fun run() {
             val p = player
             if (p != null && ready) {
-                runCatching { positionMs = p.currentPosition.coerceIn(0, max(durationMs, 0)) }
+                runCatching {
+                    val pos = p.currentPosition.coerceIn(0, max(durationMs, 0))
+                    if (pos != positionMs) positionMs = pos
+                }
             }
             if (playing) main.postDelayed(this, 100)
         }
@@ -81,10 +87,24 @@ class BeatPlayer(private val context: Context) {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(audioAttributes)
             .setOnAudioFocusChangeListener { change ->
-                if (change == AudioManager.AUDIOFOCUS_LOSS ||
-                    change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-                ) {
-                    main.post { if (playing) pause() }
+                main.post {
+                    when (change) {
+                        AudioManager.AUDIOFOCUS_LOSS -> {
+                            resumeOnFocusGain = false
+                            if (playing) pauseInternal(abandonFocus = true)
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                            // Chiamata/notifica: pausa e riparti da solo alla fine.
+                            resumeOnFocusGain = playing
+                            if (playing) pauseInternal(abandonFocus = false)
+                        }
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                            runCatching { player?.setVolume(0.3f, 0.3f) }
+                        AudioManager.AUDIOFOCUS_GAIN -> {
+                            runCatching { player?.setVolume(1f, 1f) }
+                            if (resumeOnFocusGain) { resumeOnFocusGain = false; play() }
+                        }
+                    }
                 }
             }
             .build()
@@ -146,8 +166,11 @@ class BeatPlayer(private val context: Context) {
         Thread {
             val copied = runCatching {
                 val dir = File(context.filesDir, "beat").apply { mkdirs() }
-                val tmp = File(dir, "beat-copy.tmp")
-                val dest = File(dir, "beat-copy.bin")
+                // Nome unico per copia: importare un secondo beat mentre il
+                // primo si sta ancora copiando non deve mescolare i file.
+                val stamp = System.nanoTime()
+                val tmp = File(dir, "beat-copy-$stamp.tmp")
+                val dest = File(dir, "beat-copy-$stamp.bin")
                 var total = 0L
                 val input = context.contentResolver.openInputStream(uri)
                     ?: return@runCatching null
@@ -158,7 +181,7 @@ class BeatPlayer(private val context: Context) {
                             val read = ins.read(buffer)
                             if (read < 0) break
                             total += read
-                            if (total > MAX_BEAT_BYTES) {
+                            if (total > MAX_BEAT_BYTES || dir.usableSpace < 20L * 1024 * 1024) {
                                 tmp.delete()
                                 return@runCatching null
                             }
@@ -167,15 +190,24 @@ class BeatPlayer(private val context: Context) {
                     }
                 }
                 if (total <= 0L) { tmp.delete(); return@runCatching null }
-                if (dest.exists()) dest.delete()
                 if (!tmp.renameTo(dest)) {
                     tmp.copyTo(dest, overwrite = true); tmp.delete()
                 }
                 dest
             }.getOrNull() ?: return@Thread
             main.post {
-                if (currentUri != uri) return@post
+                if (currentUri != uri) {
+                    // Copia di un beat gia' sostituito: buttala, non usarla.
+                    runCatching { copied.delete() }
+                    return@post
+                }
                 runCatching { prefs.edit().putString("localPath", copied.absolutePath).apply() }
+                // Via le copie vecchie (non quella in uso).
+                runCatching {
+                    copied.parentFile?.listFiles()?.forEach { f ->
+                        if (f != copied && f != currentFile) f.delete()
+                    }
+                }
                 if (!ready && error.isNotBlank()) {
                     prepare(file = copied, uri = null, autoplay = wantPlay)
                 } else if (generation == gen) {
@@ -228,7 +260,7 @@ class BeatPlayer(private val context: Context) {
                     positionMs = seek
                     runCatching { prepared.seekTo(seek) }
                 }
-                if (autoplay || wantPlay) playInternal() else notifyListeners()
+                if (wantPlay) playInternal() else notifyListeners()
                 if (peaks.isEmpty()) {
                     main.postDelayed({
                         if (gen == generation && peaks.isEmpty()) extractPeaks(gen, key, file, uri)
@@ -244,7 +276,7 @@ class BeatPlayer(private val context: Context) {
             }
             mp.setOnErrorListener { _, _, _ ->
                 if (gen == generation) {
-                    ready = false; playing = false
+                    ready = false; playing = false; wantPlay = false
                     error = "Beat non parte: tocca Play per riprovare"
                     main.removeCallbacks(ticker)
                     main.post {
@@ -259,7 +291,7 @@ class BeatPlayer(private val context: Context) {
         } catch (_: Throwable) {
             runCatching { mp.release() }
             if (player === mp) player = null
-            ready = false; playing = false
+            ready = false; playing = false; wantPlay = false
             error = "Beat non parte: tocca Play per riprovare"
         }
         notifyListeners()
@@ -276,14 +308,16 @@ class BeatPlayer(private val context: Context) {
         }
     }
 
-    fun toggle() { if (playing) pause() else play() }
+    fun toggle() { if (playing || wantPlay) pause() else play() }
 
     fun play() {
         wantPlay = true
-        if (player == null || !ready) {
+        resumeOnFocusGain = false
+        if (player == null) {
             reprepare(autoplay = true)
             return
         }
+        if (!ready) return // si sta preparando: partira' da solo, senza ricominciare
         playInternal()
     }
 
@@ -310,12 +344,19 @@ class BeatPlayer(private val context: Context) {
     }
 
     fun pause() {
+        resumeOnFocusGain = false
+        pauseInternal(abandonFocus = true)
+    }
+
+    private fun pauseInternal(abandonFocus: Boolean) {
         wantPlay = false
         runCatching { player?.pause() }
         playing = false
         main.removeCallbacks(ticker)
         runCatching { positionMs = player?.currentPosition ?: positionMs }
-        runCatching { focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) } }
+        if (abandonFocus) {
+            runCatching { focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) } }
+        }
         notifyListeners()
     }
 
@@ -323,11 +364,12 @@ class BeatPlayer(private val context: Context) {
     fun playFromSecond(second: Int) {
         val ms = second.coerceAtLeast(0) * 1000
         wantPlay = true
-        if (player == null || !ready) {
+        if (player == null) {
             pendingSeekMs = ms
             reprepare(autoplay = true)
             return
         }
+        if (!ready) { pendingSeekMs = ms; return }
         val target = ms.coerceIn(0, max(0, durationMs - 250))
         positionMs = target; completed = false
         runCatching { player?.seekTo(target) }
@@ -343,17 +385,16 @@ class BeatPlayer(private val context: Context) {
 
     fun restart() {
         wantPlay = true
-        if (player == null || !ready) {
+        if (player == null) {
             pendingSeekMs = 0
             reprepare(autoplay = true)
             return
         }
+        if (!ready) { pendingSeekMs = 0; return }
         positionMs = 0; completed = false
         runCatching { player?.seekTo(0) }
         playInternal()
     }
-
-    fun change() { pause() }
 
     private fun releasePlayer() {
         main.removeCallbacks(ticker)
@@ -374,7 +415,7 @@ class BeatPlayer(private val context: Context) {
         Thread {
             val result = runCatching { decodePeaks(file, uri ?: currentUri, PEAK_BUCKETS) }
                 .getOrNull() ?: emptyList()
-            if (result.isNotEmpty()) {
+            if (result.isNotEmpty() && gen == generation) {
                 runCatching {
                     prefs.edit()
                         .putString("peaksKey", key)

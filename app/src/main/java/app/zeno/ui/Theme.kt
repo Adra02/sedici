@@ -9,7 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-/** Design Voloco: nero piatto, bianco, blu waveform, rosso record. Niente gradienti. */
+/** Design ZENO: nero piatto, bianco, blu accento. Niente gradienti. */
 object ZenoColors {
     val Background = Color(0xFF000000)
     val Surface = Color(0xFF111111)

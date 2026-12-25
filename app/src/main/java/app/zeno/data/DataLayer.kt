@@ -14,8 +14,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Implementazioni delle interfacce di [DataInterfaces] + factory unica.
- * La UI dipende solo da [ZenoData]; il motore usa anche
- * [OnlineSeparationClient], [NotesStore] e [Rimario] direttamente.
+ * La UI dipende solo da [ZenoData].
  */
 
 /**
@@ -34,6 +33,7 @@ class FileNotesRepository(context: Context) : NotesRepository {
             Thread(r, "zeno-notes").apply { isDaemon = true }
         }
     private val lock = Any()
+    private val writeLock = Any()
     @Volatile private var pendingText: String? = null
     private var pendingWrite: ScheduledFuture<*>? = null
 
@@ -58,7 +58,7 @@ class FileNotesRepository(context: Context) : NotesRepository {
             pendingWrite?.cancel(false)
             pendingWrite = null
         }
-        writeAtomically(text)
+        synchronized(writeLock) { writeAtomically(text) }
         synchronized(lock) { if (pendingText == text) pendingText = null }
     }
 
@@ -72,8 +72,11 @@ class FileNotesRepository(context: Context) : NotesRepository {
                 out.write(text.toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
-            if (file.isFile) file.copyTo(backup, overwrite = true)
+            // Rename atomico sopra il file vero; il backup si aggiorna DOPO,
+            // cosi' un testo cancellato tutto non risorge dal backup e un
+            // crash a meta' copia non lascia il backup come unica copia vecchia.
             if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }
+            runCatching { file.copyTo(backup, overwrite = true) }
         }
     }
 }
@@ -81,7 +84,7 @@ class FileNotesRepository(context: Context) : NotesRepository {
 /**
  * Rimario per la UI: shard per chiave su thread dedicato, risposte
  * istantanee con rime perfette e imperfette separate come cercarime.it,
- * inglesismi inclusi. Callback su thread worker.
+ * inglesismi inclusi. Callback sul thread principale.
  */
 class OfflineRhymingDictionary(context: Context) : RhymingDictionary {
     private val appContext = context.applicationContext
@@ -98,8 +101,10 @@ class OfflineRhymingDictionary(context: Context) : RhymingDictionary {
         // ricevere risultati da un thread worker.
         cache[key]?.let{mainHandler.post{onResult(it)};return}
         executor.execute { if(gen!=generation.get())return@execute
-            val sections=try{val r=Rimario.load(appContext).search(word);RhymeSections(r.perfect,r.imperfect)}catch(_:Throwable){RhymeSections()}
-            cache[key]=sections; if(gen==generation.get())mainHandler.post{onResult(sections)}
+            val sections=try{val r=Rimario.load(appContext).search(word);RhymeSections(r.perfect,r.imperfect)}catch(_:Throwable){null}
+            // Un errore di lettura non va in cache: la prossima ricerca riprova.
+            if(sections!=null)cache[key]=sections
+            if(gen==generation.get())mainHandler.post{onResult(sections?:RhymeSections())}
         }
     }
 
