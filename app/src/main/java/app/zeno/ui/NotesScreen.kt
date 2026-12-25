@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import android.view.HapticFeedbackConstants
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -89,6 +90,7 @@ fun NotesScreen(
     // Ultimo testo gia' presente nell'editor: evita di ricopiare tutto
     // il testo a ogni ricomposizione (col beat che suona sono 10/s).
     val editorText = remember { object { var value: String? = null } }
+    val editorRef = remember { object { var value: EditText? = null } }
 
     val lastWord = remember(text) {
         text.trimEnd()
@@ -126,10 +128,7 @@ fun NotesScreen(
                 ?.trim { !it.isLetterOrDigit() && it != '\'' }?.lowercase().orEmpty()
         }.filter { it.isNotBlank() }.toSet()
     }
-    val lineCount = if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
-    val wordCount = remember(text) {
-        text.split(Regex("\\s+")).count { it.isNotBlank() }
-    }
+    val lineCount = text.lines().count { it.isNotBlank() }
 
     Column(
         modifier = modifier
@@ -139,10 +138,13 @@ fun NotesScreen(
             .imePadding(),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)){
-            Text("ZENO",color=ZenoColors.TextPrimary,fontSize=24.sp)
-            Text("$lineCount righe · $wordCount parole · salvato in automatico",color=ZenoColors.TextSecondary,fontSize=12.sp)
+            Row(verticalAlignment=Alignment.Top){
+                Text("ZENO",color=ZenoColors.TextPrimary,fontSize=24.sp,modifier=Modifier.weight(1f))
+                Text("$lineCount barre",color=ZenoColors.TextSecondary,fontSize=12.sp)
+            }
             if(update!=null){Spacer(Modifier.height(8.dp));Row(verticalAlignment=Alignment.CenterVertically){Text("Aggiornamento ${update.versionName}",color=ZenoColors.TextPrimary,modifier=Modifier.weight(1f));PillChip("Aggiorna",true,{onInstallUpdate(update)});Spacer(Modifier.width(8.dp));PillChip("Dopo",false,onDismissUpdate)}}
         }
+
 
         Row(Modifier.fillMaxWidth().background(ZenoColors.Surface).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
             if(beat.name.isNotBlank()){
@@ -305,11 +307,14 @@ fun NotesScreen(
         AndroidView(
             factory = { context ->
                 EditText(context).apply {
+                    editorRef.value = this
+                    setTextIsSelectable(true)
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
                     setText(text)
+                    editorText.value = text
                     setSelection(text.length)
                     hint = "Scrivi qui il tuo testo…"
                     setHintTextColor(0xFF9A9A9A.toInt())
@@ -339,6 +344,31 @@ fun NotesScreen(
                     var lastY = 0f
                     var dragging = false
                     var tracker: VelocityTracker? = null
+                    var longPressFired = false
+                    var downX = 0f
+                    var lastTapTime = 0L
+                    var lastTapX = 0f
+                    var lastTapY = 0f
+                    var pendingLongPress: Runnable? = null
+                    fun selectWordAt(editor: EditText, x: Float, y: Float) {
+                        editor.isFocusable = true
+                        editor.isFocusableInTouchMode = true
+                        editor.requestFocus()
+                        val offset = runCatching { editor.getOffsetForPosition(x, y) }
+                            .getOrDefault(editor.text.length)
+                            .coerceIn(0, editor.text.length)
+                        val content = editor.text.toString()
+                        var start = offset
+                        var end = offset
+                        while (start > 0 && !content[start - 1].isWhitespace()) start--
+                        while (end < content.length && !content[end].isWhitespace()) end++
+                        if (end > start) editor.setSelection(start, end)
+                        else editor.setSelection(offset)
+                        // Menu nativo Android: Copia / Taglia / Incolla / Seleziona tutto.
+                        runCatching { editor.performLongClick() }
+                        if (!editor.hasSelection() && end > start) editor.setSelection(start, end)
+                        editor.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    }
                     fun maxScrollY(): Int {
                         val content = layout?.height ?: 0
                         return maxOf(0, content + paddingTop + paddingBottom - height)
@@ -351,17 +381,42 @@ fun NotesScreen(
                     }
                     setOnTouchListener { view, event ->
                         val editor = view as EditText
+                        // Con una selezione attiva comanda Android: maniglie,
+                        // menu Copia/Taglia/Incolla/Seleziona tutto.
+                        if (editor.hasSelection() &&
+                            event.actionMasked != MotionEvent.ACTION_DOWN) {
+                            return@setOnTouchListener false
+                        }
                         when (event.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
+                                if (editor.hasSelection()) {
+                                    // Tocco sulle maniglie/selezione: nativo.
+                                    return@setOnTouchListener false
+                                }
                                 scroller.forceFinished(true)
+                                downX = event.x
                                 downY = event.y; lastY = event.y; dragging = false
+                                longPressFired = false
                                 tracker?.recycle(); tracker = VelocityTracker.obtain()
                                 tracker?.addMovement(event)
+                                pendingLongPress?.let { editor.removeCallbacks(it) }
+                                val pressX = event.x; val pressY = event.y
+                                val runnable = Runnable {
+                                    if (!dragging) {
+                                        longPressFired = true
+                                        selectWordAt(editor, pressX, pressY)
+                                    }
+                                }
+                                pendingLongPress = runnable
+                                editor.postDelayed(runnable, 380)
                                 true
                             }
                             MotionEvent.ACTION_MOVE -> {
                                 tracker?.addMovement(event)
-                                if (!dragging && kotlin.math.abs(event.y - downY) > touchSlop) {
+                                if (longPressFired) return@setOnTouchListener false
+                                if (!dragging && (kotlin.math.abs(event.y - downY) > touchSlop ||
+                                        kotlin.math.abs(event.x - downX) > touchSlop)) {
+                                    pendingLongPress?.let { editor.removeCallbacks(it) }
                                     dragging = true
                                     // Se la tastiera era aperta, chiudila: sta scorrendo.
                                     if (editor.isFocused) {
@@ -380,6 +435,11 @@ fun NotesScreen(
                                 true
                             }
                             MotionEvent.ACTION_UP -> {
+                                pendingLongPress?.let { editor.removeCallbacks(it) }
+                                if (longPressFired) {
+                                    tracker?.recycle(); tracker = null
+                                    return@setOnTouchListener true
+                                }
                                 tracker?.addMovement(event)
                                 if (dragging) {
                                     tracker?.computeCurrentVelocity(1000)
@@ -388,7 +448,15 @@ fun NotesScreen(
                                         scroller.fling(0, editor.scrollY, 0, velocity, 0, 0, 0, maxScrollY())
                                         editor.postOnAnimation { flingStep() }
                                     }
+                                } else if (System.currentTimeMillis() - lastTapTime < 320 &&
+                                    kotlin.math.abs(event.x - lastTapX) < touchSlop * 3 &&
+                                    kotlin.math.abs(event.y - lastTapY) < touchSlop * 3) {
+                                    // Doppio tocco: seleziona la parola.
+                                    lastTapTime = 0L
+                                    selectWordAt(editor, event.x, event.y)
                                 } else {
+                                    lastTapTime = System.currentTimeMillis()
+                                    lastTapX = event.x; lastTapY = event.y
                                     // Tocco breve: cursore lì e tastiera aperta.
                                     editor.isFocusable = true
                                     editor.isFocusableInTouchMode = true
@@ -404,6 +472,7 @@ fun NotesScreen(
                                 true
                             }
                             MotionEvent.ACTION_CANCEL -> {
+                                pendingLongPress?.let { editor.removeCallbacks(it) }
                                 tracker?.recycle(); tracker = null
                                 true
                             }
