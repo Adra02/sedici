@@ -14,16 +14,14 @@ jobs:
       - name: Correggi NotesScreen
         run: |
           python3 - <<'PY'
-          import pathlib
+          import pathlib, re
           p = pathlib.Path('app/src/main/java/app/zeno/ui/NotesScreen.kt')
           s = p.read_text()
-          old1 = 'beat.name){err-> openingStudio=false; studioMessage=err }'
-          new1 = 'beat.name, onError={err-> openingStudio=false; studioMessage=err })'
-          old2 = 'text.clear(); setSelection(0);'
-          new2 = 'setText(""); setSelection(0);'
-          print(s.count(old1), s.count(old2))
-          assert s.count(old1) == 1 and s.count(old2) == 1
-          p.write_text(s.replace(old1, new1).replace(old2, new2))
+          s, n1 = re.subn(r"beat\.name\)\s*\{err->([^}]*)\}", r"beat.name, onError={err->\1})", s)
+          s, n2 = re.subn(r'text\.clear\(\);\s*setSelection\(0\);', 'setText(""); setSelection(0);', s)
+          print(n1, n2)
+          assert n1 == 1 and n2 == 1
+          p.write_text(s)
           PY
           git diff
           git config user.name "github-actions[bot]"
