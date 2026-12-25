@@ -59,7 +59,7 @@ jobs:
           AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           "$AAPT" dump badging dist/zeno.apk | tee dist/badging.txt
-          grep -q "package: name='com.adra.zeno'" dist/badging.txt
+          grep -q "package: name='app.zeno'" dist/badging.txt
           grep -q "versionCode='51'" dist/badging.txt
           grep -q "versionName='3.1.23'" dist/badging.txt
           grep -q "application-label:'ZENO'" dist/badging.txt
