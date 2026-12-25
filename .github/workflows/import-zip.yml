@@ -1,0 +1,80 @@
+name: Importa ZIP e pubblica ZENO 3.1.22
+on:
+  push:
+    paths: ['zeno-notes-3.1.22-repository.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scompatta ZIP e audit completo
+        run: |
+          set -eux
+          test -f zeno-notes-3.1.22-repository.zip
+          cp .github/workflows/android.yml /tmp/android-stabile.yml
+          cp ci/debug.keystore /tmp/debug-stabile.keystore
+          mkdir -p /tmp/import
+          unzip -o zeno-notes-3.1.22-repository.zip -d /tmp/import
+          ls -la /tmp/import
+          find /tmp/import -maxdepth 3 -type f | sort | head -n 200
+          if [ -f /tmp/import/settings.gradle.kts ] || [ -f /tmp/import/settings.gradle ]; then src=/tmp/import; else d=$(find /tmp/import -maxdepth 3 \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit); test -n "$d"; src=$(dirname "$d"); fi
+          echo "SRC=$src"
+          rsync -a --exclude='.git/' "$src"/ ./
+          rm -f zeno-notes-3.1.22-repository.zip
+          grep -RnE '^[[:space:]]*#' --include='*.kts' . || true
+          find . -name '*.kts' -not -path './.git/*' -exec sed -i -E 's|^([[:space:]]*)#|\1//|' {} +
+          mkdir -p .github/workflows ci
+          cp /tmp/android-stabile.yml .github/workflows/android.yml
+          cp /tmp/debug-stabile.keystore ci/debug.keystore
+          sed -i "s/3\.1\.21/3.1.22/g" .github/workflows/android.yml
+          cat .github/workflows/android.yml
+          grep -q "v3.1.22" .github/workflows/android.yml
+          grep -q "a91f75e6" .github/workflows/android.yml
+          echo '== AUDIT versione/nome =='
+          grep -R "3.1.22" app/ --include='*.kts' --include='*.gradle'
+          grep -RE "versionCode[ =]+50([^0-9]|$)" app/
+          grep -R "ZENO" app/src/main/ | head -n 80
+          echo '== AUDIT icona =='
+          find app/src/main/res -iname '*ic_launcher*' -print | tee /tmp/icons.txt
+          test -s /tmp/icons.txt
+          grep -R "ic_launcher" app/src/main/AndroidManifest.xml
+          ls -la
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test e assembleDebug con firma stabile
+        run: |
+          set -eux
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/zeno.apk
+          ls -lh /tmp/zeno.apk
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1); "$AAPT" dump badging /tmp/zeno.apk | tee /tmp/badging.txt
+          grep -q "versionName='3.1.22'" /tmp/badging.txt
+          grep -q "versionCode='50'" /tmp/badging.txt
+          grep -E "application-label:" /tmp/badging.txt
+          grep -E "^application:.*icon=" /tmp/badging.txt
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1); "$APKSIGNER" verify --print-certs /tmp/zeno.apk | tee /tmp/certs.txt
+          grep -qi "a91f75e6" /tmp/certs.txt
+      - name: Commit su main, tag e release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          rm -f .github/workflows/import-zip.yml zeno.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then echo 'Nessuna modifica da committare'; else git commit -m "ZENO 3.1.22"; git push origin HEAD:main; fi
+          if git rev-parse v3.1.22 >/dev/null 2>&1; then echo 'Tag gia esistente'; else git tag v3.1.22; git push origin v3.1.22; fi
+          if gh release view v3.1.22 >/dev/null 2>&1; then gh release upload v3.1.22 /tmp/zeno.apk --clobber; else gh release create v3.1.22 /tmp/zeno.apk --title "ZENO 3.1.22" --notes "ZENO 3.1.22. APK debug con firma stabile: zeno.apk"; fi
+          gh release view v3.1.22
