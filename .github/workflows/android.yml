@@ -2,7 +2,7 @@ name: APK Android ZENO nativa
 on:
   push:
     branches: [main]
-    tags: ['v3.1.25']
+    tags: ['v3.1.26']
   workflow_dispatch:
 permissions:
   contents: write
@@ -42,13 +42,13 @@ jobs:
         run: |
           set -euxo pipefail
           grep -q 'applicationId = "app.sedici.rap"' app/build.gradle.kts
-          grep -q 'versionCode = 53' app/build.gradle.kts
-          grep -q 'versionName = "3.1.25"' app/build.gradle.kts
+          grep -q 'versionCode = 54' app/build.gradle.kts
+          grep -q 'versionName = "3.1.26"' app/build.gradle.kts
           test -s ci/debug.keystore
-          test -f zeno-notes-3.1.25-repository.zip
+          test -f zeno-notes-3.1.26-repository.zip
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
           "$AAPT" dump badging zeno.apk | tee badging.txt
-          grep -q "package: name='app.sedici.rap' versionCode='53' versionName='3.1.25'" badging.txt
+          grep -q "package: name='app.sedici.rap' versionCode='54' versionName='3.1.26'" badging.txt
           grep -q "application-label:'ZENO'" badging.txt
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           "$APKSIGNER" verify --verbose --print-certs zeno.apk | tee certs.txt
@@ -56,17 +56,17 @@ jobs:
       - name: Carica artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zeno-3.1.25-apk
+          name: zeno-3.1.26-apk
           path: zeno.apk
           if-no-files-found: error
-      - name: Pubblica Release v3.1.25
-        if: github.ref == 'refs/tags/v3.1.25'
+      - name: Pubblica Release v3.1.26
+        if: github.ref == 'refs/tags/v3.1.26'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.25
-          name: ZENO 3.1.25
-          body: "ZENO 3.1.25 - APK zeno.apk e ZIP sorgente allegati. Firma stabile."
+          tag_name: v3.1.26
+          name: ZENO 3.1.26
+          body: "ZENO 3.1.26: audit completo testo, beat e registrazione. APK zeno.apk e ZIP sorgente allegati. Firma stabile."
           files: |
             zeno.apk
-            zeno-notes-3.1.25-repository.zip
+            zeno-notes-3.1.26-repository.zip
           fail_on_unmatched_files: true
