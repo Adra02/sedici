@@ -29,7 +29,7 @@ jobs:
       - name: Installa keystore stabile
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           test -s ci/debug.keystore
           mkdir -p "$HOME/.android"
           cp ci/debug.keystore "$HOME/.android/debug.keystore"
@@ -40,7 +40,7 @@ jobs:
       - name: Verifica versione, etichetta e firma stabile
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           grep -q 'applicationId = "app.sedici.rap"' app/build.gradle.kts
           grep -q 'versionCode = 53' app/build.gradle.kts
           grep -q "versionName = '3.1.25'" app/build.gradle.kts
