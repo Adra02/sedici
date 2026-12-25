@@ -15,12 +15,14 @@ jobs:
       - name: Unpack and audit
         run: |
           set -eux
+          cp ci/debug.keystore /tmp/stable-debug.keystore
           cp zeno-notes-3.1.23-repository.zip /tmp/zeno-notes-3.1.23-repository.zip
           rm -rf /tmp/src && mkdir -p /tmp/src
           unzip -q zeno-notes-3.1.23-repository.zip -d /tmp/src
           ROOT=$(find /tmp/src \( -name settings.gradle -o -name settings.gradle.kts \) -printf '%h\n' | sort | head -1)
           test -n "$ROOT"
           rsync -a --delete --exclude '.git' --exclude '.github/workflows' --exclude 'zeno-notes-3.1.23-repository.zip' "$ROOT"/ ./
+          mkdir -p ci && cp /tmp/stable-debug.keystore ci/debug.keystore
           rm -rf app/build build .gradle
           python3 - <<'PY'
           import pathlib
