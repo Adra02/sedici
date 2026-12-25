@@ -31,6 +31,7 @@ jobs:
           grep -R "3.1.23" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -R "3.1.23" app/
           grep -RE "versionCode[^0-9]*51" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -RE "versionCode[^0-9]*51" app/
           grep -q "3.1.23" .github/workflows/android.yml
+          test -s ci/debug.keystore
           rm -f zeno-notes-3.1.23-repository.zip .github/workflows/import-zip.yml
           git status --short
       - uses: actions/setup-java@v4
@@ -40,19 +41,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Install stable keystore
-        env:
-          KEYSTORE_B64: ${{ secrets.ZENO_KEYSTORE_B64 }}
+      - name: Install stable debug keystore
         run: |
-          test -n "$KEYSTORE_B64"
-          mkdir -p signing
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > signing/zeno-release.jks
-          test -s signing/zeno-release.jks
+          mkdir -p ~/.android
+          cp ci/debug.keystore ~/.android/debug.keystore
       - name: Test and build
-        env:
-          ZENO_KEYSTORE_PASSWORD: ${{ secrets.ZENO_KEYSTORE_PASSWORD }}
-          ZENO_KEY_ALIAS: ${{ secrets.ZENO_KEY_ALIAS }}
-          ZENO_KEY_PASSWORD: ${{ secrets.ZENO_KEY_PASSWORD }}
         run: |
           set -eux
           if [ -f gradlew ]; then chmod +x gradlew; ./gradlew --no-daemon testDebugUnitTest assembleDebug; else gradle --no-daemon testDebugUnitTest assembleDebug; fi
@@ -69,7 +62,7 @@ jobs:
       - name: Commit imported source
         run: |
           set -eux
-          rm -rf signing dist
+          rm -rf dist
           git config user.name github-actions
           git config user.email github-actions@github.com
           git add -A
