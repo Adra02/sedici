@@ -13,11 +13,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Correggi NotesScreen
         run: |
+          grep -n -B2 -A4 "openInStudio" app/src/main/java/app/zeno/ui/NotesScreen.kt
           python3 - <<'PY'
           import pathlib, re
           p = pathlib.Path('app/src/main/java/app/zeno/ui/NotesScreen.kt')
           s = p.read_text()
-          s2, n1 = re.subn(r"(StudioShare\.openInStudio\(appContext, text, beat\.beatFileForShare\(\), beat\.beatUriForShare\(\), beat\.name)\) \{ err ->\s+openMessage = err\s+\}", r"\1, onError = { err -> openMessage = err })", s)
+          s2, n1 = re.subn(r"beat\.name\) \{ err ->\s+openMessage = err\s+\}", "beat.name, onError = { err -> openMessage = err })", s)
           s3, n2 = re.subn(r'text\.clear\(\); setSelection\(0\);', 'setText(""); setSelection(0);', s2)
           print('openInStudio fix:', n1, 'clear fix:', n2)
           assert n1 == 1 and n2 == 1
