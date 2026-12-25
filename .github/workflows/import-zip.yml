@@ -27,7 +27,8 @@ jobs:
           q = pathlib.Path('README.md')
           if q.exists():
               q.write_text(q.read_text().replace('3.1.22', '3.1.23'))
-          p = pathlib.Path('app/src/main/java/app/zeno/notes/NotesScreen.kt')
+          p = next(pathlib.Path('app').rglob('NotesScreen.kt'))
+          print('Patching', p)
           lines = p.read_text().splitlines(True)
           assert 'text.clear()' in lines[492], lines[492]
           lines[492] = lines[492].replace('text.clear()', 'editorRef.value?.setText("")')
