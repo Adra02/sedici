@@ -29,7 +29,7 @@ jobs:
       - name: Chiave di firma stabile
         run: |
           mkdir -p "$HOME/.android"
-          cp ci/debug.keystore "$HOME/.android/debug.keystore"
+          cp ci/debug.keystore "$HOME/.android/debug.keystore"; echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"; echo "ANDROID_SDK_HOME=$HOME" >> "$GITHUB_ENV"
           keytool -list -v -keystore ci/debug.keystore -storepass android -alias androiddebugkey > "$RUNNER_TEMP/cert.txt"
           grep -i "SHA256:" "$RUNNER_TEMP/cert.txt"
           grep -qi "A9:1F:75:E6" "$RUNNER_TEMP/cert.txt"
