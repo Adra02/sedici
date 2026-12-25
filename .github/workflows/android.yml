@@ -82,7 +82,7 @@ jobs:
           tag_name: v3.1.24
           name: ZENO 3.1.24
           body: |
-            ZENO 3.1.24 (versionCode 51). Import testo corretto.
+            ZENO 3.1.24 (versionCode 52). Import testo corretto.
             APK nativa Android con firma stabile a91f75e6.
             Scarica e installa zeno.apk.
           files: dist/zeno.apk
