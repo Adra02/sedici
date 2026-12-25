@@ -62,7 +62,7 @@ jobs:
           grep -q "package: name='app.zeno'" dist/badging.txt
           grep -q "versionCode='51'" dist/badging.txt
           grep -q "versionName='3.1.23'" dist/badging.txt
-          grep -q "application-label:'ZENO'" dist/badging.txt
+          grep -q "application: label='ZENO'" dist/badging.txt
           "$APKSIGNER" verify --verbose --print-certs dist/zeno.apk | tee dist/certs.txt
           tr -d ': \n' < dist/certs.txt | tr 'A-Z' 'a-z' | grep -q 'a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f'
           ls -lh dist/zeno.apk
