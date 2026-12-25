@@ -17,7 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -39,7 +42,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.view.ActionMode
 import android.view.HapticFeedbackConstants
+import android.view.Menu
+import android.view.MenuItem
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -85,6 +94,7 @@ fun NotesScreen(
     var rhymeWord by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var generating by remember { mutableStateOf(false) }
+    var confirmDeleteAll by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val pendingCursorEnd = remember { object { var value = false } }
     // Ultimo testo gia' presente nell'editor: evita di ricopiare tutto
@@ -140,12 +150,28 @@ fun NotesScreen(
         Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)){
             Row(verticalAlignment=Alignment.Top){
                 Text("ZENO",color=ZenoColors.TextPrimary,fontSize=24.sp,modifier=Modifier.weight(1f))
-                Text("$lineCount barre",color=ZenoColors.TextSecondary,fontSize=12.sp)
+                Column(horizontalAlignment=Alignment.End){
+                    Text("$lineCount barre",color=ZenoColors.TextSecondary,fontSize=12.sp)
+                    if(text.isNotEmpty()) Text("Cancella tutto",color=Color(0xFFFF6B6B),fontSize=12.sp,modifier=Modifier.clickable{confirmDeleteAll=true}.padding(top=2.dp))
+                }
             }
             if(update!=null){Spacer(Modifier.height(8.dp));Row(verticalAlignment=Alignment.CenterVertically){Text("Aggiornamento ${update.versionName}",color=ZenoColors.TextPrimary,modifier=Modifier.weight(1f));PillChip("Aggiorna",true,{onInstallUpdate(update)});Spacer(Modifier.width(8.dp));PillChip("Dopo",false,onDismissUpdate)}}
         }
 
 
+        if(confirmDeleteAll){
+            AlertDialog(
+                onDismissRequest={confirmDeleteAll=false},
+                title={Text("Cancella tutto?")},
+                text={Text("Cancelli tutto il testo scritto.")},
+                confirmButton={TextButton(onClick={
+                    confirmDeleteAll=false
+                    editorRef.value?.let{editor->runCatching{editor.text.clear();editor.setSelection(0)}}
+                    text="";runCatching{notes.saveNote("")};searchWord=""
+                }){Text("Cancella tutto")}},
+                dismissButton={TextButton(onClick={confirmDeleteAll=false}){Text("Annulla")}},
+            )
+        }
         Row(Modifier.fillMaxWidth().background(ZenoColors.Surface).padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
             if(beat.name.isNotBlank()){
                 PillChip(if(beat.playing)"❚❚ Pausa" else "▶ Play",beat.playing,{beat.toggle()})
@@ -309,6 +335,21 @@ fun NotesScreen(
                 EditText(context).apply {
                     editorRef.value = this
                     setTextIsSelectable(true)
+                    // Nel menu selezione nativo aggiungi Cancella tutto.
+                    customSelectionActionModeCallback = object : ActionMode.Callback {
+                        override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+                            menu?.add(Menu.NONE, 9001, Menu.NONE, "Cancella tutto")
+                            return true
+                        }
+                        override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?) = false
+                        override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
+                            if (item?.itemId == 9001) {
+                                editableText.clear(); setSelection(0); mode?.finish(); return true
+                            }
+                            return false
+                        }
+                        override fun onDestroyActionMode(mode: ActionMode?) {}
+                    }
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -350,6 +391,45 @@ fun NotesScreen(
                     var lastTapX = 0f
                     var lastTapY = 0f
                     var pendingLongPress: Runnable? = null
+                    fun startFallbackSelectionMenu(editor: EditText) {
+                        // Se il menu nativo non parte (anche a tastiera aperta),
+                        // menu equivalente: selezione parziale resta evidenziata,
+                        // Seleziona tutto e Cancella tutto sempre disponibili.
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        editor.startActionMode(object : ActionMode.Callback {
+                            override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+                                menu?.add(Menu.NONE, 1, 0, "Copia")
+                                menu?.add(Menu.NONE, 2, 1, "Taglia")
+                                menu?.add(Menu.NONE, 3, 2, "Incolla")
+                                menu?.add(Menu.NONE, 4, 3, "Seleziona tutto")
+                                menu?.add(Menu.NONE, 5, 4, "Cancella tutto")
+                                return true
+                            }
+                            override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?) = false
+                            override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
+                                val start = minOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(0)
+                                val end = maxOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(start)
+                                when (item?.itemId) {
+                                    1 -> if (end > start) clipboard.setPrimaryClip(
+                                        ClipData.newPlainText("ZENO", editor.text.subSequence(start, end)))
+                                    2 -> if (end > start) {
+                                        clipboard.setPrimaryClip(
+                                            ClipData.newPlainText("ZENO", editor.text.subSequence(start, end)))
+                                        editor.text.delete(start, end)
+                                    }
+                                    3 -> clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)?.coerceToText(context)?.let { pasted ->
+                                            editor.text.replace(start, end, pasted)
+                                        }
+                                    4 -> { editor.setSelection(0, editor.text.length); return true }
+                                    5 -> { editor.text.clear(); editor.setSelection(0) }
+                                    else -> return false
+                                }
+                                mode?.finish(); return true
+                            }
+                            override fun onDestroyActionMode(mode: ActionMode?) {}
+                        }, ActionMode.TYPE_FLOATING)
+                    }
                     fun selectWordAt(editor: EditText, x: Float, y: Float) {
                         editor.isFocusable = true
                         editor.isFocusableInTouchMode = true
@@ -364,9 +444,15 @@ fun NotesScreen(
                         while (end < content.length && !content[end].isWhitespace()) end++
                         if (end > start) editor.setSelection(start, end)
                         else editor.setSelection(offset)
-                        // Menu nativo Android: Copia / Taglia / Incolla / Seleziona tutto.
-                        runCatching { editor.performLongClick() }
+                        // Menu nativo Android: Copia / Taglia / Incolla /
+                        // Seleziona tutto / Cancella tutto. La tastiera resta
+                        // aperta: non nasconderla e non togliere il focus.
+                        val nativeStarted = runCatching { editor.performLongClick() }
+                            .getOrDefault(false)
                         if (!editor.hasSelection() && end > start) editor.setSelection(start, end)
+                        if (!nativeStarted && editor.hasSelection()) {
+                            runCatching { startFallbackSelectionMenu(editor) }
+                        }
                         editor.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     }
                     fun maxScrollY(): Int {
