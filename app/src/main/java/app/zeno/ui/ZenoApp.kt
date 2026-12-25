@@ -45,12 +45,15 @@ import kotlinx.coroutines.withContext
    if(pickForStudio)return@LaunchedEffect
    while(true){data.updates.checkForUpdate{if(it!=null)update=it};delay(11*60*1000L)}
   }
-  val launcher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)beat.import(uri)}
+  // Doppio tocco: un solo nuovo progetto / un solo selettore beat.
+  val newGuard=remember{object{var value=false}}
+  val importGuard=remember{object{var value=false}}
+  val launcher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->importGuard.value=false;if(uri!=null)beat.import(uri)}
   var openId by remember{mutableStateOf<String?>(null)}
   var projects by remember{mutableStateOf<List<ZenoProject>>(emptyList())}
   var projectsLoaded by remember{mutableStateOf(false)}
   fun refresh(){scope.launch{val list=withContext(Dispatchers.IO){data.projects.listProjects()};projects=list;projectsLoaded=true}}
-  LaunchedEffect(Unit){refresh()}
+  LaunchedEffect(openId){if(openId==null)newGuard.value=false}
   fun closeProject(){
    val id=openId?:return
    data.projects.flush();beat.closeProject()
@@ -58,16 +61,23 @@ import kotlinx.coroutines.withContext
    openId=null;refresh()
   }
   fun openProject(id:String){beat.switchProject(id);openId=id}
+  // Picker lanciato da Studio su ZENO gia' aperta (singleTop): chiudi il
+  // progetto aperto (flush vero) e mostra la lista aggiornata, altrimenti
+  // il picker non comparirebbe. Uscendo dal picker, annulla un invio in
+  // preparazione: Studio non deve aprirsi dopo.
+  LaunchedEffect(pickForStudio){
+   if(pickForStudio){if(openId!=null)closeProject() else refresh()}
+   else{pickCancel.value?.invoke();pickCancel.value=null;picking=false;pickMessage="";refresh()}
+  }
   fun pickProject(id:String){
    if(picking)return
    // La scheda scelta mostrava un testo (titolo vero o anteprima)?
    // Allora il testo DEVE partire: se il caricamento lo trova vuoto,
    // StudioShare blocca con errore invece di mandare il solo beat.
-   val shown=projects.firstOrNull{it.id==id}
-   val requireText=shown!=null&&(shown.preview.isNotBlank()||shown.title!="Nuovo progetto")
+   // Testo sempre obbligatorio: senza testo niente invio col solo beat.
    picking=true;pickMessage="Preparo testo e beat…"
    scope.launch{
-    val loaded=withContext(Dispatchers.IO){
+    val loaded=runCatching{withContext(Dispatchers.IO){
      // Prima il testo piu' recente (anche se ancora in attesa di
      // scrittura in un'altra istanza aperta), poi flush su disco:
      // cosi' si manda l'ultimo testo anche se la scrittura fallisse.
@@ -77,7 +87,7 @@ import kotlinx.coroutines.withContext
      val file=prefs.getString("localPath",null)?.let{File(it)}?.takeIf{it.isFile&&it.length()>0}
      val uri=prefs.getString("uri",null)?.let{runCatching{Uri.parse(it)}.getOrNull()}
      Triple(text,file to uri,prefs.getString("name","")?:"")
-    }
+    }}.getOrElse{picking=false;pickMessage="Non riesco a leggere questo progetto. Riprova.";return@launch}
     pickCancel.value=StudioShare.openInStudio(context,loaded.first,loaded.second.first,loaded.second.second,loaded.third,
      onError={err->picking=false;pickMessage=err},
      onSuccess={
@@ -85,7 +95,7 @@ import kotlinx.coroutines.withContext
       // e' illeggibile, il beat di ZENO non si ferma per niente.
       if(beat.playing||beat.wantPlay)beat.pause()
       onPicked()
-     },requireText=requireText)
+     },requireText=true)
    }
   }
   BackHandler(enabled=openId!=null){closeProject()}
@@ -96,21 +106,21 @@ import kotlinx.coroutines.withContext
      Box(Modifier.weight(1f)){
       ProjectsScreen(projects,update,
        onOpen={if(pickForStudio)pickProject(it)else openProject(it)},
-       onNew={openProject(data.projects.createProject())},
+       onNew={if(!newGuard.value){newGuard.value=true;openProject(data.projects.createProject())}},
        onDelete={data.projects.deleteProject(it);refresh()},
        onInstallUpdate={data.updates.downloadAndInstall(it)},
        onDismissUpdate={update?.let{data.updates.snooze(it.versionName)};update=null},
        pickForStudio=pickForStudio,loading=!projectsLoaded)
      }
      if(pickForStudio&&pickMessage.isNotBlank()){
-      Text(pickMessage,color=ZenoColors.TextSecondary,fontSize=14.sp,
+      Text(pickMessage,color=if(pickMessage.startsWith("Preparo"))ZenoColors.TextSecondary else androidx.compose.ui.graphics.Color(0xFFFF6B6B),fontSize=14.sp,
        modifier=Modifier.padding(horizontal=16.dp,vertical=10.dp))
      }
     }
    }else{
     key(id){
      NotesScreen(data.projects.notesFor(id),data.rhymes,beat,update,
-      {launcher.launch(arrayOf("audio/*"))},
+      {if(!importGuard.value){importGuard.value=true;runCatching{launcher.launch(arrayOf("audio/*"))}.onFailure{importGuard.value=false}}},
       {data.updates.downloadAndInstall(it)},
       {update?.let{data.updates.snooze(it.versionName)};update=null},
       onBack={closeProject()})

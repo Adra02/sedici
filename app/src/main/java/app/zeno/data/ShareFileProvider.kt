@@ -32,7 +32,7 @@ class ShareFileProvider : ContentProvider() {
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        if (mode != "r") throw FileNotFoundException("Sola lettura")
+        if (mode != "r" && mode != "rb") throw FileNotFoundException("Sola lettura")
         return ParcelFileDescriptor.open(resolve(uri), ParcelFileDescriptor.MODE_READ_ONLY)
     }
 

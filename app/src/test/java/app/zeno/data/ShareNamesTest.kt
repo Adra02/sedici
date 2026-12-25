@@ -34,9 +34,10 @@ class ShareNamesTest {
         assertEquals("ciao", ShareNames.extraTextOrNull("ciao"))
         assertNull(ShareNames.extraTextOrNull(""))
         assertNull(ShareNames.extraTextOrNull("   "))
-        assertNotNull(ShareNames.extraTextOrNull("x".repeat(100_000)))
-        // Oltre soglia: niente extra, il testo viaggia come file.
-        assertNull(ShareNames.extraTextOrNull("x".repeat(100_001)))
+        assertNotNull(ShareNames.extraTextOrNull("x".repeat(30_000)))
+        // Oltre soglia: niente extra, il testo viaggia come file (tre
+        // copie nell'intent non devono saturare il Binder).
+        assertNull(ShareNames.extraTextOrNull("x".repeat(30_001)))
     }
     @Test fun neverSilentBeatOnlyWhenTextExpected() {
         // Progetto scelto con testo in scheda ma testo caricato vuoto:
@@ -46,10 +47,13 @@ class ShareNamesTest {
         // Testo presente: si invia sempre.
         assertNull(ShareNames.sendBlockReason("barra", beatExpected = true, requireText = true))
         assertNull(ShareNames.sendBlockReason("barra", beatExpected = false, requireText = false))
-        // Beat-only voluto (nessun testo atteso): consentito.
-        assertNull(ShareNames.sendBlockReason("", beatExpected = true, requireText = false))
+        // Testo vuoto col beat: MAI invio col solo beat, in ogni caso.
+        assertNotNull(ShareNames.sendBlockReason("", beatExpected = true, requireText = false))
+        assertNotNull(ShareNames.sendBlockReason(" \n ", beatExpected = true, requireText = false))
         // Niente di niente: blocco.
         assertNotNull(ShareNames.sendBlockReason("", beatExpected = false, requireText = false))
+        // Testo presente senza beat: si invia (beat facoltativo).
+        assertNull(ShareNames.sendBlockReason("barra", beatExpected = false, requireText = true))
     }
     @Test fun mimeMatchesContent() {
         assertEquals("*/*", ShareNames.mimeFor(hasText = true, hasBeat = true))

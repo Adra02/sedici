@@ -215,11 +215,11 @@ fun NotesScreen(
     ) {
         if(!compact) Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)){
             Row(verticalAlignment=Alignment.Top){
-                Text("‹",color=ZenoColors.TextPrimary,fontSize=28.sp,modifier=Modifier.semantics{role=Role.Button;contentDescription="Torna ai progetti"}.clickable{onBack()}.padding(end=12.dp))
+                Text("‹",color=ZenoColors.TextPrimary,fontSize=28.sp,modifier=Modifier.semantics{role=Role.Button;contentDescription="Torna ai progetti"}.clickable{onBack()}.padding(start=4.dp,end=16.dp,top=10.dp,bottom=10.dp))
                 Text("ZENO",color=ZenoColors.TextPrimary,fontSize=24.sp,modifier=Modifier.weight(1f))
                 Column(horizontalAlignment=Alignment.End){
                     Text("$lineCount barre",color=ZenoColors.TextSecondary,fontSize=12.sp)
-                    if(text.isNotEmpty()) Text("Cancella tutto",color=Color(0xFFFF6B6B),fontSize=12.sp,modifier=Modifier.semantics{role=Role.Button}.clickable{confirmDeleteAll=true}.padding(top=6.dp,bottom=6.dp,start=12.dp))
+                    if(text.isNotEmpty()) Text("Cancella tutto",color=Color(0xFFFF6B6B),fontSize=12.sp,modifier=Modifier.semantics{role=Role.Button}.clickable{confirmDeleteAll=true}.padding(top=14.dp,bottom=14.dp,start=12.dp))
                 }
             }
             if(update!=null){Spacer(Modifier.height(8.dp));Row(verticalAlignment=Alignment.CenterVertically){Text("Aggiornamento ${update.versionName}",color=ZenoColors.TextPrimary,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f));PillChip("Aggiorna",true,{onInstallUpdate(update)});Spacer(Modifier.width(8.dp));PillChip("Dopo",false,onDismissUpdate)}}
@@ -232,8 +232,11 @@ fun NotesScreen(
                         // nell'EditText (fonte primaria), con lo stato
                         // Compose come riserva: mai mandare il solo beat
                         // se a schermo c'e' un testo.
+                        // Vuoto a schermo = vuoto vero (testo cancellato):
+                        // mai ripiegare sullo stato Compose, potrebbe
+                        // essere il testo vecchio gia' cancellato.
                         val onScreen=runCatching{editorRef.value?.text?.toString()}.getOrNull()
-                        val snapshot=if(!onScreen.isNullOrBlank())onScreen else text
+                        val snapshot=onScreen ?: text
                         val beatFile=beat.beatFileForShare()
                         val beatUri=beat.beatUriForShare()
                         val beatName=beat.name
@@ -253,7 +256,7 @@ fun NotesScreen(
                                     // (doppio tocco = doppio invio).
                                     openingStudio=false
                                     if(beat.playing||beat.wantPlay)beat.pause()
-                                })
+                                },requireText=true)
                         }
                     }
                 })
@@ -290,7 +293,7 @@ fun NotesScreen(
             Column(Modifier.fillMaxWidth().background(ZenoColors.Surface).padding(horizontal=16.dp,vertical=4.dp)){
                 var scrubSecond by remember(beat.name){mutableStateOf<Int?>(null)}
                 val shownMs=(scrubSecond?.times(1000))?:beat.positionMs
-                Canvas(Modifier.fillMaxWidth().height(32.dp)
+                Canvas(Modifier.fillMaxWidth().height(48.dp)
                     .semantics{contentDescription="Barra del beat: tocca o scorri per partire da quel secondo"}
                     .pointerInput(beat.durationMs){
                         detectTapGestures{off->
@@ -453,13 +456,15 @@ fun NotesScreen(
                     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
                         super.onSelectionChanged(selStart, selEnd)
                         hasSelectionState.value = selEnd > selStart
-                        val content = text?.toString().orEmpty()
+                        // Niente copia integrale del testo a ogni movimento
+                        // del cursore: si legge l'Editable sul posto.
+                        val content = text ?: run { cursorWordState.value = ""; return }
                         if (content.isEmpty()) { cursorWordState.value = ""; return }
                         val word = if (selEnd > selStart) {
-                            content.substring(
+                            content.subSequence(
                                 selStart.coerceIn(0, content.length),
                                 selEnd.coerceIn(0, content.length),
-                            ).trim()
+                            ).toString().trim()
                         } else {
                             var a = selStart.coerceIn(0, content.length)
                             var b = a
@@ -471,8 +476,8 @@ fun NotesScreen(
                                 while (end > 0 && content[end - 1].isWhitespace()) end--
                                 var start = end
                                 while (start > 0 && !content[start - 1].isWhitespace()) start--
-                                content.substring(start, end)
-                            } else content.substring(a, b)
+                                content.subSequence(start, end).toString()
+                            } else content.subSequence(a, b).toString()
                         }.trim { !it.isLetterOrDigit() && it != '\'' }
                         // Solo parole singole: una selezione lunga non e' una ricerca rime.
                         cursorWordState.value =

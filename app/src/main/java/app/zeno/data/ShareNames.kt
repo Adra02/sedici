@@ -36,21 +36,25 @@ object ShareNames {
      * e Studio non si aprirebbe affatto. Il testo completo viaggia sempre
      * come file testo.txt, quindi sopra soglia l'extra si omette.
      */
+    // Soglia bassa: il testo viaggia in TRE copie nell'intent (EXTRA_TEXT,
+    // extra dedicato, ClipData), ognuna ~2 byte/carattere nel parcel Binder
+    // condiviso (~1 MB): a 100k caratteri si rischiava
+    // TransactionTooLargeException e Studio non si apriva affatto.
     fun extraTextOrNull(text: String): String? =
-        if (text.isNotBlank() && text.length <= 100_000) text else null
+        if (text.isNotBlank() && text.length <= 30_000) text else null
 
     /**
-     * Perche' NON inviare (null = invia). Mai un invio beat-only
-     * silenzioso quando il progetto scelto doveva avere il testo
-     * ([requireText], es. picker: la scheda mostrava titolo/anteprima):
-     * Studio creerebbe un progetto col solo beat e il testo sembrerebbe
-     * sparito. Meglio un errore chiaro in ZENO, niente invio a meta'.
+     * Perche' NON inviare (null = invia). Testo vuoto = MAI invio, anche
+     * col beat: a Studio devono arrivare testo+beat insieme, un progetto
+     * col solo beat farebbe sembrare il testo sparito. Errore chiaro in
+     * ZENO, niente invio a meta'. ([requireText] resta per compatibilita'
+     * dei chiamanti: il blocco vale in ogni caso.)
      */
     fun sendBlockReason(text: String, beatExpected: Boolean, requireText: Boolean): String? = when {
-        text.isBlank() && requireText ->
-            "Questo progetto non ha testo in ZENO. Aprirlo e controllare prima di mandarlo a Studio."
-        text.isBlank() && !beatExpected ->
-            "Scrivi qualcosa o metti un beat prima."
+        text.isBlank() && beatExpected ->
+            "Questo progetto non ha testo in ZENO. Scrivi il testo prima di mandarlo a Studio: il solo beat non parte."
+        text.isBlank() ->
+            "Scrivi il testo prima di mandarlo a Studio."
         else -> null
     }
 

@@ -210,6 +210,7 @@ class BeatPlayer(private val context: Context) {
                 val stamp = System.nanoTime()
                 val tmp = File(dir, "beat-copy-$stamp.tmp")
                 val dest = File(dir, "beat-copy-$stamp.bin")
+                try {
                 var total = 0L
                 val input = context.contentResolver.openInputStream(uri)
                     ?: return@runCatching null
@@ -233,8 +234,19 @@ class BeatPlayer(private val context: Context) {
                     tmp.copyTo(dest, overwrite = true); tmp.delete()
                 }
                 dest
+                } finally {
+                    // Copia fallita a meta': via il .tmp, niente accumulo.
+                    runCatching { if (tmp.exists()) tmp.delete() }
+                }
             }.getOrNull() ?: return@Thread
             main.post {
+                // Beat sostituito mentre questa copia finiva: la copia
+                // vecchia non deve diventare il beat del progetto (uri
+                // salvato diverso = beat nuovo), altrimenti a Studio
+                // partirebbe il beat sbagliato.
+                if (projPrefs.getString("uri", null) != uri.toString()) {
+                    runCatching { copied.delete() }; return@post
+                }
                 if (projId != projectId || currentUri != uri) {
                     // Progetto cambiato o beat sostituito: salva la copia
                     // nelle preferenze del SUO progetto, senza toccare la UI.

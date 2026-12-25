@@ -52,12 +52,14 @@ object StudioShare {
         val app = context.applicationContext
         val cancelled = AtomicBoolean(false)
         val beatExpected = beatName.isNotBlank() || beatFile != null || beatUri != null
-        if (!isStudioInstalled(app)) {
-            main.post { if (!cancelled.get()) onError("Studio non è installata o è da aggiornare.") }
-            return { cancelled.set(true) }
-        }
+        // Prima l'errore sul progetto (testo vuoto), poi Studio assente:
+        // il messaggio deve dire la cosa da correggere per prima.
         ShareNames.sendBlockReason(text, beatExpected, requireText)?.let { reason ->
             main.post { if (!cancelled.get()) onError(reason) }
+            return { cancelled.set(true) }
+        }
+        if (!isStudioInstalled(app)) {
+            main.post { if (!cancelled.get()) onError("Studio non è installata o è da aggiornare.") }
             return { cancelled.set(true) }
         }
         Thread {
@@ -76,7 +78,9 @@ object StudioShare {
                 val uris = ArrayList<Uri>()
                 if (text.isNotBlank()) {
                     val txt = File(dir, "testo.txt")
-                    txt.writeText(text, Charsets.UTF_8)
+                    java.io.FileOutputStream(txt).use { out ->
+                        out.write(text.toByteArray(Charsets.UTF_8)); out.fd.sync()
+                    }
                     // Verifica vera prima di inviare: il file in staging
                     // deve contenere ESATTAMENTE il testo, altrimenti
                     // errore chiaro e niente invio col solo beat.
@@ -90,19 +94,27 @@ object StudioShare {
                 if (beatExpected) {
                     val beatDest = File(dir, ShareNames.beatFileName(beatName.ifBlank { "beat" }))
                     try {
-                        when {
-                            beatFile != null && beatFile.isFile && beatFile.length() > 0 -> {
-                                if (beatFile.length() > MAX_BEAT_BYTES)
-                                    throw ShareException("Beat troppo grande per Studio.")
+                        // Copia privata prima; se e' illeggibile o tronca
+                        // si ripiega sull'Uri originale, mai invio a meta'.
+                        var copied = false
+                        if (beatFile != null && beatFile.isFile && beatFile.length() > 0) {
+                            if (beatFile.length() > MAX_BEAT_BYTES)
+                                throw ShareException("Beat troppo grande per Studio.")
+                            copied = runCatching {
                                 beatFile.copyTo(beatDest, overwrite = true)
-                            }
-                            beatUri != null -> {
+                                beatDest.length() == beatFile.length()
+                            }.getOrDefault(false)
+                            if (!copied) runCatching { beatDest.delete() }
+                        }
+                        if (!copied) {
+                            if (beatUri != null) {
                                 if (!copyUri(app, beatUri, beatDest))
                                     throw ShareException(
                                         "Non riesco a leggere il beat. Aprilo in ZENO e rimettilo.")
-                            }
-                            else -> throw ShareException(
+                            } else if (beatFile == null) throw ShareException(
                                 "Il beat di questo progetto non si trova più. Rimettilo in ZENO.")
+                            else throw ShareException(
+                                "Non riesco a leggere il beat. Aprilo in ZENO e rimettilo.")
                         }
                     } catch (e: ShareException) {
                         runCatching { beatDest.delete() }; throw e
@@ -164,7 +176,7 @@ object StudioShare {
                         }
                         app.startActivity(intent); onSuccess()
                     }.onFailure {
-                        onError(if (it is ActivityNotFoundException)
+                        onError(if (it is ActivityNotFoundException || it is SecurityException)
                             "Studio non è installata o è da aggiornare."
                         else "Non riesco ad aprire Studio. Riprova.")
                     }

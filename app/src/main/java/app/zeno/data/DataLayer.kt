@@ -28,10 +28,9 @@ class FileNotesRepository(context: Context, projectId: String, private val onSav
     private val dir = File(context.applicationContext.filesDir, "zeno-data/projects/$projectId").apply { mkdirs() }
     private val file = File(dir, "blocco-note.txt")
     private val backup = File(dir, "blocco-note.txt.bak")
-    private val scheduler: ScheduledExecutorService =
-        Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "zeno-notes").apply { isDaemon = true }
-        }
+    // Un solo thread di scrittura per TUTTI i progetti: un thread per
+    // progetto aperto restava vivo per sempre (memoria).
+    private val scheduler: ScheduledExecutorService get() = sharedScheduler
     private val lock = Any()
     private val writeLock = Any()
     @Volatile private var pendingText: String? = null
@@ -39,8 +38,37 @@ class FileNotesRepository(context: Context, projectId: String, private val onSav
 
     override fun loadNote(): String {
         pendingText?.let { return it }
-        return read(file) ?: read(backup) ?: ""
+        val main = read(file)
+        // File principale vuoto ma backup piu' recente e pieno: il
+        // principale e' andato perso, recupera dal backup. (Testo
+        // cancellato tutto: il principale e' piu' recente, niente
+        // resurrezione dal backup.)
+        if (main.isNullOrEmpty() && backup.isFile &&
+            backup.lastModified() > file.lastModified()) {
+            read(backup)?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return main ?: read(backup) ?: ""
     }
+
+    /** Solo l'inizio del testo (titolo/anteprima lista): niente lettura integrale. */
+    fun loadHead(maxChars: Int = 4096): String {
+        pendingText?.let { return it.take(maxChars) }
+        val head = readHead(file, maxChars)
+        if (head.isNullOrEmpty() && backup.isFile &&
+            backup.lastModified() > file.lastModified()) {
+            readHead(backup, maxChars)?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return head ?: readHead(backup, maxChars) ?: ""
+    }
+
+    private fun readHead(f: File, maxChars: Int): String? =
+        if (f.isFile) runCatching {
+            f.inputStream().bufferedReader(Charsets.UTF_8).use { reader ->
+                val buf = CharArray(maxChars)
+                val n = reader.read(buf)
+                if (n <= 0) "" else String(buf, 0, n)
+            }
+        }.getOrNull() else null
 
     override fun saveNote(text: String) {
         runCatching { onSaved() }
@@ -59,14 +87,25 @@ class FileNotesRepository(context: Context, projectId: String, private val onSav
             pendingWrite?.cancel(false)
             pendingWrite = null
         }
-        synchronized(writeLock) { writeAtomically(text) }
-        synchronized(lock) { if (pendingText == text) pendingText = null }
+        val ok = synchronized(writeLock) { writeAtomically(text) }
+        if (ok) {
+            synchronized(lock) { if (pendingText == text) pendingText = null }
+        } else {
+            // Scrittura fallita (disco pieno ecc.): il testo resta in
+            // memoria e si riprova, mai perso in silenzio.
+            synchronized(lock) {
+                if (pendingText == text) {
+                    pendingWrite?.cancel(false)
+                    pendingWrite = scheduler.schedule({ flush() }, 2000, TimeUnit.MILLISECONDS)
+                }
+            }
+        }
     }
 
     private fun read(f: File): String? =
         if (f.isFile) runCatching { f.readText(Charsets.UTF_8) }.getOrNull() else null
 
-    private fun writeAtomically(text: String) {
+    private fun writeAtomically(text: String): Boolean =
         runCatching {
             val tmp = File(dir, "blocco-note.txt.tmp")
             FileOutputStream(tmp).use { out ->
@@ -78,7 +117,14 @@ class FileNotesRepository(context: Context, projectId: String, private val onSav
             // crash a meta' copia non lascia il backup come unica copia vecchia.
             if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }
             runCatching { file.copyTo(backup, overwrite = true) }
-        }
+            true
+        }.getOrDefault(false)
+
+    private companion object {
+        val sharedScheduler: ScheduledExecutorService =
+            Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "zeno-notes").apply { isDaemon = true }
+            }
     }
 }
 
@@ -195,7 +241,8 @@ class FileProjectsRepository(context: Context) : ProjectsRepository {
             ids = index.entries.map { it.key to it.value }.sortedByDescending { it.second }
         }
         return ids.map { (id, updated) ->
-            val text = notesFor(id).loadNote()
+            val repo = notesFor(id)
+            val text = (repo as? FileNotesRepository)?.loadHead() ?: repo.loadNote()
             val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
             val beatPrefs = appContext.getSharedPreferences("zeno-beat-$id", Context.MODE_PRIVATE)
             val beatName = beatPrefs.getString("name", "") ?: ""
@@ -210,14 +257,14 @@ class FileProjectsRepository(context: Context) : ProjectsRepository {
         }
     }
 
-    override fun createProject(): String {
-        val id = newId()
-        synchronized(lock) {
-            File(projectsDir, id).mkdirs()
-            index[id] = System.currentTimeMillis()
-            writeIndexLocked()
-        }
-        return id
+    override fun createProject(): String = synchronized(lock) {
+        // Id mai riusato: un doppione fonderebbe due progetti in uno.
+        var id = newId()
+        while (id in index || File(projectsDir, id).exists()) id = newId()
+        File(projectsDir, id).mkdirs()
+        index[id] = System.currentTimeMillis()
+        writeIndexLocked()
+        id
     }
 
     override fun deleteProject(id: String) {
@@ -271,7 +318,7 @@ class OfflineRhymingDictionary(context: Context) : RhymingDictionary {
         executor.execute { if(gen!=generation.get())return@execute
             val sections=try{val r=Rimario.load(appContext).search(word);RhymeSections(r.perfect,r.imperfect)}catch(_:Throwable){null}
             // Un errore di lettura non va in cache: la prossima ricerca riprova.
-            if(sections!=null)cache[key]=sections
+            if(sections!=null){if(cache.size>200)cache.clear();cache[key]=sections}
             if(gen==generation.get())mainHandler.post{onResult(sections?:RhymeSections())}
         }
     }
