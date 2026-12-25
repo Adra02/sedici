@@ -10,7 +10,7 @@ class MainActivity:ComponentActivity(){
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState)
   beat=retainedBeat?:BeatPlayer(applicationContext).also{retainedBeat=it}
   data=retainedData?:createZenoData(applicationContext).also{retainedData=it}
-  setContent{ZenoApp(beat,data)}
+  setContent{ZenoApp(beat,data,pickForStudio=intent?.action=="app.zeno.action.SCEGLI_PROGETTO_PER_STUDIO",onPicked={finish()})}
  }
  override fun onPause(){
   // Testo scritto nell'ultimo istante: scrivilo subito, non aspettare il debounce.

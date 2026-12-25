@@ -64,6 +64,7 @@ fun ProjectsScreen(
     onDelete: (String) -> Unit,
     onInstallUpdate: (UpdateInfo) -> Unit,
     onDismissUpdate: () -> Unit,
+    pickForStudio: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var confirmDelete by remember { mutableStateOf<ZenoProject?>(null) }
@@ -78,12 +79,12 @@ fun ProjectsScreen(
             Spacer(Modifier.height(12.dp))
             Text("ZENO", color = ZenoColors.TextPrimary, fontSize = 24.sp)
             Text(
-                "I tuoi progetti",
+                if (pickForStudio) "Scegli progetto per Studio" else "I tuoi progetti",
                 color = ZenoColors.TextSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
             )
-            if (update != null) {
+            if (update != null && !pickForStudio) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(bottom = 12.dp),
@@ -122,7 +123,7 @@ fun ProjectsScreen(
                                 .combinedClickable(
                                     role = Role.Button,
                                     onClick = { onOpen(project.id) },
-                                    onLongClick = { confirmDelete = project },
+                                    onLongClick = { if (!pickForStudio) confirmDelete = project },
                                 )
                                 .padding(14.dp),
                         ) {
@@ -165,8 +166,8 @@ fun ProjectsScreen(
                 }
             }
         }
-        // + nuovo progetto, come nelle Notes.
-        Box(
+        // + nuovo progetto, come nelle Notes (mai in scelta per Studio).
+        if (!pickForStudio) Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)

@@ -1,53 +1,91 @@
 package app.zeno.ui
+import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.zeno.BeatPlayer
+import app.zeno.data.StudioShare
 import app.zeno.data.UpdateInfo
 import app.zeno.data.ZenoData
 import app.zeno.data.ZenoProject
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/**
- * ZENO: lista progetti tipo Notes, poi il progetto aperto con blocco
- * note + rimario + beat suo. Indietro dal progetto torna alla lista;
- * un progetto nuovo rimasto vuoto (niente testo, niente beat) si butta.
- */
-@Composable fun ZenoApp(beat:BeatPlayer,data:ZenoData,modifier:Modifier=Modifier){
+@Composable fun ZenoApp(
+ beat:BeatPlayer,data:ZenoData,modifier:Modifier=Modifier,
+ pickForStudio:Boolean=false,onPicked:()->Unit={},
+){
  ZenoTheme{
+  val context=LocalContext.current
+  val scope=rememberCoroutineScope()
   var update by remember{mutableStateOf<UpdateInfo?>(null)}
+  var pickMessage by remember{mutableStateOf("")}
+  var picking by remember{mutableStateOf(false)}
   LaunchedEffect(Unit){while(true){data.updates.checkForUpdate{if(it!=null)update=it};delay(11*60*1000L)}}
   val launcher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)beat.import(uri)}
   var openId by remember{mutableStateOf<String?>(null)}
   var projects by remember{mutableStateOf<List<ZenoProject>>(emptyList())}
-  fun refresh(){projects=data.projects.listProjects()}
+  fun refresh(){scope.launch{val list=withContext(Dispatchers.IO){data.projects.listProjects()};projects=list}}
   LaunchedEffect(Unit){refresh()}
   fun closeProject(){
    val id=openId?:return
-   data.projects.flush()
-   beat.closeProject()
+   data.projects.flush();beat.closeProject()
    if(data.projects.isEmptyProject(id))data.projects.deleteProject(id)
    openId=null;refresh()
   }
-  fun openProject(id:String){
-   beat.switchProject(id)
-   openId=id
+  fun openProject(id:String){beat.switchProject(id);openId=id}
+  fun pickProject(id:String){
+   if(picking)return
+   picking=true;pickMessage="Preparo testo e beat…"
+   scope.launch{
+    val loaded=withContext(Dispatchers.IO){
+     data.projects.flush()
+     val text=data.projects.notesFor(id).loadNote()
+     val prefs=context.getSharedPreferences("zeno-beat-$id",Context.MODE_PRIVATE)
+     val file=prefs.getString("localPath",null)?.let{File(it)}?.takeIf{it.isFile&&it.length()>0}
+     val uri=prefs.getString("uri",null)?.let{runCatching{Uri.parse(it)}.getOrNull()}
+     Triple(text,file to uri,prefs.getString("name","")?:"")
+    }
+    if(beat.playing||beat.wantPlay)beat.pause()
+    StudioShare.openInStudio(context,loaded.first,loaded.second.first,loaded.second.second,loaded.third,
+     onError={err->picking=false;pickMessage=err},
+     onSuccess={onPicked()})
+   }
   }
   BackHandler(enabled=openId!=null){closeProject()}
   Box(modifier.fillMaxSize().background(ZenoColors.Background)){
    val id=openId
    if(id==null){
-    ProjectsScreen(projects,update,
-     onOpen={openProject(it)},
-     onNew={openProject(data.projects.createProject())},
-     onDelete={data.projects.deleteProject(it);refresh()},
-     onInstallUpdate={data.updates.downloadAndInstall(it)},
-     onDismissUpdate={update?.let{data.updates.snooze(it.versionName)};update=null})
+    Column(Modifier.fillMaxSize()){
+     Box(Modifier.weight(1f)){
+      ProjectsScreen(projects,update,
+       onOpen={if(pickForStudio)pickProject(it)else openProject(it)},
+       onNew={openProject(data.projects.createProject())},
+       onDelete={data.projects.deleteProject(it);refresh()},
+       onInstallUpdate={data.updates.downloadAndInstall(it)},
+       onDismissUpdate={update?.let{data.updates.snooze(it.versionName)};update=null},
+       pickForStudio=pickForStudio)
+     }
+     if(pickForStudio&&pickMessage.isNotBlank()){
+      Text(pickMessage,color=ZenoColors.TextSecondary,fontSize=14.sp,
+       modifier=Modifier.padding(horizontal=16.dp,vertical=10.dp))
+     }
+    }
    }else{
     key(id){
      NotesScreen(data.projects.notesFor(id),data.rhymes,beat,update,

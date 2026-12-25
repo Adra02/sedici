@@ -35,6 +35,7 @@ object StudioShare {
         context: Context, text: String,
         beatFile: File?, beatUri: Uri?, beatName: String,
         onError: (String) -> Unit,
+        onSuccess: () -> Unit = {},
     ) {
         val app = context.applicationContext
         if (!isStudioInstalled(app)) {
@@ -89,7 +90,7 @@ object StudioShare {
                             clipData = ClipData.newUri(app.contentResolver, "Progetto ZENO", uris[0])
                                 .apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
                         }
-                        app.startActivity(intent)
+                        app.startActivity(intent); onSuccess()
                     }.onFailure {
                         onError(if (it is ActivityNotFoundException)
                             "Studio non è installata su questo telefono."
