@@ -13,9 +13,17 @@ android {
         versionCode = 49
         versionName = "3.1.21"
     }
+    signingConfigs {
+        getByName("debug") {
+            storeFile = rootProject.file("ci/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
     buildTypes {
         release { isMinifyEnabled = false }
-        debug { isMinifyEnabled = false }
+        debug { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
