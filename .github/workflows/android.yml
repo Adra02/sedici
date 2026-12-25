@@ -26,6 +26,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Installa keystore stabile
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s ci/debug.keystore
+          mkdir -p "$HOME/.android"
+          cp ci/debug.keystore "$HOME/.android/debug.keystore"
       - name: Test e build APK debug firmato stabile
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - name: Prepara zeno.apk
@@ -34,18 +41,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          grep -q 'applicationId = "it.adra.zeno"' app/build.gradle.kts
+          grep -q 'applicationId = "app.sedici.rap"' app/build.gradle.kts
           grep -q 'versionCode = 53' app/build.gradle.kts
-          grep -q 'versionName = "3.1.25"' app/build.gradle.kts
+          grep -q "versionName = '3.1.25'" app/build.gradle.kts
           test -s ci/debug.keystore
           test -f zeno-notes-3.1.25-repository.zip
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
           "$AAPT" dump badging zeno.apk | tee badging.txt
-          grep -q "package: name='it.adra.zeno' versionCode='53' versionName='3.1.25'" badging.txt
+          grep -q "package: name='app.sedici.rap' versionCode='53' versionName='3.1.25'" badging.txt
           grep -q "application-label:'ZENO'" badging.txt
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           "$APKSIGNER" verify --verbose --print-certs zeno.apk | tee certs.txt
-          tr -d ': \n' < certs.txt | tr 'A-Z' 'a-z' | grep -q a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73e8b3d6cd2e5b8f9a30c4
+          tr -d ': \n' < certs.txt | tr 'A-Z' 'a-z' | grep -q a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f
       - name: Carica artifact
         uses: actions/upload-artifact@v4
         with:
