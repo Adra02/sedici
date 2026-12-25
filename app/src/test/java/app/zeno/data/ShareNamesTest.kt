@@ -38,6 +38,19 @@ class ShareNamesTest {
         // Oltre soglia: niente extra, il testo viaggia come file.
         assertNull(ShareNames.extraTextOrNull("x".repeat(100_001)))
     }
+    @Test fun neverSilentBeatOnlyWhenTextExpected() {
+        // Progetto scelto con testo in scheda ma testo caricato vuoto:
+        // blocco con errore, mai invio col solo beat.
+        assertNotNull(ShareNames.sendBlockReason("", beatExpected = true, requireText = true))
+        assertNotNull(ShareNames.sendBlockReason("  \n ", beatExpected = true, requireText = true))
+        // Testo presente: si invia sempre.
+        assertNull(ShareNames.sendBlockReason("barra", beatExpected = true, requireText = true))
+        assertNull(ShareNames.sendBlockReason("barra", beatExpected = false, requireText = false))
+        // Beat-only voluto (nessun testo atteso): consentito.
+        assertNull(ShareNames.sendBlockReason("", beatExpected = true, requireText = false))
+        // Niente di niente: blocco.
+        assertNotNull(ShareNames.sendBlockReason("", beatExpected = false, requireText = false))
+    }
     @Test fun mimeMatchesContent() {
         assertEquals("*/*", ShareNames.mimeFor(hasText = true, hasBeat = true))
         assertEquals("audio/*", ShareNames.mimeFor(hasText = false, hasBeat = true))

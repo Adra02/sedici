@@ -60,6 +60,11 @@ import kotlinx.coroutines.withContext
   fun openProject(id:String){beat.switchProject(id);openId=id}
   fun pickProject(id:String){
    if(picking)return
+   // La scheda scelta mostrava un testo (titolo vero o anteprima)?
+   // Allora il testo DEVE partire: se il caricamento lo trova vuoto,
+   // StudioShare blocca con errore invece di mandare il solo beat.
+   val shown=projects.firstOrNull{it.id==id}
+   val requireText=shown!=null&&(shown.preview.isNotBlank()||shown.title!="Nuovo progetto")
    picking=true;pickMessage="Preparo testo e beat…"
    scope.launch{
     val loaded=withContext(Dispatchers.IO){
@@ -80,7 +85,7 @@ import kotlinx.coroutines.withContext
       // e' illeggibile, il beat di ZENO non si ferma per niente.
       if(beat.playing||beat.wantPlay)beat.pause()
       onPicked()
-     })
+     },requireText=requireText)
    }
   }
   BackHandler(enabled=openId!=null){closeProject()}

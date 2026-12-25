@@ -44,6 +44,10 @@ object StudioShare {
         beatFile: File?, beatUri: Uri?, beatName: String,
         onError: (String) -> Unit,
         onSuccess: () -> Unit = {},
+        // true dal picker quando la scheda progetto mostrava un testo:
+        // se il testo caricato risulta vuoto, errore chiaro e NIENTE
+        // invio col solo beat (il testo sembrerebbe sparito in Studio).
+        requireText: Boolean = false,
     ): () -> Unit {
         val app = context.applicationContext
         val cancelled = AtomicBoolean(false)
@@ -52,8 +56,8 @@ object StudioShare {
             main.post { if (!cancelled.get()) onError("Studio non è installata o è da aggiornare.") }
             return { cancelled.set(true) }
         }
-        if (text.isBlank() && !beatExpected) {
-            main.post { if (!cancelled.get()) onError("Scrivi qualcosa o metti un beat prima.") }
+        ShareNames.sendBlockReason(text, beatExpected, requireText)?.let { reason ->
+            main.post { if (!cancelled.get()) onError(reason) }
             return { cancelled.set(true) }
         }
         Thread {
@@ -73,6 +77,13 @@ object StudioShare {
                 if (text.isNotBlank()) {
                     val txt = File(dir, "testo.txt")
                     txt.writeText(text, Charsets.UTF_8)
+                    // Verifica vera prima di inviare: il file in staging
+                    // deve contenere ESATTAMENTE il testo, altrimenti
+                    // errore chiaro e niente invio col solo beat.
+                    val written = runCatching { txt.readText(Charsets.UTF_8) }.getOrNull()
+                    if (written != text || txt.length() <= 0)
+                        throw ShareException(
+                            "Non riesco a preparare il testo per Studio. Riprova.")
                     uris += ShareFileProvider.uriFor(app, stamp, txt)
                 }
                 var hasBeat = false
@@ -124,18 +135,26 @@ object StudioShare {
                         }
                         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                             type = ShareNames.mimeFor(hasText, hasBeat)
-                            setPackage(STUDIO_PACKAGE)
+                            // Componente esplicita: consegna diretta alla
+                            // MainActivity di Studio, senza dipendere dal
+                            // matching dei suoi intent-filter/MIME.
+                            setClassName(STUDIO_PACKAGE, "$STUDIO_PACKAGE.MainActivity")
                             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                             putExtra(Intent.EXTRA_SUBJECT, ShareNames.titleOf(text))
                             // Testo enorme: niente EXTRA_TEXT (Binder), il
                             // testo completo e' gia' nel file testo.txt.
-                            ShareNames.extraTextOrNull(text)?.let {
-                                putExtra(Intent.EXTRA_TEXT, it)
-                            }
+                            val extraText = ShareNames.extraTextOrNull(text)
+                            extraText?.let { putExtra(Intent.EXTRA_TEXT, it) }
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
                                 Intent.FLAG_ACTIVITY_NEW_TASK)
+                            // Terzo canale per il testo (oltre a EXTRA_TEXT
+                            // e testo.txt): anche come item testuale della
+                            // ClipData, che Studio legge come riserva.
                             clipData = ClipData.newUri(app.contentResolver, "Progetto ZENO", uris[0])
-                                .apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+                                .apply {
+                                    uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+                                    extraText?.let { addItem(ClipData.Item(it)) }
+                                }
                         }
                         app.startActivity(intent); onSuccess()
                     }.onFailure {

@@ -228,8 +228,12 @@ fun NotesScreen(
                 PillChip(if(openingStudio)"Apro Studio…" else "Apri in Studio",true,{
                     if(!openingStudio){
                         openingStudio=true; studioMessage=""
-                        // Fotografia di adesso: testo e beat di questo istante.
-                        val snapshot=text
+                        // Fotografia di adesso: il testo VERO a schermo
+                        // nell'EditText (fonte primaria), con lo stato
+                        // Compose come riserva: mai mandare il solo beat
+                        // se a schermo c'e' un testo.
+                        val onScreen=runCatching{editorRef.value?.text?.toString()}.getOrNull()
+                        val snapshot=if(!onScreen.isNullOrBlank())onScreen else text
                         val beatFile=beat.beatFileForShare()
                         val beatUri=beat.beatUriForShare()
                         val beatName=beat.name

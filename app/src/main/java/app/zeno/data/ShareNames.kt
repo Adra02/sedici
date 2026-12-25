@@ -39,6 +39,21 @@ object ShareNames {
     fun extraTextOrNull(text: String): String? =
         if (text.isNotBlank() && text.length <= 100_000) text else null
 
+    /**
+     * Perche' NON inviare (null = invia). Mai un invio beat-only
+     * silenzioso quando il progetto scelto doveva avere il testo
+     * ([requireText], es. picker: la scheda mostrava titolo/anteprima):
+     * Studio creerebbe un progetto col solo beat e il testo sembrerebbe
+     * sparito. Meglio un errore chiaro in ZENO, niente invio a meta'.
+     */
+    fun sendBlockReason(text: String, beatExpected: Boolean, requireText: Boolean): String? = when {
+        text.isBlank() && requireText ->
+            "Questo progetto non ha testo in ZENO. Aprirlo e controllare prima di mandarlo a Studio."
+        text.isBlank() && !beatExpected ->
+            "Scrivi qualcosa o metti un beat prima."
+        else -> null
+    }
+
     /** Tipo MIME dell'intent: il piu' stretto possibile per il contenuto vero. */
     fun mimeFor(hasText: Boolean, hasBeat: Boolean): String = when {
         hasText && hasBeat -> "*/*"
