@@ -144,7 +144,13 @@ object StudioShare {
                             // Testo enorme: niente EXTRA_TEXT (Binder), il
                             // testo completo e' gia' nel file testo.txt.
                             val extraText = ShareNames.extraTextOrNull(text)
-                            extraText?.let { putExtra(Intent.EXTRA_TEXT, it) }
+                            extraText?.let {
+                                putExtra(Intent.EXTRA_TEXT, it)
+                                // Canale dedicato ZENO->Studio: se un
+                                // telefono filtra EXTRA_TEXT/ClipData,
+                                // il testo arriva comunque da qui.
+                                putExtra("app.zeno.extra.TESTO", it)
+                            }
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
                                 Intent.FLAG_ACTIVITY_NEW_TASK)
                             // Terzo canale per il testo (oltre a EXTRA_TEXT

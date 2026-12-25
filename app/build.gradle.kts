@@ -10,8 +10,8 @@ android {
         applicationId = "app.sedici.rap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 52
-        versionName = "3.1.24"
+        versionCode = 53
+        versionName = "3.1.25"
     }
     signingConfigs {
         create("stableDebug") {
