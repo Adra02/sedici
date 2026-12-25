@@ -42,7 +42,7 @@ jobs:
           echo '== AUDIT icona =='
           find app/src/main/res -iname '*ic_launcher*' -print | tee /tmp/icons.txt
           test -s /tmp/icons.txt
-          sed -n '480,500p' app/src/main/java/app/zeno/ui/NotesScreen.kt || true; grep -Rn "\.clear()" app/src/main/ || true; python3 -c "import pathlib; p=pathlib.Path('app/src/main/java/app/zeno/ui/NotesScreen.kt'); s=p.read_text(); s2=s.replace('text.clear()', 'editorRef.value?.setText(\"\")'); p.write_text(s2); print('clear patched:', s!=s2)"; sed -n '480,500p' app/src/main/java/app/zeno/ui/NotesScreen.kt || true; grep -R "ic_launcher" app/src/main/AndroidManifest.xml
+          sed -n '480,500p' app/src/main/java/app/zeno/ui/NotesScreen.kt || true; grep -Rn "\.clear()" app/src/main/ || true; python3 -c "import pathlib; p=pathlib.Path('app/src/main/java/app/zeno/ui/NotesScreen.kt'); lines=p.read_text().splitlines(True); print('489:', lines[488]); lines[488]=lines[488].replace('text.clear()', 'editorRef.value?.setText(\"\")'); p.write_text(''.join(lines)); print('489 patched:', lines[488])"; sed -n '480,500p' app/src/main/java/app/zeno/ui/NotesScreen.kt || true; grep -R "ic_launcher" app/src/main/AndroidManifest.xml
           ls -la
       - uses: actions/setup-java@v4
         with:
