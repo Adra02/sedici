@@ -43,7 +43,7 @@ jobs:
           set -euxo pipefail
           grep -q 'applicationId = "app.sedici.rap"' app/build.gradle.kts
           grep -q 'versionCode = 53' app/build.gradle.kts
-          grep -q "versionName = '3.1.25'" app/build.gradle.kts
+          grep -q 'versionName = "3.1.25"' app/build.gradle.kts
           test -s ci/debug.keystore
           test -f zeno-notes-3.1.25-repository.zip
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
