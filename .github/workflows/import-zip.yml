@@ -25,7 +25,7 @@ jobs:
           mkdir -p ci && cp /tmp/stable-debug.keystore ci/debug.keystore
           rm -rf app/build build .gradle
           python3 - <<'PY'
-          import pathlib
+          import pathlib, re
           q = pathlib.Path('README.md')
           if q.exists():
               q.write_text(q.read_text().replace('3.1.22', '3.1.23'))
@@ -35,9 +35,20 @@ jobs:
           assert 'text.clear()' in lines[492], lines[492]
           lines[492] = lines[492].replace('text.clear()', 'editorRef.value?.setText("")')
           p.write_text(''.join(lines))
+          g = pathlib.Path('app/build.gradle.kts')
+          s = g.read_text()
+          if 'ci/debug.keystore' not in s:
+              block = '    signingConfigs {\n        create("stableDebug") {\n            storeFile = rootProject.file("ci/debug.keystore")\n            storePassword = "android"\n            keyAlias = "androiddebugkey"\n            keyPassword = "android"\n        }\n    }\n'
+              assert '    buildTypes {' in s
+              s = s.replace('    buildTypes {', block + '    buildTypes {', 1)
+              s2, n = re.subn(r'(buildTypes \{\s*\n\s*debug \{)', r'\1\n            signingConfig = signingConfigs.getByName("stableDebug")', s, count=1)
+              assert n == 1, 'debug buildType not found'
+              g.write_text(s2)
+              print('signingConfig stableDebug aggiunta')
           PY
           grep -R "3.1.23" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -R "3.1.23" app/
           grep -RE "versionCode[^0-9]*51" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -RE "versionCode[^0-9]*51" app/
+          grep -n "ci/debug.keystore" app/build.gradle.kts
           test -s ci/debug.keystore
           rm -f zeno-notes-3.1.23-repository.zip
           git status --short
