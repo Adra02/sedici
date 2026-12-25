@@ -2,7 +2,6 @@ package app.zeno
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import app.zeno.data.FileNotesRepository
 import app.zeno.data.ZenoData
 import app.zeno.data.createZenoData
 import app.zeno.ui.ZenoApp
@@ -15,7 +14,7 @@ class MainActivity:ComponentActivity(){
  }
  override fun onPause(){
   // Testo scritto nell'ultimo istante: scrivilo subito, non aspettare il debounce.
-  runCatching{(data.notes as? FileNotesRepository)?.flush()}
+  runCatching{data.projects.flush()}
   super.onPause()
  }
  override fun onStop(){

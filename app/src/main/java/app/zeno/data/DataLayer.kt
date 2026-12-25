@@ -24,8 +24,8 @@ import java.util.concurrent.TimeUnit
  * disco (file piccolo, ok anche dal main thread alla prima composizione);
  * se c'è una scrittura in attesa ritorna il testo più recente in memoria.
  */
-class FileNotesRepository(context: Context) : NotesRepository {
-    private val dir = File(context.applicationContext.filesDir, "zeno-data").apply { mkdirs() }
+class FileNotesRepository(context: Context, projectId: String, private val onSaved: () -> Unit = {}) : NotesRepository {
+    private val dir = File(context.applicationContext.filesDir, "zeno-data/projects/$projectId").apply { mkdirs() }
     private val file = File(dir, "blocco-note.txt")
     private val backup = File(dir, "blocco-note.txt.bak")
     private val scheduler: ScheduledExecutorService =
@@ -43,6 +43,7 @@ class FileNotesRepository(context: Context) : NotesRepository {
     }
 
     override fun saveNote(text: String) {
+        runCatching { onSaved() }
         synchronized(lock) {
             pendingText = text
             pendingWrite?.cancel(false)
@@ -78,6 +79,173 @@ class FileNotesRepository(context: Context) : NotesRepository {
             if (!tmp.renameTo(file)) { tmp.copyTo(file, overwrite = true); tmp.delete() }
             runCatching { file.copyTo(backup, overwrite = true) }
         }
+    }
+}
+
+
+/**
+ * Progetti ZENO come le Notes del telefono: ogni progetto ha testo suo
+ * (cartella sua) e beat suo (preferenze "zeno-beat-<id>" + cartella
+ * beat/<id>, gestiti da BeatPlayer). Indice semplice id+data in
+ * zeno-data/projects.tsv; titolo/anteprima dalla prima riga del testo,
+ * come nelle Notes vere. Migrazione 3.1.18: il testo unico esistente e
+ * il beat esistente diventano il primo progetto, senza perdere niente
+ * (il vecchio file resta dov'era come copia di sicurezza).
+ */
+class FileProjectsRepository(context: Context) : ProjectsRepository {
+    private val appContext = context.applicationContext
+    private val baseDir = File(appContext.filesDir, "zeno-data").apply { mkdirs() }
+    private val projectsDir = File(baseDir, "projects").apply { mkdirs() }
+    private val indexFile = File(baseDir, "projects.tsv")
+    private val lock = Any()
+    private val repos = mutableMapOf<String, FileNotesRepository>()
+    // id -> updatedAt, ordine di inserzione; la lista si ordina per data.
+    private val index = linkedMapOf<String, Long>()
+    @Volatile private var lastIndexWrite = 0L
+
+    init {
+        synchronized(lock) {
+            runCatching {
+                if (indexFile.isFile) {
+                    indexFile.readLines(Charsets.UTF_8).forEach { line ->
+                        val parts = line.split('\t')
+                        if (parts.size >= 2 && parts[0].isNotBlank()) {
+                            index[parts[0]] = parts[1].toLongOrNull() ?: 0L
+                        }
+                    }
+                }
+            }
+            // Cartelle progetto presenti ma fuori indice (crash a meta'
+            // scrittura): recuperale, mai perdere un testo.
+            runCatching {
+                projectsDir.listFiles()?.filter { it.isDirectory }?.forEach { d ->
+                    if (d.name !in index) {
+                        index[d.name] = File(d, "blocco-note.txt").lastModified()
+                    }
+                }
+            }
+            if (index.isEmpty()) {
+                val id = newId()
+                val dir = File(projectsDir, id).apply { mkdirs() }
+                // Migrazione dal blocco note unico 3.1.18.
+                val legacy = File(baseDir, "blocco-note.txt")
+                val legacyBak = File(baseDir, "blocco-note.txt.bak")
+                val src = when {
+                    legacy.isFile -> legacy
+                    legacyBak.isFile -> legacyBak
+                    else -> null
+                }
+                if (src != null) {
+                    runCatching { src.copyTo(File(dir, "blocco-note.txt"), overwrite = true) }
+                    runCatching { src.copyTo(File(dir, "blocco-note.txt.bak"), overwrite = true) }
+                }
+                // Beat esistente -> beat del primo progetto.
+                runCatching {
+                    val old = appContext.getSharedPreferences("zeno-beat", Context.MODE_PRIVATE)
+                    val dst = appContext.getSharedPreferences("zeno-beat-$id", Context.MODE_PRIVATE)
+                    if (dst.all.isEmpty() && old.all.isNotEmpty()) {
+                        val e = dst.edit()
+                        old.all.forEach { (k, v) ->
+                            when (v) {
+                                is String -> e.putString(k, v)
+                                is Boolean -> e.putBoolean(k, v)
+                                is Int -> e.putInt(k, v)
+                                is Long -> e.putLong(k, v)
+                                is Float -> e.putFloat(k, v)
+                            }
+                        }
+                        e.apply()
+                    }
+                }
+                index[id] = src?.lastModified()?.takeIf { it > 0 } ?: System.currentTimeMillis()
+                writeIndexLocked()
+            }
+        }
+    }
+
+    private fun newId(): String =
+        "p" + System.currentTimeMillis().toString(36) +
+            (0..9999).random().toString().padStart(4, '0')
+
+    private fun writeIndexLocked() {
+        runCatching {
+            val tmp = File(baseDir, "projects.tsv.tmp")
+            tmp.writeText(
+                index.entries.joinToString("\n") { "${it.key}\t${it.value}" },
+                Charsets.UTF_8,
+            )
+            if (!tmp.renameTo(indexFile)) { tmp.copyTo(indexFile, overwrite = true); tmp.delete() }
+            lastIndexWrite = System.currentTimeMillis()
+        }
+    }
+
+    private fun touch(id: String) {
+        synchronized(lock) {
+            if (id !in index) return
+            index[id] = System.currentTimeMillis()
+            // Indice piccolo: scrivilo al massimo ogni 2 s mentre scrive.
+            if (System.currentTimeMillis() - lastIndexWrite > 2000) writeIndexLocked()
+        }
+    }
+
+    override fun listProjects(): List<ZenoProject> {
+        val ids: List<Pair<String, Long>>
+        synchronized(lock) {
+            writeIndexLocked()
+            ids = index.entries.map { it.key to it.value }.sortedByDescending { it.second }
+        }
+        return ids.map { (id, updated) ->
+            val text = notesFor(id).loadNote()
+            val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val beatPrefs = appContext.getSharedPreferences("zeno-beat-$id", Context.MODE_PRIVATE)
+            val beatName = beatPrefs.getString("name", "") ?: ""
+            ZenoProject(
+                id = id,
+                title = lines.firstOrNull()?.take(60) ?: "Nuovo progetto",
+                preview = lines.drop(1).take(4).joinToString("\n"),
+                updatedAt = updated,
+                hasBeat = beatName.isNotBlank(),
+                beatName = beatName,
+            )
+        }
+    }
+
+    override fun createProject(): String {
+        val id = newId()
+        synchronized(lock) {
+            File(projectsDir, id).mkdirs()
+            index[id] = System.currentTimeMillis()
+            writeIndexLocked()
+        }
+        return id
+    }
+
+    override fun deleteProject(id: String) {
+        synchronized(lock) {
+            repos.remove(id)?.flush()
+            index.remove(id)
+            writeIndexLocked()
+        }
+        runCatching { File(projectsDir, id).deleteRecursively() }
+        runCatching { File(appContext.filesDir, "beat/$id").deleteRecursively() }
+        runCatching { appContext.deleteSharedPreferences("zeno-beat-$id") }
+    }
+
+    override fun notesFor(id: String): NotesRepository = synchronized(lock) {
+        repos.getOrPut(id) { FileNotesRepository(appContext, id) { touch(id) } }
+    }
+
+    override fun isEmptyProject(id: String): Boolean {
+        val textBlank = notesFor(id).loadNote().isBlank()
+        val beatName = appContext.getSharedPreferences("zeno-beat-$id", Context.MODE_PRIVATE)
+            .getString("name", "") ?: ""
+        return textBlank && beatName.isBlank()
+    }
+
+    override fun flush() {
+        val all: List<FileNotesRepository>
+        synchronized(lock) { all = repos.values.toList(); writeIndexLocked() }
+        all.forEach { runCatching { it.flush() } }
     }
 }
 
@@ -168,7 +336,7 @@ class AndroidConnectivityMonitor(context: Context) : ConnectivityMonitor {
 fun createZenoData(context: Context): ZenoData {
     val rhymes = OfflineRhymingDictionary(context)
     return ZenoData(
-        notes = FileNotesRepository(context),
+        projects = FileProjectsRepository(context),
         rhymes = rhymes,
         updates = GitHubUpdateChecker(context),
         connectivity = AndroidConnectivityMonitor(context),

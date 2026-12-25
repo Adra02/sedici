@@ -36,7 +36,10 @@ import kotlin.math.max
  * - nessuna eccezione di import/nome/preparazione puo' far crashare l'app.
  */
 class BeatPlayer(private val context: Context) {
-    private val prefs = context.getSharedPreferences("zeno-beat", Context.MODE_PRIVATE)
+    // Beat per progetto: preferenze e copia privata separate per ogni
+    // progetto; cambiando progetto il beat cambia con lui.
+    private var projectId: String = ""
+    private var prefs = context.getSharedPreferences("zeno-beat", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
     private var currentUri: Uri? = null
@@ -49,7 +52,7 @@ class BeatPlayer(private val context: Context) {
     private var completed = false
     private var pendingSeekMs = 0
 
-    var name: String by mutableStateOf(prefs.getString("name", "") ?: ""); private set
+    var name: String by mutableStateOf(""); private set
     var playing by mutableStateOf(false); private set
     var ready by mutableStateOf(false); private set
     var error by mutableStateOf(""); private set
@@ -110,7 +113,21 @@ class BeatPlayer(private val context: Context) {
             .build()
     }.getOrNull()
 
-    init {
+    /**
+     * Apri il beat di questo progetto: ferma quello precedente e carica
+     * nome/file salvati per lui. Senza beat suo: vuoto, lo mette lui.
+     */
+    fun switchProject(id: String) {
+        if (id == projectId && (player != null || name.isNotBlank())) return
+        projectId = id
+        prefs = context.getSharedPreferences("zeno-beat-$id", Context.MODE_PRIVATE)
+        generation += 1
+        releasePlayer()
+        currentUri = null; currentFile = null
+        wantPlay = false; playing = false; ready = false; completed = false
+        error = ""; durationMs = 0; positionMs = 0; startMs = 0; loop = false
+        peaks = emptyList(); pendingSeekMs = 0; resumeOnFocusGain = false
+        name = prefs.getString("name", "") ?: ""
         runCatching {
             val local = prefs.getString("localPath", null)?.let { File(it) }
             val savedUri = prefs.getString("uri", null)?.let { Uri.parse(it) }
@@ -125,6 +142,17 @@ class BeatPlayer(private val context: Context) {
                 }
             }
         }
+        notifyListeners()
+    }
+
+    /** Tornando alla lista: il beat si ferma, resta salvato nel progetto. */
+    fun closeProject() {
+        generation += 1
+        releasePlayer()
+        wantPlay = false; playing = false; ready = false
+        runCatching { focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) } }
+        projectId = ""
+        notifyListeners()
     }
 
     fun import(uri: Uri) {
@@ -163,9 +191,11 @@ class BeatPlayer(private val context: Context) {
     /** Copia il beat in memoria privata: da li' parte sempre, senza permessi. */
     private fun copyToPrivateStorage(uri: Uri) {
         val gen = generation
+        val projId = projectId
+        val projPrefs = prefs
         Thread {
             val copied = runCatching {
-                val dir = File(context.filesDir, "beat").apply { mkdirs() }
+                val dir = File(context.filesDir, "beat/$projId").apply { mkdirs() }
                 // Nome unico per copia: importare un secondo beat mentre il
                 // primo si sta ancora copiando non deve mescolare i file.
                 val stamp = System.nanoTime()
@@ -196,16 +226,22 @@ class BeatPlayer(private val context: Context) {
                 dest
             }.getOrNull() ?: return@Thread
             main.post {
-                if (currentUri != uri) {
-                    // Copia di un beat gia' sostituito: buttala, non usarla.
-                    runCatching { copied.delete() }
+                if (projId != projectId || currentUri != uri) {
+                    // Progetto cambiato o beat sostituito: salva la copia
+                    // nelle preferenze del SUO progetto, senza toccare la UI.
+                    if (projId != projectId) {
+                        runCatching { projPrefs.edit().putString("localPath", copied.absolutePath).apply() }
+                    } else {
+                        runCatching { copied.delete() }
+                    }
                     return@post
                 }
                 runCatching { prefs.edit().putString("localPath", copied.absolutePath).apply() }
-                // Via le copie vecchie (non quella in uso).
+                // Via le copie vecchie di QUESTO progetto (non quella in uso,
+                // mai file di altri progetti).
                 runCatching {
                     copied.parentFile?.listFiles()?.forEach { f ->
-                        if (f != copied && f != currentFile) f.delete()
+                        if (f.isFile && f != copied && f != currentFile) f.delete()
                     }
                 }
                 if (!ready && error.isNotBlank()) {

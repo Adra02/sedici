@@ -101,6 +101,7 @@ fun NotesScreen(
     onImportBeat: () -> Unit,
     onInstallUpdate: (UpdateInfo) -> Unit,
     onDismissUpdate: () -> Unit,
+    onBack: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var text by remember { mutableStateOf(notes.loadNote()) }
@@ -204,6 +205,7 @@ fun NotesScreen(
     ) {
         if(!compact) Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)){
             Row(verticalAlignment=Alignment.Top){
+                Text("‹",color=ZenoColors.TextPrimary,fontSize=28.sp,modifier=Modifier.semantics{role=Role.Button;contentDescription="Torna ai progetti"}.clickable{onBack()}.padding(end=12.dp))
                 Text("ZENO",color=ZenoColors.TextPrimary,fontSize=24.sp,modifier=Modifier.weight(1f))
                 Column(horizontalAlignment=Alignment.End){
                     Text("$lineCount barre",color=ZenoColors.TextSecondary,fontSize=12.sp)

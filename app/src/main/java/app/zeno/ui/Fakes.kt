@@ -15,6 +15,8 @@ import app.zeno.audio.Scale
 import app.zeno.audio.TrackId
 import app.zeno.data.ConnectivityMonitor
 import app.zeno.data.NotesRepository
+import app.zeno.data.ZenoProject
+import app.zeno.data.ProjectsRepository
 import app.zeno.data.RhymeSections
 import app.zeno.data.RhymingDictionary
 import app.zeno.data.UpdateChecker
@@ -334,12 +336,19 @@ fun fakeZenoData(): ZenoData {
         "flow" to listOf("show", "slow", "bro", "glow", "low"),
     )
     return ZenoData(
-        notes = object : NotesRepository {
+            projects = object : ProjectsRepository {
+                override fun listProjects(): List<ZenoProject> = emptyList()
+                override fun createProject(): String = "fake"
+                override fun deleteProject(id: String) {}
+                override fun notesFor(id: String): NotesRepository = object : NotesRepository {
             override fun loadNote(): String = note
             override fun saveNote(text: String) {
                 note = text
             }
-        },
+                }
+                override fun isEmptyProject(id: String): Boolean = true
+                override fun flush() {}
+            },
         rhymes = object : RhymingDictionary {
             override fun rhymesFor(
                 word: String,

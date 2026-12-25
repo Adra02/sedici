@@ -5,6 +5,28 @@ package app.zeno.data
  * Vedi README-UI.md. Niente rete/disco nella UI: solo queste interfacce.
  */
 
+/** Un progetto: testo suo + beat suo (il beat lo mette Alessandro a mano). */
+data class ZenoProject(
+    val id: String,
+    val title: String,
+    val preview: String,
+    val updatedAt: Long,
+    val hasBeat: Boolean,
+    val beatName: String,
+)
+
+/** Lista progetti tipo Notes del telefono: schede, nuovo con +, autosave. */
+interface ProjectsRepository {
+    fun listProjects(): List<ZenoProject>
+    fun createProject(): String
+    fun deleteProject(id: String)
+    /** Repository testo del progetto (autosave suo). */
+    fun notesFor(id: String): NotesRepository
+    /** true se progetto vuoto senza beat: da buttare tornando alla lista. */
+    fun isEmptyProject(id: String): Boolean
+    fun flush()
+}
+
 /** Blocco note: un unico testo libero, salvato in automatico. */
 interface NotesRepository {
     fun loadNote(): String
@@ -62,7 +84,7 @@ interface ConnectivityMonitor {
 
 /** Tutte le dipendenze dati che servono alla UI, in un unico oggetto. */
 data class ZenoData(
-    val notes: NotesRepository,
+    val projects: ProjectsRepository,
     val rhymes: RhymingDictionary,
     val updates: UpdateChecker,
     val connectivity: ConnectivityMonitor,
