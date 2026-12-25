@@ -2,7 +2,7 @@ package app.zeno.data
 
 /** Nomi file per "Apri in Studio": puri, testabili senza Android. */
 object ShareNames {
-    private val AUDIO_EXT = setOf("mp3", "m4a", "wav", "ogg", "flac", "aac", "opus", "amr", "3gp", "mp4")
+    private val AUDIO_EXT = setOf("mp3", "m4a", "wav", "ogg", "flac", "aac", "opus", "amr", "3gp", "mp4", "bin")
 
     /** Nome beat sicuro con estensione audio vera; senza estensione nota aggiunge .bin (Studio decodifica dal contenuto). */
     fun beatFileName(original: String): String {
