@@ -6,7 +6,7 @@ object ShareNames {
     /** Nome beat sicuro con estensione audio vera; senza estensione nota aggiunge .bin (Studio decodifica dal contenuto). */
     fun beatFileName(original: String): String {
         val base = original.substringAfterLast('/').substringAfterLast('\\')
-            .replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().trim('.')
+            .replace(Regex("[^A-Za-z0-9._-]"), "_").trim().trim('.')
             .ifBlank { "beat" }.take(80)
         val ext = base.substringAfterLast('.', "").lowercase()
         return if (ext in AUDIO_EXT) base else "$base.bin"
