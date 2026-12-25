@@ -41,7 +41,7 @@ jobs:
               block = '    signingConfigs {\n        create("stableDebug") {\n            storeFile = rootProject.file("ci/debug.keystore")\n            storePassword = "android"\n            keyAlias = "androiddebugkey"\n            keyPassword = "android"\n        }\n    }\n'
               assert '    buildTypes {' in s
               s = s.replace('    buildTypes {', block + '    buildTypes {', 1)
-              s2, n = re.subn(r'(buildTypes \{\s*\n\s*debug \{)', r'\1\n            signingConfig = signingConfigs.getByName("stableDebug")', s, count=1)
+              s2, n = re.subn(r'(\bdebug\s*\{)', r'\1\n            signingConfig = signingConfigs.getByName("stableDebug")', s, count=1)
               assert n == 1, 'debug buildType not found'
               g.write_text(s2)
               print('signingConfig stableDebug aggiunta')
