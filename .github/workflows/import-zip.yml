@@ -1,0 +1,84 @@
+name: Import ZIP 3.1.23
+on:
+  push:
+    paths: [zeno-notes-3.1.23-repository.zip]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Unpack and audit
+        run: |
+          set -eux
+          cp zeno-notes-3.1.23-repository.zip /tmp/zeno-notes-3.1.23-repository.zip
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          unzip -q zeno-notes-3.1.23-repository.zip -d /tmp/src
+          ROOT=$(find /tmp/src \( -name settings.gradle -o -name settings.gradle.kts \) -printf '%h\n' | sort | head -1)
+          test -n "$ROOT"
+          rsync -a --delete --exclude '.git' --exclude '.github/workflows' --exclude 'zeno-notes-3.1.23-repository.zip' "$ROOT"/ ./
+          python3 - <<'PY'
+          import pathlib
+          for name in ['.github/workflows/android.yml', 'README.md']:
+              q = pathlib.Path(name)
+              if q.exists():
+                  q.write_text(q.read_text().replace('3.1.22', '3.1.23'))
+          PY
+          grep -R "3.1.23" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -R "3.1.23" app/
+          grep -RE "versionCode[^0-9]*51" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -RE "versionCode[^0-9]*51" app/
+          grep -q "3.1.23" .github/workflows/android.yml
+          rm -f zeno-notes-3.1.23-repository.zip .github/workflows/import-zip.yml
+          git status --short
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install stable keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ZENO_KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE_B64"
+          mkdir -p signing
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > signing/zeno-release.jks
+          test -s signing/zeno-release.jks
+      - name: Test and build
+        env:
+          ZENO_KEYSTORE_PASSWORD: ${{ secrets.ZENO_KEYSTORE_PASSWORD }}
+          ZENO_KEY_ALIAS: ${{ secrets.ZENO_KEY_ALIAS }}
+          ZENO_KEY_PASSWORD: ${{ secrets.ZENO_KEY_PASSWORD }}
+        run: |
+          set -eux
+          if [ -f gradlew ]; then chmod +x gradlew; ./gradlew --no-daemon testDebugUnitTest assembleDebug; else gradle --no-daemon testDebugUnitTest assembleDebug; fi
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/zeno.apk
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
+          "$APKSIGNER" verify --print-certs dist/zeno.apk | tee /tmp/certs.txt
+          grep -qi a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f /tmp/certs.txt
+          "$AAPT" dump badging dist/zeno.apk | tee /tmp/badging.txt
+          grep -q "versionCode='51'" /tmp/badging.txt
+          grep -q "versionName='3.1.23'" /tmp/badging.txt
+          grep -q "application-label:'ZENO'" /tmp/badging.txt
+      - name: Commit imported source
+        run: |
+          set -eux
+          rm -rf signing dist
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add -A
+          git commit -m "ZENO 3.1.23: import testo corretto" || echo "No source changes"
+          git push origin HEAD:main
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          cp app/build/outputs/apk/debug/app-debug.apk zeno.apk
+          gh release create v3.1.23 zeno.apk /tmp/zeno-notes-3.1.23-repository.zip --title "ZENO 3.1.23" --notes "ZENO 3.1.23 (versionCode 51). Import testo corretto. APK zeno.apk con firma stabile a91f75e6, verificata in Actions. ZIP sorgente allegato." --target main
