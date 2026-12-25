@@ -3,7 +3,7 @@ name: APK Android ZENO nativa
 on:
   push:
     branches: [main]
-    tags: ['v3.1.22']
+    tags: ['v3.1.23']
   workflow_dispatch:
 
 permissions:
@@ -15,67 +15,75 @@ concurrency:
 
 jobs:
   build:
-    name: Test, APK e release ZENO 3.1.22
+    name: Build APK ZENO
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
+
     steps:
-      - name: Scarica sorgente
+      - name: Checkout
         uses: actions/checkout@v4
-      - name: Java 17
+
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
-      - name: Gradle 8.9
+
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Verifica e installa chiave stabile
-        shell: bash
-        run: |
-          test -f ci/debug.keystore
-          keytool -list -v -keystore ci/debug.keystore -storepass android -alias androiddebugkey > "$RUNNER_TEMP/keystore.txt"
-          cat "$RUNNER_TEMP/keystore.txt"
-          grep -Eiq 'A9:1F:75:E6' "$RUNNER_TEMP/keystore.txt"
-          mkdir -p ~/.android
-          cp ci/debug.keystore ~/.android/debug.keystore
-      - name: Test unitari
-        run: gradle --no-daemon :app:testDebugUnitTest
-      - name: Compila APK debug
-        run: gradle --no-daemon :app:assembleDebug
-      - name: Prepara e verifica zeno.apk
+
+      - name: Install stable debug keystore
         shell: bash
         run: |
           set -euo pipefail
-          APK=$(find app/build/outputs/apk/debug -type f -name '*.apk' | sort | head -n 1)
-          test -n "$APK"
+          test -s ci/debug.keystore
+          mkdir -p "$HOME/.android"
+          cp ci/debug.keystore "$HOME/.android/debug.keystore"
+
+      - name: Test and build debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Verify APK identity, version and stable signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
           mkdir -p dist
           cp "$APK" dist/zeno.apk
-          AAPT=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
-          "$AAPT" dump badging dist/zeno.apk > "$RUNNER_TEMP/badging.txt"
-          head -n 3 "$RUNNER_TEMP/badging.txt"
-          grep -F "versionName='3.1.22'" "$RUNNER_TEMP/badging.txt"
-          "$APKSIGNER" verify --print-certs dist/zeno.apk > "$RUNNER_TEMP/certs.txt"
-          cat "$RUNNER_TEMP/certs.txt"
-          grep -Eiq 'a91f75e6' "$RUNNER_TEMP/certs.txt"
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          "$AAPT" dump badging dist/zeno.apk | tee dist/badging.txt
+          grep -q "package: name='com.adra.zeno'" dist/badging.txt
+          grep -q "versionCode='51'" dist/badging.txt
+          grep -q "versionName='3.1.23'" dist/badging.txt
+          grep -q "application-label:'ZENO'" dist/badging.txt
+          "$APKSIGNER" verify --verbose --print-certs dist/zeno.apk | tee dist/certs.txt
+          tr -d ': \n' < dist/certs.txt | tr 'A-Z' 'a-z' | grep -q 'a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f'
           ls -lh dist/zeno.apk
           sha256sum dist/zeno.apk
-      - name: Carica artefatto
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zeno-3.1.22-apk
+          name: zeno-apk-3.1.23
           path: dist/zeno.apk
           if-no-files-found: error
-      - name: Pubblica release v3.1.22
-        if: github.ref == 'refs/tags/v3.1.22'
+
+      - name: Publish GitHub Release for v3.1.23
+        if: github.ref == 'refs/tags/v3.1.23'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.22
-          name: ZENO 3.1.22
+          tag_name: v3.1.23
+          name: ZENO 3.1.23
           body: |
-            ZENO 3.1.22 — APK Android nativa.
-            Test unitari e assembleDebug in GitHub Actions.
-            Asset release: zeno.apk, firma debug stabile verificata.
+            ZENO 3.1.23 (versionCode 51). Import testo corretto.
+            APK nativa Android con firma stabile a91f75e6.
+            Scarica e installa zeno.apk.
           files: dist/zeno.apk
+          fail_on_unmatched_files: true
