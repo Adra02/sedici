@@ -31,16 +31,25 @@ import kotlinx.coroutines.withContext
  pickForStudio:Boolean=false,onPicked:()->Unit={},
 ){
  ZenoTheme{
-  val context=LocalContext.current
+  val context=LocalContext.current.applicationContext
   val scope=rememberCoroutineScope()
   var update by remember{mutableStateOf<UpdateInfo?>(null)}
   var pickMessage by remember{mutableStateOf("")}
   var picking by remember{mutableStateOf(false)}
-  LaunchedEffect(Unit){while(true){data.updates.checkForUpdate{if(it!=null)update=it};delay(11*60*1000L)}}
+  // Invio a Studio in preparazione: se si esce dal picker (indietro)
+  // prima che finisca, Studio non deve aprirsi da solo dopo.
+  val pickCancel=remember{object{var value:(() -> Unit)?=null}}
+  DisposableEffect(Unit){onDispose{pickCancel.value?.invoke()}}
+  // Nel picker niente controllo aggiornamenti: solo scegliere il progetto.
+  LaunchedEffect(pickForStudio){
+   if(pickForStudio)return@LaunchedEffect
+   while(true){data.updates.checkForUpdate{if(it!=null)update=it};delay(11*60*1000L)}
+  }
   val launcher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)beat.import(uri)}
   var openId by remember{mutableStateOf<String?>(null)}
   var projects by remember{mutableStateOf<List<ZenoProject>>(emptyList())}
-  fun refresh(){scope.launch{val list=withContext(Dispatchers.IO){data.projects.listProjects()};projects=list}}
+  var projectsLoaded by remember{mutableStateOf(false)}
+  fun refresh(){scope.launch{val list=withContext(Dispatchers.IO){data.projects.listProjects()};projects=list;projectsLoaded=true}}
   LaunchedEffect(Unit){refresh()}
   fun closeProject(){
    val id=openId?:return
@@ -54,17 +63,24 @@ import kotlinx.coroutines.withContext
    picking=true;pickMessage="Preparo testo e beat…"
    scope.launch{
     val loaded=withContext(Dispatchers.IO){
-     data.projects.flush()
+     // Prima il testo piu' recente (anche se ancora in attesa di
+     // scrittura in un'altra istanza aperta), poi flush su disco:
+     // cosi' si manda l'ultimo testo anche se la scrittura fallisse.
      val text=data.projects.notesFor(id).loadNote()
+     data.projects.flush()
      val prefs=context.getSharedPreferences("zeno-beat-$id",Context.MODE_PRIVATE)
      val file=prefs.getString("localPath",null)?.let{File(it)}?.takeIf{it.isFile&&it.length()>0}
      val uri=prefs.getString("uri",null)?.let{runCatching{Uri.parse(it)}.getOrNull()}
      Triple(text,file to uri,prefs.getString("name","")?:"")
     }
-    if(beat.playing||beat.wantPlay)beat.pause()
-    StudioShare.openInStudio(context,loaded.first,loaded.second.first,loaded.second.second,loaded.third,
+    pickCancel.value=StudioShare.openInStudio(context,loaded.first,loaded.second.first,loaded.second.second,loaded.third,
      onError={err->picking=false;pickMessage=err},
-     onSuccess={onPicked()})
+     onSuccess={
+      // Pausa solo quando Studio si apre davvero: se manca o il beat
+      // e' illeggibile, il beat di ZENO non si ferma per niente.
+      if(beat.playing||beat.wantPlay)beat.pause()
+      onPicked()
+     })
    }
   }
   BackHandler(enabled=openId!=null){closeProject()}
@@ -79,7 +95,7 @@ import kotlinx.coroutines.withContext
        onDelete={data.projects.deleteProject(it);refresh()},
        onInstallUpdate={data.updates.downloadAndInstall(it)},
        onDismissUpdate={update?.let{data.updates.snooze(it.versionName)};update=null},
-       pickForStudio=pickForStudio)
+       pickForStudio=pickForStudio,loading=!projectsLoaded)
      }
      if(pickForStudio&&pickMessage.isNotBlank()){
       Text(pickMessage,color=ZenoColors.TextSecondary,fontSize=14.sp,

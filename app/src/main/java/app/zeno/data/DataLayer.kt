@@ -52,7 +52,7 @@ class FileNotesRepository(context: Context, projectId: String, private val onSav
     }
 
     /** Scrive subito l'eventuale testo in attesa (es. onPause dell'activity). */
-    fun flush() {
+    override fun flush() {
         val text: String
         synchronized(lock) {
             text = pendingText ?: return

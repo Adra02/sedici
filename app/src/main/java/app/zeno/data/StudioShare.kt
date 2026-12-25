@@ -4,54 +4,69 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * "Apri in Studio": prepara testo.txt + copia del beat in
  * filesDir/studio-share/<stamp>/ e li manda con ACTION_SEND_MULTIPLE
- * all'app separata (package app.zeno.studio), che crea il progetto da sola.
- * Nessun account, nessuna rete. Se Studio non è installata: errore chiaro,
- * niente chooser a vuoto. La preparazione (copia beat) è fuori dal main thread.
+ * all'app separata (package app.zeno.studio, esplicito: nessun'altra app
+ * puo' ricevere testo e beat), che crea il progetto da sola.
+ * Nessun account, nessuna rete. Se Studio manca o e' vecchia: errore
+ * chiaro, niente chooser a vuoto. Preparazione fuori dal main thread;
+ * callback sempre sul main thread. Ritorna una funzione di annullo:
+ * se l'utente torna indietro mentre si prepara, Studio NON si apre.
  */
 object StudioShare {
     const val STUDIO_PACKAGE = "app.zeno.studio"
     private const val MAX_BEAT_BYTES = 300L * 1024 * 1024
+    private const val STAGING_KEEP_MS = 24L * 60 * 60 * 1000
     private val main = Handler(Looper.getMainLooper())
 
+    private class ShareException(message: String) : Exception(message)
+
     fun isStudioInstalled(context: Context): Boolean = runCatching {
-        context.packageManager.getPackageInfo(STUDIO_PACKAGE, 0); true
+        context.packageManager.getApplicationInfo(STUDIO_PACKAGE, 0).enabled
     }.getOrDefault(false)
 
     /**
-     * [beatFile] copia privata del beat se c'è; altrimenti [beatUri] originale
-     * (copia privata non ancora pronta): viene copiato ora in staging.
-     * [onError] arriva sul main thread; in caso di successo si apre Studio.
+     * [beatFile] copia privata del beat se c'e'; altrimenti [beatUri]
+     * originale (copia privata non ancora pronta): copiato ora in staging.
+     * Se il progetto ha un beat ma non si riesce a leggerlo, errore chiaro
+     * e niente invio a meta': mai mandare solo il testo facendo credere
+     * che il beat sia arrivato.
      */
     fun openInStudio(
         context: Context, text: String,
         beatFile: File?, beatUri: Uri?, beatName: String,
         onError: (String) -> Unit,
         onSuccess: () -> Unit = {},
-    ) {
+    ): () -> Unit {
         val app = context.applicationContext
+        val cancelled = AtomicBoolean(false)
+        val beatExpected = beatName.isNotBlank() || beatFile != null || beatUri != null
         if (!isStudioInstalled(app)) {
-            onError("Studio non è installata su questo telefono.")
-            return
+            main.post { if (!cancelled.get()) onError("Studio non è installata o è da aggiornare.") }
+            return { cancelled.set(true) }
         }
-        if (text.isBlank() && beatFile == null && beatUri == null) {
-            onError("Scrivi qualcosa o metti un beat prima.")
-            return
+        if (text.isBlank() && !beatExpected) {
+            main.post { if (!cancelled.get()) onError("Scrivi qualcosa o metti un beat prima.") }
+            return { cancelled.set(true) }
         }
         Thread {
             val result = runCatching {
-                val stamp = System.currentTimeMillis().toString(36)
+                // Stamp unico anche per due invii nello stesso millisecondo
+                // (picker + pulsante, due finestre): mai stessa cartella.
+                val stamp = System.currentTimeMillis().toString(36) +
+                    "-" + System.nanoTime().toString(36)
                 val base = File(app.filesDir, "studio-share").apply { mkdirs() }
-                // Via staging vecchi: non accumulare copie del beat.
-                base.listFiles()?.filter { it.isDirectory && it.name != stamp }
+                // Via solo staging vecchi di un giorno: quello dell'invio
+                // precedente puo' servire ancora a Studio che importa.
+                val cutoff = System.currentTimeMillis() - STAGING_KEEP_MS
+                base.listFiles()?.filter { it.isDirectory && it.lastModified() < cutoff }
                     ?.forEach { runCatching { it.deleteRecursively() } }
                 val dir = File(base, stamp).apply { mkdirs() }
                 val uris = ArrayList<Uri>()
@@ -60,31 +75,63 @@ object StudioShare {
                     txt.writeText(text, Charsets.UTF_8)
                     uris += ShareFileProvider.uriFor(app, stamp, txt)
                 }
-                val beatDest = File(dir, ShareNames.beatFileName(beatName.ifBlank { "beat" }))
-                val copied = when {
-                    beatFile != null && beatFile.isFile && beatFile.length() > 0 -> {
-                        beatFile.copyTo(beatDest, overwrite = true); true
+                var hasBeat = false
+                if (beatExpected) {
+                    val beatDest = File(dir, ShareNames.beatFileName(beatName.ifBlank { "beat" }))
+                    try {
+                        when {
+                            beatFile != null && beatFile.isFile && beatFile.length() > 0 -> {
+                                if (beatFile.length() > MAX_BEAT_BYTES)
+                                    throw ShareException("Beat troppo grande per Studio.")
+                                beatFile.copyTo(beatDest, overwrite = true)
+                            }
+                            beatUri != null -> {
+                                if (!copyUri(app, beatUri, beatDest))
+                                    throw ShareException(
+                                        "Non riesco a leggere il beat. Aprilo in ZENO e rimettilo.")
+                            }
+                            else -> throw ShareException(
+                                "Il beat di questo progetto non si trova più. Rimettilo in ZENO.")
+                        }
+                    } catch (e: ShareException) {
+                        runCatching { beatDest.delete() }; throw e
+                    } catch (e: Exception) {
+                        runCatching { beatDest.delete() }
+                        throw ShareException(
+                            "Non riesco a leggere il beat. Aprilo in ZENO e rimettilo.")
                     }
-                    beatUri != null -> copyUri(app, beatUri, beatDest)
-                    else -> false
+                    if (!beatDest.isFile || beatDest.length() <= 0) {
+                        runCatching { beatDest.delete() }
+                        throw ShareException(
+                            "Il beat di questo progetto è vuoto. Rimettilo in ZENO.")
+                    }
+                    hasBeat = true
+                    uris += ShareFileProvider.uriFor(app, stamp, beatDest)
                 }
-                if (copied) uris += ShareFileProvider.uriFor(app, stamp, beatDest)
-                require(uris.isNotEmpty()) { "Niente da mandare a Studio" }
-                uris
+                if (uris.isEmpty()) throw ShareException("Niente da mandare a Studio.")
+                Triple(uris, text.isNotBlank(), hasBeat)
             }
             main.post {
-                result.onSuccess { uris ->
+                if (cancelled.get()) return@post
+                result.onSuccess { (uris, hasText, hasBeat) ->
                     runCatching {
+                        // Permesso di lettura esplicito SOLO a Studio, su
+                        // ogni URI: resta valido anche dopo che il picker
+                        // si chiude e per l'import asincrono di Studio.
                         uris.forEach {
                             app.grantUriPermission(STUDIO_PACKAGE, it,
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                            type = "*/*"
+                            type = ShareNames.mimeFor(hasText, hasBeat)
                             setPackage(STUDIO_PACKAGE)
                             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                             putExtra(Intent.EXTRA_SUBJECT, ShareNames.titleOf(text))
-                            if (text.isNotBlank()) putExtra(Intent.EXTRA_TEXT, text)
+                            // Testo enorme: niente EXTRA_TEXT (Binder), il
+                            // testo completo e' gia' nel file testo.txt.
+                            ShareNames.extraTextOrNull(text)?.let {
+                                putExtra(Intent.EXTRA_TEXT, it)
+                            }
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
                                 Intent.FLAG_ACTIVITY_NEW_TASK)
                             clipData = ClipData.newUri(app.contentResolver, "Progetto ZENO", uris[0])
@@ -93,12 +140,16 @@ object StudioShare {
                         app.startActivity(intent); onSuccess()
                     }.onFailure {
                         onError(if (it is ActivityNotFoundException)
-                            "Studio non è installata su questo telefono."
-                        else "Non riesco ad aprire Studio: ${it.message}")
+                            "Studio non è installata o è da aggiornare."
+                        else "Non riesco ad aprire Studio. Riprova.")
                     }
-                }.onFailure { onError("Non riesco a preparare il progetto: ${it.message}") }
+                }.onFailure {
+                    onError((it as? ShareException)?.message
+                        ?: "Non riesco a preparare il progetto. Riprova.")
+                }
             }
         }.apply { isDaemon = true; name = "zeno-studio-share" }.start()
+        return { cancelled.set(true) }
     }
 
     private fun copyUri(context: Context, uri: Uri, dest: File): Boolean {
@@ -110,7 +161,8 @@ object StudioShare {
                 while (true) {
                     val r = ins.read(buf); if (r < 0) break
                     total += r
-                    require(total <= MAX_BEAT_BYTES) { "Beat troppo grande" }
+                    if (total > MAX_BEAT_BYTES)
+                        throw ShareException("Beat troppo grande per Studio.")
                     out.write(buf, 0, r)
                 }
             }

@@ -1,16 +1,48 @@
 package app.zeno.data
 
-/** Nomi file per "Apri in Studio": puri, testabili senza Android. */
+/** Nomi e scelte pure per "Apri in Studio": testabili senza Android. */
 object ShareNames {
     private val AUDIO_EXT = setOf("mp3","m4a","wav","ogg","flac","aac","opus","amr","3gp","mp4")
-    /** Nome beat sicuro con estensione audio vera; senza estensione nota aggiunge .bin (Studio decodifica dal contenuto). */
+
+    /**
+     * Nome beat sicuro con estensione audio vera (o .bin se sconosciuta:
+     * Studio decodifica dal contenuto). Mai .bin.bin, mai estensione
+     * persa tagliando un nome lungo: si taglia solo il nome.
+     */
     fun beatFileName(original: String): String {
         val base = original.substringAfterLast('/').substringAfterLast('\\')
             .replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().trim('.')
-            .ifBlank { "beat" }.take(80)
+            .ifBlank { "beat" }
         val ext = base.substringAfterLast('.', "").lowercase()
-        val clean = base.replace(Regex("-(?=[A-Za-z])"), "_"); return if (ext in AUDIO_EXT || ext == "bin") clean else "$clean.bin"
+        return if (ext in AUDIO_EXT || ext == "bin") {
+            val stem = base.dropLast(ext.length + 1).trim().trim('.').ifBlank { "beat" }
+            stem.take(80 - ext.length - 1).trimEnd() + "." + ext
+        } else {
+            base.take(76).trimEnd().trim('.').ifBlank { "beat" } + ".bin"
+        }
     }
-    fun titleOf(text: String): String =
-        text.lines().firstOrNull { it.isNotBlank() }?.trim()?.take(60)?.ifBlank { null } ?: "Nuova traccia"
+
+    fun titleOf(text: String): String {
+        val line = text.lines().firstOrNull { it.isNotBlank() }?.trim() ?: return "Nuova traccia"
+        var title = line.take(60)
+        // Non tagliare a meta' un carattere fuori dal BMP (emoji ecc.).
+        if (title.isNotEmpty() && title.last().isHighSurrogate()) title = title.dropLast(1)
+        return title.ifBlank { "Nuova traccia" }
+    }
+
+    /**
+     * Testo da mettere anche in EXTRA_TEXT: oltre questa soglia l'intent
+     * rischia TransactionTooLargeException (limite Binder ~1 MB condiviso)
+     * e Studio non si aprirebbe affatto. Il testo completo viaggia sempre
+     * come file testo.txt, quindi sopra soglia l'extra si omette.
+     */
+    fun extraTextOrNull(text: String): String? =
+        if (text.isNotBlank() && text.length <= 100_000) text else null
+
+    /** Tipo MIME dell'intent: il piu' stretto possibile per il contenuto vero. */
+    fun mimeFor(hasText: Boolean, hasBeat: Boolean): String = when {
+        hasText && hasBeat -> "*/*"
+        hasBeat -> "audio/*"
+        else -> "text/plain"
+    }
 }

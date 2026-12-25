@@ -36,6 +36,12 @@ interface NotesRepository {
      * debounce/scrittura asincrona da sola, senza bloccare la UI.
      */
     fun saveNote(text: String)
+
+    /**
+     * Scrive subito su disco il testo in attesa (niente debounce):
+     * prima di mandare il progetto a Studio. Chiamare fuori dal main thread.
+     */
+    fun flush() {}
 }
 
 /** Rime divise come cercarime.it: perfette prima, imperfette separate. */

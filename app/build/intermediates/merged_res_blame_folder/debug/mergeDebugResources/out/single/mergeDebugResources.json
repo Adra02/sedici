@@ -1,0 +1,18 @@
+[
+    {
+        "merged": "app.zeno.app-debug-42:/mipmap-xxxhdpi_ic_launcher.png.flat",
+        "source": "app.zeno.app-main-44:/mipmap-xxxhdpi/ic_launcher.png"
+    },
+    {
+        "merged": "app.zeno.app-debug-42:/xml_backup_rules.xml.flat",
+        "source": "app.zeno.app-main-44:/xml/backup_rules.xml"
+    },
+    {
+        "merged": "app.zeno.app-debug-42:/mipmap-xxxhdpi_ic_launcher_round.png.flat",
+        "source": "app.zeno.app-main-44:/mipmap-xxxhdpi/ic_launcher_round.png"
+    },
+    {
+        "merged": "app.zeno.app-debug-42:/xml_data_extraction_rules.xml.flat",
+        "source": "app.zeno.app-main-44:/xml/data_extraction_rules.xml"
+    }
+]

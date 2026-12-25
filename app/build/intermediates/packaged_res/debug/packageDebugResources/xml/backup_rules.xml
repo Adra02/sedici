@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Il testo si salva nel backup; copia del beat e APK di aggiornamento no: sono grandi e si riscaricano/reimportano. -->
+    <exclude domain="file" path="beat/" />
+    <exclude domain="file" path="updates/" />
+</full-backup-content>

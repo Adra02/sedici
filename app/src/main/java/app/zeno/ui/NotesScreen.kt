@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -115,6 +116,10 @@ fun NotesScreen(
     var confirmDeleteAll by remember { mutableStateOf(false) }
     var studioMessage by remember { mutableStateOf("") }
     var openingStudio by remember { mutableStateOf(false) }
+    // Invio a Studio in preparazione: uscendo dal progetto si annulla,
+    // Studio non deve aprirsi da solo dopo.
+    val studioCancel = remember { object { var value: (() -> Unit)? = null } }
+    DisposableEffect(Unit) { onDispose { studioCancel.value?.invoke() } }
     val appContext = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val pendingCursorEnd = remember { object { var value = false; var showKeyboard = false } }
@@ -223,13 +228,29 @@ fun NotesScreen(
                 PillChip(if(openingStudio)"Apro Studio…" else "Apri in Studio",true,{
                     if(!openingStudio){
                         openingStudio=true; studioMessage=""
-                        runCatching{notes.saveNote(text)}
-                        if(beat.playing||beat.wantPlay)beat.pause()
-                        StudioShare.openInStudio(appContext,text,beat.beatFileForShare(),beat.beatUriForShare(),beat.name, onError={err->
-                            openingStudio=false; studioMessage=err
-                        })
-                        // Successo: Studio si apre sopra; sblocca il pulsante per il ritorno.
-                        scope.launch{ kotlinx.coroutines.delay(3000); openingStudio=false }
+                        // Fotografia di adesso: testo e beat di questo istante.
+                        val snapshot=text
+                        val beatFile=beat.beatFileForShare()
+                        val beatUri=beat.beatUriForShare()
+                        val beatName=beat.name
+                        scope.launch{
+                            // Flush vero su disco prima di inviare (fuori
+                            // dal main): niente testo solo in debounce.
+                            withContext(Dispatchers.IO){
+                                runCatching{notes.saveNote(snapshot);notes.flush()}
+                            }
+                            studioCancel.value=StudioShare.openInStudio(
+                                appContext,snapshot,beatFile,beatUri,beatName,
+                                onError={err->openingStudio=false;studioMessage=err},
+                                onSuccess={
+                                    // Sblocco solo a Studio aperta davvero:
+                                    // niente timer che riabilita il pulsante
+                                    // mentre un beat grande si sta copiando
+                                    // (doppio tocco = doppio invio).
+                                    openingStudio=false
+                                    if(beat.playing||beat.wantPlay)beat.pause()
+                                })
+                        }
                     }
                 })
                 if(studioMessage.isNotBlank()){Spacer(Modifier.width(8.dp));Text(studioMessage,color=Color(0xFFFF6B6B),fontSize=12.sp,modifier=Modifier.weight(1f))}
@@ -465,7 +486,7 @@ fun NotesScreen(
                         override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?) = false
                         override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
                             if (item?.itemId == 9001) {
-                                setText(""); setSelection(0); mode?.finish(); return true
+                                editorRef.value?.setText(""); setSelection(0); mode?.finish(); return true
                             }
                             return false
                         }

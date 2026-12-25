@@ -65,6 +65,7 @@ fun ProjectsScreen(
     onInstallUpdate: (UpdateInfo) -> Unit,
     onDismissUpdate: () -> Unit,
     pickForStudio: Boolean = false,
+    loading: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var confirmDelete by remember { mutableStateOf<ZenoProject?>(null) }
@@ -103,7 +104,12 @@ fun ProjectsScreen(
             }
             if (projects.isEmpty()) {
                 Text(
-                    "Nessun progetto. Tocca + per crearne uno.",
+                    when {
+                        loading -> "Caricamento progetti…"
+                        // Nel picker non c'e' il +: non dire di toccarlo.
+                        pickForStudio -> "Nessun progetto in ZENO. Creane uno in ZENO e riprova."
+                        else -> "Nessun progetto. Tocca + per crearne uno."
+                    },
                     color = ZenoColors.TextSecondary,
                     fontSize = 14.sp,
                 )
@@ -112,7 +118,9 @@ fun ProjectsScreen(
                     columns = GridCells.Fixed(2),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize().padding(bottom = 96.dp),
+                    // Spazio in fondo solo dove c'e' il + da non coprire.
+                    modifier = Modifier.fillMaxSize()
+                        .padding(bottom = if (pickForStudio) 16.dp else 96.dp),
                 ) {
                     items(projects, key = { it.id }) { project ->
                         Column(

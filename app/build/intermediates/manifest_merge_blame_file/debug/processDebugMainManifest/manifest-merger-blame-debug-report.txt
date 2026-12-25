@@ -1,0 +1,196 @@
+1<?xml version="1.0" encoding="utf-8"?>
+2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+3    package="app.sedici.rap"
+4    android:versionCode="50"
+5    android:versionName="3.1.22" >
+6
+7    <uses-sdk
+8        android:minSdkVersion="26"
+9        android:targetSdkVersion="35" />
+10
+11    <!-- Controllo aggiornamenti GitHub. -->
+12    <uses-permission android:name="android.permission.INTERNET" />
+12-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:5:5-67
+12-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:5:22-64
+13    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+13-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:6:5-79
+13-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:6:22-76
+14
+15    <!-- Aggiornamento automatico: installazione dell'APK scaricato. -->
+16    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+16-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:9:5-83
+16-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:9:22-80
+17
+18    <!-- "Apri in Studio": vedere se l'app separata è installata (Android 11+). -->
+19    <queries>
+19-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:12:5-14:15
+20        <package android:name="app.zeno.studio" />
+20-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:13:9-51
+20-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:13:18-48
+21    </queries>
+22
+23    <permission
+23-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:22:5-24:47
+24        android:name="app.sedici.rap.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+24-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:23:9-81
+25        android:protectionLevel="signature" />
+25-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:24:9-44
+26
+27    <uses-permission android:name="app.sedici.rap.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+27-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:26:5-97
+27-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:26:22-94
+28
+29    <application
+29-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:16:5-60:19
+30        android:allowBackup="true"
+30-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:17:9-35
+31        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+31-->[androidx.core:core:1.15.0] /home/runner/.gradle/caches/8.9/transforms/cd46abea9d16e862d0dfae7b2db85bca/transformed/core-1.15.0/AndroidManifest.xml:28:18-86
+32        android:dataExtractionRules="@xml/data_extraction_rules"
+32-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:18:9-65
+33        android:debuggable="true"
+34        android:extractNativeLibs="false"
+35        android:fullBackupContent="@xml/backup_rules"
+35-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:19:9-54
+36        android:icon="@mipmap/ic_launcher"
+36-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:20:9-43
+37        android:label="ZENO"
+37-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:21:9-29
+38        android:roundIcon="@mipmap/ic_launcher_round"
+38-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:22:9-54
+39        android:supportsRtl="true"
+39-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:23:9-35
+40        android:theme="@android:style/Theme.Material.NoActionBar"
+40-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:24:9-66
+41        android:usesCleartextTraffic="false" >
+41-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:25:9-45
+42
+43        <!--
+44             exported per launcher + picker Studio. Il picker puo' essere
+45             aperto da chiunque, ma testo e beat partono SOLO verso il
+46             package esplicito app.zeno.studio (StudioShare.setPackage +
+47             grant URI a quel package): nessuna app puo' rubarli da qui.
+48             singleTop: un secondo lancio del picker non impila copie.
+49        -->
+50        <activity
+50-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:32:9-46:20
+51            android:name="app.zeno.MainActivity"
+51-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:33:13-41
+52            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+52-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:34:13-94
+53            android:exported="true"
+53-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:35:13-36
+54            android:launchMode="singleTop"
+54-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:36:13-43
+55            android:windowSoftInputMode="adjustResize" >
+55-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:37:13-55
+56            <intent-filter>
+56-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:38:13-41:29
+57                <action android:name="android.intent.action.MAIN" />
+57-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:39:17-69
+57-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:39:25-66
+58
+59                <category android:name="android.intent.category.LAUNCHER" />
+59-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:40:17-77
+59-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:40:27-74
+60            </intent-filter>
+61            <intent-filter>
+61-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:42:13-45:29
+62                <action android:name="app.zeno.action.SCEGLI_PROGETTO_PER_STUDIO" />
+62-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:43:17-85
+62-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:43:25-82
+63
+64                <category android:name="android.intent.category.DEFAULT" />
+64-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:44:17-76
+64-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:44:27-73
+65            </intent-filter>
+66        </activity>
+67
+68        <!-- Provider per l'installer dell'aggiornamento (data layer). -->
+69        <provider
+70            android:name="app.zeno.data.ApkFileProvider"
+70-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:50:13-57
+71            android:authorities="app.sedici.rap.updateprovider"
+71-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:51:13-66
+72            android:exported="false"
+72-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:52:13-37
+73            android:grantUriPermissions="true" />
+73-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:53:13-47
+74        <!-- Provider per testo+beat verso Studio (sola lettura, staging dedicato). -->
+75        <provider
+76            android:name="app.zeno.data.ShareFileProvider"
+76-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:56:13-59
+77            android:authorities="app.sedici.rap.shareprovider"
+77-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:57:13-65
+78            android:exported="false"
+78-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:58:13-37
+79            android:grantUriPermissions="true" />
+79-->/home/runner/work/sedici/sedici/app/src/main/AndroidManifest.xml:59:13-47
+80        <provider
+80-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:24:9-32:20
+81            android:name="androidx.startup.InitializationProvider"
+81-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:25:13-67
+82            android:authorities="app.sedici.rap.androidx-startup"
+82-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:26:13-68
+83            android:exported="false" >
+83-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:27:13-37
+84            <meta-data
+84-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:29:13-31:52
+85                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+85-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:30:17-75
+86                android:value="androidx.startup" />
+86-->[androidx.emoji2:emoji2:1.3.0] /home/runner/.gradle/caches/8.9/transforms/e9a4de5f87829d8e56de87ff35dfed60/transformed/emoji2-1.3.0/AndroidManifest.xml:31:17-49
+87            <meta-data
+87-->[androidx.lifecycle:lifecycle-process:2.8.3] /home/runner/.gradle/caches/8.9/transforms/527ac84306fe6607d1ab2186d5efcc29/transformed/lifecycle-process-2.8.3/AndroidManifest.xml:29:13-31:52
+88                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+88-->[androidx.lifecycle:lifecycle-process:2.8.3] /home/runner/.gradle/caches/8.9/transforms/527ac84306fe6607d1ab2186d5efcc29/transformed/lifecycle-process-2.8.3/AndroidManifest.xml:30:17-78
+89                android:value="androidx.startup" />
+89-->[androidx.lifecycle:lifecycle-process:2.8.3] /home/runner/.gradle/caches/8.9/transforms/527ac84306fe6607d1ab2186d5efcc29/transformed/lifecycle-process-2.8.3/AndroidManifest.xml:31:17-49
+90            <meta-data
+90-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:29:13-31:52
+91                android:name="androidx.profileinstaller.ProfileInstallerInitializer"
+91-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:30:17-85
+92                android:value="androidx.startup" />
+92-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:31:17-49
+93        </provider>
+94
+95        <receiver
+95-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:34:9-52:20
+96            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+96-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:35:13-76
+97            android:directBootAware="false"
+97-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:36:13-44
+98            android:enabled="true"
+98-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:37:13-35
+99            android:exported="true"
+99-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:38:13-36
+100            android:permission="android.permission.DUMP" >
+100-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:39:13-57
+101            <intent-filter>
+101-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:40:13-42:29
+102                <action android:name="androidx.profileinstaller.action.INSTALL_PROFILE" />
+102-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:41:17-91
+102-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:41:25-88
+103            </intent-filter>
+104            <intent-filter>
+104-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:43:13-45:29
+105                <action android:name="androidx.profileinstaller.action.SKIP_FILE" />
+105-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:44:17-85
+105-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:44:25-82
+106            </intent-filter>
+107            <intent-filter>
+107-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:46:13-48:29
+108                <action android:name="androidx.profileinstaller.action.SAVE_PROFILE" />
+108-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:47:17-88
+108-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:47:25-85
+109            </intent-filter>
+110            <intent-filter>
+110-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:49:13-51:29
+111                <action android:name="androidx.profileinstaller.action.BENCHMARK_OPERATION" />
+111-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:50:17-95
+111-->[androidx.profileinstaller:profileinstaller:1.3.1] /home/runner/.gradle/caches/8.9/transforms/4d07dd122260385b5a0f7c79a656e780/transformed/profileinstaller-1.3.1/AndroidManifest.xml:50:25-92
+112            </intent-filter>
+113        </receiver>
+114    </application>
+115
+116</manifest>

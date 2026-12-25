@@ -24,10 +24,16 @@
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="false">
 
+        <!-- exported per launcher + picker Studio. Il picker puo' essere
+             aperto da chiunque, ma testo e beat partono SOLO verso il
+             package esplicito app.zeno.studio (StudioShare.setPackage +
+             grant URI a quel package): nessuna app puo' rubarli da qui.
+             singleTop: un secondo lancio del picker non impila copie. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

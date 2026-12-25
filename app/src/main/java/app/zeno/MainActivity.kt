@@ -1,16 +1,33 @@
 package app.zeno
+import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import app.zeno.data.ZenoData
 import app.zeno.data.createZenoData
 import app.zeno.ui.ZenoApp
 class MainActivity:ComponentActivity(){
  private lateinit var beat:BeatPlayer; private lateinit var data:ZenoData
+ // Picker per Studio o lista normale: puo' cambiare se l'intent arriva
+ // a un'istanza gia' aperta (singleTop, onNewIntent).
+ private var pickForStudio by mutableStateOf(false)
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState)
+  activityCount++
   beat=retainedBeat?:BeatPlayer(applicationContext).also{retainedBeat=it}
   data=retainedData?:createZenoData(applicationContext).also{retainedData=it}
-  setContent{ZenoApp(beat,data,pickForStudio=intent?.action=="app.zeno.action.SCEGLI_PROGETTO_PER_STUDIO",onPicked={finish()})}
+  pickForStudio=intent?.action==PICK_ACTION
+  setContent{ZenoApp(beat,data,pickForStudio=pickForStudio,onPicked={
+   // Se Studio ha lanciato per risultato, dillo; poi chiudi il picker
+   // e si torna a Studio (il progetto viaggia con l'intent di invio).
+   setResult(Activity.RESULT_OK);finish()
+  })}
+ }
+ override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent)
+  pickForStudio=intent.action==PICK_ACTION
  }
  override fun onPause(){
   // Testo scritto nell'ultimo istante: scrivilo subito, non aspettare il debounce.
@@ -23,6 +40,17 @@ class MainActivity:ComponentActivity(){
   if(!isChangingConfigurations) runCatching{beat.pause()}
   super.onStop()
  }
- override fun onDestroy(){if(isFinishing){retainedBeat?.release();retainedBeat=null;retainedData=null};super.onDestroy()}
- private companion object{var retainedBeat:BeatPlayer?=null;var retainedData:ZenoData?=null}
+ override fun onDestroy(){
+  activityCount--
+  // Beat e dati sono condivisi tra istanze (es. ZENO gia' aperta sotto
+  // il picker lanciato da Studio): liberali solo quando chiude l'ultima,
+  // altrimenti il picker che finisce ucciderebbe il beat dell'altra.
+  if(isFinishing&&activityCount<=0){retainedBeat?.release();retainedBeat=null;retainedData=null}
+  super.onDestroy()
+ }
+ private companion object{
+  const val PICK_ACTION="app.zeno.action.SCEGLI_PROGETTO_PER_STUDIO"
+  var retainedBeat:BeatPlayer?=null;var retainedData:ZenoData?=null
+  var activityCount=0
+ }
 }

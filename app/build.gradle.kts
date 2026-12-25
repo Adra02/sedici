@@ -10,20 +10,12 @@ android {
         applicationId = "app.sedici.rap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 49
-        versionName = "3.1.21"
+        versionCode = 50
+        versionName = "3.1.22"
     }
-    signingConfigs {
-        getByName("debug") {
-            storeFile = rootProject.file("ci/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
-    }
-    buildTypes {
+    signingConfigs { create("stableDebug") { storeFile = rootProject.file("ci/debug.keystore"); storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android" } };    buildTypes {
         release { isMinifyEnabled = false }
-        debug { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
+        debug { isMinifyEnabled = false ; signingConfig = signingConfigs.getByName("stableDebug") }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
