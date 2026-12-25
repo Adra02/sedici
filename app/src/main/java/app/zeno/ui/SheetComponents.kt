@@ -49,6 +49,113 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+fun formatTime(totalSec: Float): String {
+    val safe = if (totalSec.isFinite()) totalSec.coerceAtLeast(0f) else 0f
+    val minutes = (safe / 60f).toInt()
+    val seconds = (safe % 60f).toInt()
+    val tenths = ((safe - safe.toInt()) * 10f).toInt()
+    return "%d:%02d.%d".format(minutes, seconds, tenths)
+}
+
+/** Barra superiore con freccia indietro sempre presente e funzionante. */
+@Composable
+fun ZenoTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    onTitleClick: (() -> Unit)? = null,
+    actions: @Composable () -> Unit = {},
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RoundIconButton(symbol = "←", contentDescription = "Indietro", onClick = onBack)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .then(if (onTitleClick != null) Modifier.clickable { onTitleClick() } else Modifier)
+                .padding(horizontal = 8.dp),
+        ) {
+            Text(
+                text = title,
+                color = ZenoColors.TextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            if (subtitle != null) {
+                Text(text = subtitle, color = ZenoColors.TextSecondary, fontSize = 12.sp, maxLines = 1)
+            }
+        }
+        actions()
+    }
+}
+
+@Composable
+fun RoundIconButton(
+    symbol: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    sizeDp: Int = 40,
+    background: Color = ZenoColors.SurfaceHigh,
+    tint: Color = ZenoColors.TextPrimary,
+    fontSizeSp: Int = 18,
+) {
+    Box(
+        modifier = modifier
+            .semantics { this.contentDescription = contentDescription }
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(background)
+            .clickable(role = Role.Button) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = symbol,
+            color = tint,
+            fontSize = fontSizeSp.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+fun WaveformCanvas(
+    peaks: List<Float>,
+    modifier: Modifier = Modifier,
+    color: Color = ZenoColors.Waveform,
+) {
+    Canvas(modifier = modifier) {
+        if (peaks.isEmpty() || size.width <= 0f) return@Canvas
+        val barWidth = 3f
+        val gap = 2f
+        val step = barWidth + gap
+        val maxBars = (size.width / step).toInt().coerceAtLeast(1)
+        val centerY = size.height / 2f
+        for (i in 0 until maxBars) {
+            val peakIndex = (i.toFloat() / maxBars * peaks.size).toInt()
+                .coerceIn(0, peaks.lastIndex)
+            val amplitude = peaks[peakIndex].coerceIn(0.04f, 1f)
+            val halfHeight = amplitude * (size.height / 2f - 2f)
+            val x = i * step + barWidth / 2f
+            drawLine(
+                color = color,
+                start = Offset(x, centerY - halfHeight),
+                end = Offset(x, centerY + halfHeight),
+                strokeWidth = barWidth,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
 @Composable
 fun LabeledSlider(
     label: String,
