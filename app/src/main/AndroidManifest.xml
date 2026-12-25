@@ -8,6 +8,11 @@
     <!-- Aggiornamento automatico: installazione dell'APK scaricato. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- "Apri in Studio": vedere se l'app separata è installata (Android 11+). -->
+    <queries>
+        <package android:name="app.zeno.studio" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -34,6 +39,12 @@
         <provider
             android:name="app.zeno.data.ApkFileProvider"
             android:authorities="${applicationId}.updateprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <!-- Provider per testo+beat verso Studio (sola lettura, staging dedicato). -->
+        <provider
+            android:name="app.zeno.data.ShareFileProvider"
+            android:authorities="${applicationId}.shareprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
     </application>

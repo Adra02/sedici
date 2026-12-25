@@ -80,6 +80,8 @@ import app.zeno.data.RhymeSections
 import app.zeno.data.RhymingDictionary
 import app.zeno.data.VerseGenerator
 import app.zeno.BeatPlayer
+import app.zeno.data.StudioShare
+import androidx.compose.ui.platform.LocalContext
 import app.zeno.data.UpdateInfo
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -111,6 +113,9 @@ fun NotesScreen(
     var searching by remember { mutableStateOf(false) }
     var generating by remember { mutableStateOf(false) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
+    var studioMessage by remember { mutableStateOf("") }
+    var openingStudio by remember { mutableStateOf(false) }
+    val appContext = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val pendingCursorEnd = remember { object { var value = false; var showKeyboard = false } }
     // Parola al cursore: se Alessandro torna indietro a correggere una
@@ -213,6 +218,22 @@ fun NotesScreen(
                 }
             }
             if(update!=null){Spacer(Modifier.height(8.dp));Row(verticalAlignment=Alignment.CenterVertically){Text("Aggiornamento ${update.versionName}",color=ZenoColors.TextPrimary,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f));PillChip("Aggiorna",true,{onInstallUpdate(update)});Spacer(Modifier.width(8.dp));PillChip("Dopo",false,onDismissUpdate)}}
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment=Alignment.CenterVertically){
+                PillChip(if(openingStudio)"Apro Studio…" else "Apri in Studio",true,{
+                    if(!openingStudio){
+                        openingStudio=true; studioMessage=""
+                        runCatching{notes.saveNote(text)}
+                        if(beat.playing||beat.wantPlay)beat.pause()
+                        StudioShare.openInStudio(appContext,text,beat.beatFileForShare(),beat.beatUriForShare(),beat.name){err->
+                            openingStudio=false; studioMessage=err
+                        }
+                        // Successo: Studio si apre sopra; sblocca il pulsante per il ritorno.
+                        scope.launch{ kotlinx.coroutines.delay(3000); openingStudio=false }
+                    }
+                })
+                if(studioMessage.isNotBlank()){Spacer(Modifier.width(8.dp));Text(studioMessage,color=Color(0xFFFF6B6B),fontSize=12.sp,modifier=Modifier.weight(1f))}
+            }
         }
 
 
@@ -223,7 +244,7 @@ fun NotesScreen(
                 text={Text("Cancelli tutto il testo scritto.")},
                 confirmButton={TextButton(onClick={
                     confirmDeleteAll=false
-                    editorRef.value?.let{editor->runCatching{editor.setText("");editor.setSelection(0)}}
+                    editorRef.value?.let{editor->runCatching{editor.text.clear();editor.setSelection(0)}}
                     text="";runCatching{notes.saveNote("")};searchWord=""
                 }){Text("Cancella tutto")}},
                 dismissButton={TextButton(onClick={confirmDeleteAll=false}){Text("Annulla")}},
@@ -444,7 +465,7 @@ fun NotesScreen(
                         override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?) = false
                         override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
                             if (item?.itemId == 9001) {
-                                setText(""); setSelection(0); mode?.finish(); return true
+                                text.clear(); setSelection(0); mode?.finish(); return true
                             }
                             return false
                         }
@@ -541,7 +562,7 @@ fun NotesScreen(
                                         editor.post { runCatching { startFallbackSelectionMenu(editor) } }
                                         return true
                                     }
-                                    5 -> { editor.setText(""); editor.setSelection(0) }
+                                    5 -> { editor.text.clear(); editor.setSelection(0) }
                                     else -> return false
                                 }
                                 mode?.finish(); return true

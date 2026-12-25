@@ -155,6 +155,15 @@ class BeatPlayer(private val context: Context) {
         notifyListeners()
     }
 
+    /** Copia privata del beat per "Apri in Studio" (null se non ancora copiata). */
+    fun beatFileForShare(): File? =
+        (currentFile ?: prefs.getString("localPath", null)?.let { File(it) })
+            ?.takeIf { it.isFile && it.length() > 0 }
+
+    /** Uri originale del beat, ripiego se la copia privata non è pronta. */
+    fun beatUriForShare(): Uri? = currentUri
+        ?: prefs.getString("uri", null)?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
     fun import(uri: Uri) {
         runCatching {
             context.contentResolver.takePersistableUriPermission(
