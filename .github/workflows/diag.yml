@@ -1,19 +1,35 @@
-name: Diagnostica
+name: Correzione NotesScreen
 on:
   push:
     paths: ['.github/workflows/diag.yml']
   workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
 jobs:
-  diag:
+  fix:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Stampa frammenti
+      - name: Correggi NotesScreen
         run: |
-          F=app/src/main/java/app/zeno/ui/NotesScreen.kt
-          echo ===210-245===
-          sed -n '210,245p' "$F"
-          echo ===450-485===
-          sed -n '450,485p' "$F"
-          echo ===StudioShare===
-          grep -rn "fun apri\|onError\|onErrore" app/src/main/java/app/zeno/studio/ app/src/main/java/app/zeno/ui/NotesScreen.kt | head -n 40
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path('app/src/main/java/app/zeno/ui/NotesScreen.kt')
+          s = p.read_text()
+          s2, n1 = re.subn(r"(StudioShare\.openInStudio\(appContext, text, beat\.beatFileForShare\(\), beat\.beatUriForShare\(\), beat\.name)\) \{ err ->\s+openMessage = err\s+\}", r"\1, onError = { err -> openMessage = err })", s)
+          s3, n2 = re.subn(r'text\.clear\(\); setSelection\(0\);', 'setText(""); setSelection(0);', s2)
+          print('openInStudio fix:', n1, 'clear fix:', n2)
+          assert n1 == 1 and n2 == 1
+          p.write_text(s3)
+          PY
+          git diff
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Fix: onError StudioShare e clear EditText"
+          git push origin HEAD:main
+      - name: Avvia build Android
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android.yml --ref main
