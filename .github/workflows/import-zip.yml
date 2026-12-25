@@ -21,18 +21,21 @@ jobs:
           ROOT=$(find /tmp/src \( -name settings.gradle -o -name settings.gradle.kts \) -printf '%h\n' | sort | head -1)
           test -n "$ROOT"
           rsync -a --delete --exclude '.git' --exclude '.github/workflows' --exclude 'zeno-notes-3.1.23-repository.zip' "$ROOT"/ ./
+          rm -rf app/build build .gradle
           python3 - <<'PY'
           import pathlib
-          for name in ['.github/workflows/android.yml', 'README.md']:
-              q = pathlib.Path(name)
-              if q.exists():
-                  q.write_text(q.read_text().replace('3.1.22', '3.1.23'))
+          q = pathlib.Path('README.md')
+          if q.exists():
+              q.write_text(q.read_text().replace('3.1.22', '3.1.23'))
+          p = pathlib.Path('app/src/main/java/app/zeno/notes/NotesScreen.kt')
+          s = p.read_text()
+          assert 'text.clear()' in s, 'patch target not found'
+          p.write_text(s.replace('text.clear()', 'editorRef.value?.setText("")'))
           PY
           grep -R "3.1.23" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -R "3.1.23" app/
           grep -RE "versionCode[^0-9]*51" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -RE "versionCode[^0-9]*51" app/
-          grep -q "3.1.23" .github/workflows/android.yml
           test -s ci/debug.keystore
-          rm -f zeno-notes-3.1.23-repository.zip .github/workflows/import-zip.yml
+          rm -f zeno-notes-3.1.23-repository.zip
           git status --short
       - uses: actions/setup-java@v4
         with:
@@ -51,6 +54,7 @@ jobs:
           if [ -f gradlew ]; then chmod +x gradlew; ./gradlew --no-daemon testDebugUnitTest assembleDebug; else gradle --no-daemon testDebugUnitTest assembleDebug; fi
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/zeno.apk
+          cp dist/zeno.apk /tmp/zeno.apk
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
           "$APKSIGNER" verify --print-certs dist/zeno.apk | tee /tmp/certs.txt
@@ -62,7 +66,8 @@ jobs:
       - name: Commit imported source
         run: |
           set -eux
-          rm -rf dist
+          rm -rf dist app/build build .gradle
+          git checkout -- .github/workflows/
           git config user.name github-actions
           git config user.email github-actions@github.com
           git add -A
@@ -73,5 +78,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eux
-          cp app/build/outputs/apk/debug/app-debug.apk zeno.apk
+          cp /tmp/zeno.apk zeno.apk
           gh release create v3.1.23 zeno.apk /tmp/zeno-notes-3.1.23-repository.zip --title "ZENO 3.1.23" --notes "ZENO 3.1.23 (versionCode 51). Import testo corretto. APK zeno.apk con firma stabile a91f75e6, verificata in Actions. ZIP sorgente allegato." --target main
