@@ -17,35 +17,19 @@ jobs:
         env:
           ZIP: zeno-notes-3.1.21-repository.zip
           VERSIONE: '3.1.21'
-          TAG: 'v3.1.21'
         run: |
           set -euo pipefail
           test -f "$ZIP"
-          unzip -l "$ZIP" | head -n 120
           rm -rf /tmp/import && mkdir -p /tmp/import
           unzip -q "$ZIP" -d /tmp/import
-          rm -rf /tmp/import/__MACOSX
-          find /tmp/import -name .DS_Store -delete
           SRC=/tmp/import
-          if [ ! -f "$SRC/settings.gradle" ] && [ ! -f "$SRC/settings.gradle.kts" ]; then
-            count=$(find /tmp/import -mindepth 1 -maxdepth 1 -type d | wc -l)
-            files=$(find /tmp/import -mindepth 1 -maxdepth 1 -type f | wc -l)
-            if [ "$count" -eq 1 ] && [ "$files" -eq 0 ]; then SRC=$(find /tmp/import -mindepth 1 -maxdepth 1 -type d); fi
-          fi
-          echo "Sorgente: $SRC"
+          if [ ! -f "$SRC/settings.gradle.kts" ] && [ ! -f "$SRC/settings.gradle" ]; then SRC=$(find /tmp/import -mindepth 1 -maxdepth 1 -type d | head -n 1); fi
           ls -la "$SRC"
           grep -R -F "$VERSIONE" "$SRC/app" | head -n 20
-          echo "--- workflow nello ZIP ---"
-          cat "$SRC/.github/workflows/android.yml" || true
-          cp .github/workflows/android.yml /tmp/android.yml.bak
-          if [ -f ci/debug.keystore ]; then cp ci/debug.keystore /tmp/debug.keystore.bak; fi
-          rsync -a --delete --exclude=.git --exclude="$ZIP" --exclude=.github/workflows/import-zip.yml "$SRC"/ ./
-          rm -f "$ZIP" .github/workflows/import-zip.yml
-          mkdir -p .github/workflows ci
-          cp /tmp/android.yml.bak .github/workflows/android.yml
-          sed -i "s/3\\.1\\.20/$VERSIONE/g" .github/workflows/android.yml
-          grep -E "VERSION:|TAG:|zeno.apk|a91f75e6" .github/workflows/android.yml
-          if [ -f /tmp/debug.keystore.bak ]; then cp /tmp/debug.keystore.bak ci/debug.keystore; fi
+          cp ci/debug.keystore /tmp/debug.keystore.bak
+          rsync -a --delete --exclude=.git --exclude="$ZIP" --exclude=.github/workflows/ "$SRC"/ ./
+          rm -f "$ZIP"
+          mkdir -p ci && cp /tmp/debug.keystore.bak ci/debug.keystore
           test -f ci/debug.keystore
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -53,7 +37,3 @@ jobs:
           git status --short
           git commit -m "ZENO 3.1.21: sorgente da ZIP"
           git push origin HEAD:main
-      - name: Avvia build Android
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run android.yml --ref main
