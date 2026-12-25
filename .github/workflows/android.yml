@@ -3,7 +3,7 @@ name: APK Android ZENO nativa
 on:
   push:
     branches: [main]
-    tags: ['v3.1.21']
+    tags: ['v3.1.22']
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Test, APK e release ZENO 3.1.21
+    name: Test, APK e release ZENO 3.1.22
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -56,7 +56,7 @@ jobs:
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
           "$AAPT" dump badging dist/zeno.apk > "$RUNNER_TEMP/badging.txt"
           head -n 3 "$RUNNER_TEMP/badging.txt"
-          grep -F "versionName='3.1.21'" "$RUNNER_TEMP/badging.txt"
+          grep -F "versionName='3.1.22'" "$RUNNER_TEMP/badging.txt"
           "$APKSIGNER" verify --print-certs dist/zeno.apk > "$RUNNER_TEMP/certs.txt"
           cat "$RUNNER_TEMP/certs.txt"
           grep -Eiq 'a91f75e6' "$RUNNER_TEMP/certs.txt"
@@ -65,17 +65,17 @@ jobs:
       - name: Carica artefatto
         uses: actions/upload-artifact@v4
         with:
-          name: zeno-3.1.21-apk
+          name: zeno-3.1.22-apk
           path: dist/zeno.apk
           if-no-files-found: error
-      - name: Pubblica release v3.1.21
-        if: github.ref == 'refs/tags/v3.1.21'
+      - name: Pubblica release v3.1.22
+        if: github.ref == 'refs/tags/v3.1.22'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.21
-          name: ZENO 3.1.21
+          tag_name: v3.1.22
+          name: ZENO 3.1.22
           body: |
-            ZENO 3.1.21 — APK Android nativa.
+            ZENO 3.1.22 — APK Android nativa.
             Test unitari e assembleDebug in GitHub Actions.
             Asset release: zeno.apk, firma debug stabile verificata.
           files: dist/zeno.apk
