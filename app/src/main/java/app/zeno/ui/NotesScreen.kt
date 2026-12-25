@@ -225,9 +225,9 @@ fun NotesScreen(
                         openingStudio=true; studioMessage=""
                         runCatching{notes.saveNote(text)}
                         if(beat.playing||beat.wantPlay)beat.pause()
-                        StudioShare.openInStudio(appContext,text,beat.beatFileForShare(),beat.beatUriForShare(),beat.name){err->
+                        StudioShare.openInStudio(appContext,text,beat.beatFileForShare(),beat.beatUriForShare(),beat.name, onError={err->
                             openingStudio=false; studioMessage=err
-                        }
+                        })
                         // Successo: Studio si apre sopra; sblocca il pulsante per il ritorno.
                         scope.launch{ kotlinx.coroutines.delay(3000); openingStudio=false }
                     }
@@ -465,7 +465,7 @@ fun NotesScreen(
                         override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?) = false
                         override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
                             if (item?.itemId == 9001) {
-                                text.clear(); setSelection(0); mode?.finish(); return true
+                                setText(""); setSelection(0); mode?.finish(); return true
                             }
                             return false
                         }
