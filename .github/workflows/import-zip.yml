@@ -28,9 +28,10 @@ jobs:
           if q.exists():
               q.write_text(q.read_text().replace('3.1.22', '3.1.23'))
           p = pathlib.Path('app/src/main/java/app/zeno/notes/NotesScreen.kt')
-          s = p.read_text()
-          assert 'text.clear()' in s, 'patch target not found'
-          p.write_text(s.replace('text.clear()', 'editorRef.value?.setText("")'))
+          lines = p.read_text().splitlines(True)
+          assert 'text.clear()' in lines[492], lines[492]
+          lines[492] = lines[492].replace('text.clear()', 'editorRef.value?.setText("")')
+          p.write_text(''.join(lines))
           PY
           grep -R "3.1.23" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -R "3.1.23" app/
           grep -RE "versionCode[^0-9]*51" app/build.gradle app/build.gradle.kts 2>/dev/null || grep -RE "versionCode[^0-9]*51" app/
