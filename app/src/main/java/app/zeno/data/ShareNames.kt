@@ -1,12 +1,12 @@
 package app.zeno.data
 
-/** Nomi e scelte pure per "Apri in Studio": testabili senza Android. */
+/** Nomi e scelte pure per "Apri in Zeno REC": testabili senza Android. */
 object ShareNames {
     private val AUDIO_EXT = setOf("mp3","m4a","wav","ogg","flac","aac","opus","amr","3gp","mp4")
 
     /**
      * Nome beat sicuro con estensione audio vera (o .bin se sconosciuta:
-     * Studio decodifica dal contenuto). Mai .bin.bin, mai estensione
+     * Zeno REC decodifica dal contenuto). Mai .bin.bin, mai estensione
      * persa tagliando un nome lungo: si taglia solo il nome.
      */
     fun beatFileName(original: String): String {
@@ -33,28 +33,28 @@ object ShareNames {
     /**
      * Testo da mettere anche in EXTRA_TEXT: oltre questa soglia l'intent
      * rischia TransactionTooLargeException (limite Binder ~1 MB condiviso)
-     * e Studio non si aprirebbe affatto. Il testo completo viaggia sempre
+     * e Zeno REC non si aprirebbe affatto. Il testo completo viaggia sempre
      * come file testo.txt, quindi sopra soglia l'extra si omette.
      */
     // Soglia bassa: il testo viaggia in TRE copie nell'intent (EXTRA_TEXT,
     // extra dedicato, ClipData), ognuna ~2 byte/carattere nel parcel Binder
     // condiviso (~1 MB): a 100k caratteri si rischiava
-    // TransactionTooLargeException e Studio non si apriva affatto.
+    // TransactionTooLargeException e Zeno REC non si apriva affatto.
     fun extraTextOrNull(text: String): String? =
         if (text.isNotBlank() && text.length <= 30_000) text else null
 
     /**
      * Perche' NON inviare (null = invia). Testo vuoto = MAI invio, anche
-     * col beat: a Studio devono arrivare testo+beat insieme, un progetto
+     * col beat: a Zeno REC devono arrivare testo+beat insieme, un progetto
      * col solo beat farebbe sembrare il testo sparito. Errore chiaro in
-     * ZENO, niente invio a meta'. ([requireText] resta per compatibilita'
+     * Zeno Start, niente invio a meta'. ([requireText] resta per compatibilita'
      * dei chiamanti: il blocco vale in ogni caso.)
      */
     fun sendBlockReason(text: String, beatExpected: Boolean, requireText: Boolean): String? = when {
         text.isBlank() && beatExpected ->
-            "Questo progetto non ha testo in ZENO. Scrivi il testo prima di mandarlo a Studio: il solo beat non parte."
+            "Questo progetto non ha testo in Zeno Start. Scrivi il testo prima di mandarlo a Zeno REC: il solo beat non parte."
         text.isBlank() ->
-            "Scrivi il testo prima di mandarlo a Studio."
+            "Scrivi il testo prima di mandarlo a Zeno REC."
         else -> null
     }
 

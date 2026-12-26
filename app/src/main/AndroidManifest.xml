@@ -8,7 +8,7 @@
     <!-- Aggiornamento automatico: installazione dell'APK scaricato. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- "Apri in Studio": vedere se l'app separata è installata (Android 11+). -->
+    <!-- "Apri in Zeno REC": vedere se l'app separata è installata (Android 11+). -->
     <queries>
         <package android:name="app.zeno.studio" />
     </queries>
@@ -18,13 +18,13 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
-        android:label="ZENO"
+        android:label="Zeno Start"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="false">
 
-        <!-- exported per launcher + picker Studio. Il picker puo' essere
+        <!-- exported per launcher + picker Zeno REC. Il picker puo' essere
              aperto da chiunque, ma testo e beat partono SOLO verso il
              package esplicito app.zeno.studio (StudioShare.setPackage +
              grant URI a quel package): nessuna app puo' rubarli da qui.
@@ -51,7 +51,7 @@
             android:authorities="${applicationId}.updateprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
-        <!-- Provider per testo+beat verso Studio (sola lettura, staging dedicato). -->
+        <!-- Provider per testo+beat verso Zeno REC (sola lettura, staging dedicato). -->
         <provider
             android:name="app.zeno.data.ShareFileProvider"
             android:authorities="${applicationId}.shareprovider"

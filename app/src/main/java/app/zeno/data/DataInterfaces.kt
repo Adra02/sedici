@@ -1,7 +1,7 @@
 package app.zeno.data
 
 /**
- * Contratto tra UI ZENO e dati (blocco note, rimario, online, aggiornamenti).
+ * Contratto tra UI Zeno Start e dati (blocco note, rimario, online, aggiornamenti).
  * Vedi README-UI.md. Niente rete/disco nella UI: solo queste interfacce.
  */
 
@@ -39,7 +39,7 @@ interface NotesRepository {
 
     /**
      * Scrive subito su disco il testo in attesa (niente debounce):
-     * prima di mandare il progetto a Studio. Chiamare fuori dal main thread.
+     * prima di mandare il progetto a Zeno REC. Chiamare fuori dal main thread.
      */
     fun flush() {}
 }

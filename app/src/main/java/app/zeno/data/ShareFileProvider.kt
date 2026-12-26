@@ -12,10 +12,10 @@ import java.io.File
 import java.io.FileNotFoundException
 
 /**
- * Provider sola lettura per "Apri in Studio": serve SOLO i file preparati in
+ * Provider sola lettura per "Apri in Zeno REC": serve SOLO i file preparati in
  * filesDir/studio-share/<stamp>/ (testo.txt + copia del beat), con controllo
  * anti path-traversal sul percorso canonico. Il permesso di lettura lo dà
- * l'intent (FLAG_GRANT_READ_URI_PERMISSION + grantUriPermission a Studio).
+ * l'intent (FLAG_GRANT_READ_URI_PERMISSION + grantUriPermission a Zeno REC).
  */
 class ShareFileProvider : ContentProvider() {
     override fun onCreate(): Boolean = true

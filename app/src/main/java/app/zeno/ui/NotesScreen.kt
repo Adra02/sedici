@@ -116,8 +116,8 @@ fun NotesScreen(
     var confirmDeleteAll by remember { mutableStateOf(false) }
     var studioMessage by remember { mutableStateOf("") }
     var openingStudio by remember { mutableStateOf(false) }
-    // Invio a Studio in preparazione: uscendo dal progetto si annulla,
-    // Studio non deve aprirsi da solo dopo.
+    // Invio a Zeno REC in preparazione: uscendo dal progetto si annulla,
+    // Zeno REC non deve aprirsi da solo dopo.
     val studioCancel = remember { object { var value: (() -> Unit)? = null } }
     DisposableEffect(Unit) { onDispose { studioCancel.value?.invoke() } }
     val appContext = LocalContext.current.applicationContext
@@ -216,7 +216,7 @@ fun NotesScreen(
         if(!compact) Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp)){
             Row(verticalAlignment=Alignment.Top){
                 Text("‹",color=ZenoColors.TextPrimary,fontSize=28.sp,modifier=Modifier.semantics{role=Role.Button;contentDescription="Torna ai progetti"}.clickable{onBack()}.padding(start=4.dp,end=16.dp,top=10.dp,bottom=10.dp))
-                Text("ZENO",color=ZenoColors.TextPrimary,fontSize=24.sp,modifier=Modifier.weight(1f))
+                Text("Zeno Start",color=ZenoColors.TextPrimary,fontSize=24.sp,modifier=Modifier.weight(1f))
                 Column(horizontalAlignment=Alignment.End){
                     Text("$lineCount barre",color=ZenoColors.TextSecondary,fontSize=12.sp)
                     if(text.isNotEmpty()) Text("Cancella tutto",color=Color(0xFFFF6B6B),fontSize=12.sp,modifier=Modifier.semantics{role=Role.Button}.clickable{confirmDeleteAll=true}.padding(top=14.dp,bottom=14.dp,start=12.dp))
@@ -225,7 +225,7 @@ fun NotesScreen(
             if(update!=null){Spacer(Modifier.height(8.dp));Row(verticalAlignment=Alignment.CenterVertically){Text("Aggiornamento ${update.versionName}",color=ZenoColors.TextPrimary,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f));PillChip("Aggiorna",true,{onInstallUpdate(update)});Spacer(Modifier.width(8.dp));PillChip("Dopo",false,onDismissUpdate)}}
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment=Alignment.CenterVertically){
-                PillChip(if(openingStudio)"Apro Studio…" else "Apri in Studio",true,{
+                PillChip(if(openingStudio)"Apro Zeno REC…" else "Apri in Zeno REC",true,{
                     if(!openingStudio){
                         openingStudio=true; studioMessage=""
                         // Fotografia di adesso: il testo VERO a schermo
@@ -250,7 +250,7 @@ fun NotesScreen(
                                 appContext,snapshot,beatFile,beatUri,beatName,
                                 onError={err->openingStudio=false;studioMessage=err},
                                 onSuccess={
-                                    // Sblocco solo a Studio aperta davvero:
+                                    // Sblocco solo a Zeno REC aperta davvero:
                                     // niente timer che riabilita il pulsante
                                     // mentre un beat grande si sta copiando
                                     // (doppio tocco = doppio invio).
@@ -575,10 +575,10 @@ fun NotesScreen(
                                 val end = maxOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(start)
                                 when (item?.itemId) {
                                     1 -> if (end > start) clipboard.setPrimaryClip(
-                                        ClipData.newPlainText("ZENO", editor.text.subSequence(start, end)))
+                                        ClipData.newPlainText("Zeno Start", editor.text.subSequence(start, end)))
                                     2 -> if (end > start) {
                                         clipboard.setPrimaryClip(
-                                            ClipData.newPlainText("ZENO", editor.text.subSequence(start, end)))
+                                            ClipData.newPlainText("Zeno Start", editor.text.subSequence(start, end)))
                                         editor.text.delete(start, end)
                                     }
                                     3 -> clipboard.primaryClip?.takeIf { it.itemCount > 0 }

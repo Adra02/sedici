@@ -78,9 +78,9 @@ fun ProjectsScreen(
     ) {
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(12.dp))
-            Text("ZENO", color = ZenoColors.TextPrimary, fontSize = 24.sp)
+            Text("Zeno Start", color = ZenoColors.TextPrimary, fontSize = 24.sp)
             Text(
-                if (pickForStudio) "Scegli progetto per Studio" else "I tuoi progetti",
+                if (pickForStudio) "Scegli progetto per Zeno REC" else "I tuoi progetti",
                 color = ZenoColors.TextSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
@@ -107,7 +107,7 @@ fun ProjectsScreen(
                     when {
                         loading -> "Caricamento progetti…"
                         // Nel picker non c'e' il +: non dire di toccarlo.
-                        pickForStudio -> "Nessun progetto in ZENO. Creane uno in ZENO e riprova."
+                        pickForStudio -> "Nessun progetto in Zeno Start. Creane uno in Zeno Start e riprova."
                         else -> "Nessun progetto. Tocca + per crearne uno."
                     },
                     color = ZenoColors.TextSecondary,
@@ -174,7 +174,7 @@ fun ProjectsScreen(
                 }
             }
         }
-        // + nuovo progetto, come nelle Notes (mai in scelta per Studio).
+        // + nuovo progetto, come nelle Notes (mai in scelta per Zeno REC).
         if (!pickForStudio) Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)

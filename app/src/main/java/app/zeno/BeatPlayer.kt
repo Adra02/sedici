@@ -155,7 +155,7 @@ class BeatPlayer(private val context: Context) {
         notifyListeners()
     }
 
-    /** Copia privata del beat per "Apri in Studio" (null se non ancora copiata). */
+    /** Copia privata del beat per "Apri in Zeno REC" (null se non ancora copiata). */
     fun beatFileForShare(): File? =
         (currentFile ?: prefs.getString("localPath", null)?.let { File(it) })
             ?.takeIf { it.isFile && it.length() > 0 }
@@ -242,7 +242,7 @@ class BeatPlayer(private val context: Context) {
             main.post {
                 // Beat sostituito mentre questa copia finiva: la copia
                 // vecchia non deve diventare il beat del progetto (uri
-                // salvato diverso = beat nuovo), altrimenti a Studio
+                // salvato diverso = beat nuovo), altrimenti a Zeno REC
                 // partirebbe il beat sbagliato.
                 if (projPrefs.getString("uri", null) != uri.toString()) {
                     runCatching { copied.delete() }; return@post

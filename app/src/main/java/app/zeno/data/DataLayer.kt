@@ -130,7 +130,7 @@ class FileNotesRepository(context: Context, projectId: String, private val onSav
 
 
 /**
- * Progetti ZENO come le Notes del telefono: ogni progetto ha testo suo
+ * Progetti Zeno Start come le Notes del telefono: ogni progetto ha testo suo
  * (cartella sua) e beat suo (preferenze "zeno-beat-<id>" + cartella
  * beat/<id>, gestiti da BeatPlayer). Indice semplice id+data in
  * zeno-data/projects.tsv; titolo/anteprima dalla prima riga del testo,

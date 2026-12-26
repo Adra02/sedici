@@ -12,7 +12,7 @@ import app.zeno.data.createZenoData
 import app.zeno.ui.ZenoApp
 class MainActivity:ComponentActivity(){
  private lateinit var beat:BeatPlayer; private lateinit var data:ZenoData
- // Picker per Studio o lista normale: puo' cambiare se l'intent arriva
+ // Picker per Zeno REC o lista normale: puo' cambiare se l'intent arriva
  // a un'istanza gia' aperta (singleTop, onNewIntent).
  private var pickForStudio by mutableStateOf(false)
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState)
@@ -21,8 +21,8 @@ class MainActivity:ComponentActivity(){
   data=retainedData?:createZenoData(applicationContext).also{retainedData=it}
   pickForStudio=intent?.action==PICK_ACTION
   setContent{ZenoApp(beat,data,pickForStudio=pickForStudio,onPicked={
-   // Se Studio ha lanciato per risultato, dillo; poi chiudi il picker
-   // e si torna a Studio (il progetto viaggia con l'intent di invio).
+   // Se Zeno REC ha lanciato per risultato, dillo; poi chiudi il picker
+   // e si torna a Zeno REC (il progetto viaggia con l'intent di invio).
    setResult(Activity.RESULT_OK);finish()
   })}
  }
@@ -42,8 +42,8 @@ class MainActivity:ComponentActivity(){
  }
  override fun onDestroy(){
   activityCount--
-  // Beat e dati sono condivisi tra istanze (es. ZENO gia' aperta sotto
-  // il picker lanciato da Studio): liberali solo quando chiude l'ultima,
+  // Beat e dati sono condivisi tra istanze (es. Zeno Start gia' aperta sotto
+  // il picker lanciato da Zeno REC): liberali solo quando chiude l'ultima,
   // altrimenti il picker che finisce ucciderebbe il beat dell'altra.
   if(isFinishing&&activityCount<=0){retainedBeat?.release();retainedBeat=null;retainedData=null}
   super.onDestroy()

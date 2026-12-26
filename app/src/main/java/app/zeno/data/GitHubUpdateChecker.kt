@@ -14,7 +14,7 @@ import java.net.URL
 import java.security.MessageDigest
 
 /**
- * Aggiornamento automatico ZENO da GitHub Releases (Adra02/sedici),
+ * Aggiornamento automatico Zeno Start da GitHub Releases (Adra02/sedici),
  * stessa logica di `sedici/src/update.ts`:
  *
  *  - [check] legge /releases/latest, ignora draft/prerelease e tag non
@@ -289,18 +289,18 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
         val flags = if (Build.VERSION.SDK_INT >= 28)
             PackageManager.GET_SIGNING_CERTIFICATES else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
         val archive = pm.getPackageArchiveInfo(apk.absolutePath, flags)
-            ?: throw UpdateException("package_mismatch", "Il file scaricato non è ZENO: non lo installo.")
+            ?: throw UpdateException("package_mismatch", "Il file scaricato non è Zeno Start: non lo installo.")
         if (archive.packageName != appContext.packageName)
-            throw UpdateException("package_mismatch", "Il file scaricato non è ZENO: non lo installo.")
+            throw UpdateException("package_mismatch", "Il file scaricato non è Zeno Start: non lo installo.")
         val archiveCode = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode
             else @Suppress("DEPRECATION") archive.versionCode.toLong()
         if (archiveCode <= currentVersion().second)
             throw UpdateException("not_newer",
-                "Il file scaricato non è più nuovo di ZENO installato: non serve installarlo.")
+                "Il file scaricato non è più nuovo di Zeno Start installato: non serve installarlo.")
         val installed = pm.getPackageInfo(appContext.packageName, flags)
         if (signaturesOf(archive) != signaturesOf(installed) || signaturesOf(archive).isEmpty())
             throw UpdateException("signature_mismatch",
-                "Questo aggiornamento non ha la stessa firma di ZENO installato: per sicurezza non lo installo. Progetti e dati restano come sono.")
+                "Questo aggiornamento non ha la stessa firma di Zeno Start installato: per sicurezza non lo installo. Progetti e dati restano come sono.")
     }
 
     private fun signaturesOf(info: android.content.pm.PackageInfo): Set<String> {
@@ -319,7 +319,7 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
     /**
      * Apre l'installer Android per [apk] (già verificato da [download]).
      * Se manca il permesso "installa app sconosciute" apre la schermata
-     * impostazioni di ZENO e ritorna NEEDS_PERMISSION: dopo il consenso,
+     * impostazioni di Zeno Start e ritorna NEEDS_PERMISSION: dopo il consenso,
      * richiamare [install].
      */
     fun install(apk: File): InstallResult {

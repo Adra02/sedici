@@ -36,8 +36,8 @@ import kotlinx.coroutines.withContext
   var update by remember{mutableStateOf<UpdateInfo?>(null)}
   var pickMessage by remember{mutableStateOf("")}
   var picking by remember{mutableStateOf(false)}
-  // Invio a Studio in preparazione: se si esce dal picker (indietro)
-  // prima che finisca, Studio non deve aprirsi da solo dopo.
+  // Invio a Zeno REC in preparazione: se si esce dal picker (indietro)
+  // prima che finisca, Zeno REC non deve aprirsi da solo dopo.
   val pickCancel=remember{object{var value:(() -> Unit)?=null}}
   DisposableEffect(Unit){onDispose{pickCancel.value?.invoke()}}
   // Nel picker niente controllo aggiornamenti: solo scegliere il progetto.
@@ -61,10 +61,10 @@ import kotlinx.coroutines.withContext
    openId=null;refresh()
   }
   fun openProject(id:String){beat.switchProject(id);openId=id}
-  // Picker lanciato da Studio su ZENO gia' aperta (singleTop): chiudi il
+  // Picker lanciato da Zeno REC su Zeno Start gia' aperta (singleTop): chiudi il
   // progetto aperto (flush vero) e mostra la lista aggiornata, altrimenti
   // il picker non comparirebbe. Uscendo dal picker, annulla un invio in
-  // preparazione: Studio non deve aprirsi dopo.
+  // preparazione: Zeno REC non deve aprirsi dopo.
   LaunchedEffect(pickForStudio){
    if(pickForStudio){if(openId!=null)closeProject() else refresh()}
    else{pickCancel.value?.invoke();pickCancel.value=null;picking=false;pickMessage="";refresh()}
@@ -92,7 +92,7 @@ import kotlinx.coroutines.withContext
      onError={err->picking=false;pickMessage=err},
      onSuccess={
       // Pausa solo quando Studio si apre davvero: se manca o il beat
-      // e' illeggibile, il beat di ZENO non si ferma per niente.
+      // e' illeggibile, il beat di Zeno Start non si ferma per niente.
       if(beat.playing||beat.wantPlay)beat.pause()
       onPicked()
      },requireText=true)

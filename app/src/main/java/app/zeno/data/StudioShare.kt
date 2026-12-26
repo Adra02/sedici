@@ -11,14 +11,14 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * "Apri in Studio": prepara testo.txt + copia del beat in
+ * "Apri in Zeno REC": prepara testo.txt + copia del beat in
  * filesDir/studio-share/<stamp>/ e li manda con ACTION_SEND_MULTIPLE
  * all'app separata (package app.zeno.studio, esplicito: nessun'altra app
  * puo' ricevere testo e beat), che crea il progetto da sola.
- * Nessun account, nessuna rete. Se Studio manca o e' vecchia: errore
+ * Nessun account, nessuna rete. Se Zeno REC manca o e' vecchia: errore
  * chiaro, niente chooser a vuoto. Preparazione fuori dal main thread;
  * callback sempre sul main thread. Ritorna una funzione di annullo:
- * se l'utente torna indietro mentre si prepara, Studio NON si apre.
+ * se l'utente torna indietro mentre si prepara, Zeno REC NON si apre.
  */
 object StudioShare {
     const val STUDIO_PACKAGE = "app.zeno.studio"
@@ -59,7 +59,7 @@ object StudioShare {
             return { cancelled.set(true) }
         }
         if (!isStudioInstalled(app)) {
-            main.post { if (!cancelled.get()) onError("Studio non è installata o è da aggiornare.") }
+            main.post { if (!cancelled.get()) onError("Zeno REC non è installata o è da aggiornare.") }
             return { cancelled.set(true) }
         }
         Thread {
@@ -87,7 +87,7 @@ object StudioShare {
                     val written = runCatching { txt.readText(Charsets.UTF_8) }.getOrNull()
                     if (written != text || txt.length() <= 0)
                         throw ShareException(
-                            "Non riesco a preparare il testo per Studio. Riprova.")
+                            "Non riesco a preparare il testo per Zeno REC. Riprova.")
                     uris += ShareFileProvider.uriFor(app, stamp, txt)
                 }
                 var hasBeat = false
@@ -99,7 +99,7 @@ object StudioShare {
                         var copied = false
                         if (beatFile != null && beatFile.isFile && beatFile.length() > 0) {
                             if (beatFile.length() > MAX_BEAT_BYTES)
-                                throw ShareException("Beat troppo grande per Studio.")
+                                throw ShareException("Beat troppo grande per Zeno REC.")
                             copied = runCatching {
                                 beatFile.copyTo(beatDest, overwrite = true)
                                 beatDest.length() == beatFile.length()
@@ -110,37 +110,37 @@ object StudioShare {
                             if (beatUri != null) {
                                 if (!copyUri(app, beatUri, beatDest))
                                     throw ShareException(
-                                        "Non riesco a leggere il beat. Aprilo in ZENO e rimettilo.")
+                                        "Non riesco a leggere il beat. Aprilo in Zeno Start e rimettilo.")
                             } else if (beatFile == null) throw ShareException(
-                                "Il beat di questo progetto non si trova più. Rimettilo in ZENO.")
+                                "Il beat di questo progetto non si trova più. Rimettilo in Zeno Start.")
                             else throw ShareException(
-                                "Non riesco a leggere il beat. Aprilo in ZENO e rimettilo.")
+                                "Non riesco a leggere il beat. Aprilo in Zeno Start e rimettilo.")
                         }
                     } catch (e: ShareException) {
                         runCatching { beatDest.delete() }; throw e
                     } catch (e: Exception) {
                         runCatching { beatDest.delete() }
                         throw ShareException(
-                            "Non riesco a leggere il beat. Aprilo in ZENO e rimettilo.")
+                            "Non riesco a leggere il beat. Aprilo in Zeno Start e rimettilo.")
                     }
                     if (!beatDest.isFile || beatDest.length() <= 0) {
                         runCatching { beatDest.delete() }
                         throw ShareException(
-                            "Il beat di questo progetto è vuoto. Rimettilo in ZENO.")
+                            "Il beat di questo progetto è vuoto. Rimettilo in Zeno Start.")
                     }
                     hasBeat = true
                     uris += ShareFileProvider.uriFor(app, stamp, beatDest)
                 }
-                if (uris.isEmpty()) throw ShareException("Niente da mandare a Studio.")
+                if (uris.isEmpty()) throw ShareException("Niente da mandare a Zeno REC.")
                 Triple(uris, text.isNotBlank(), hasBeat)
             }
             main.post {
                 if (cancelled.get()) return@post
                 result.onSuccess { (uris, hasText, hasBeat) ->
                     runCatching {
-                        // Permesso di lettura esplicito SOLO a Studio, su
+                        // Permesso di lettura esplicito SOLO a Zeno REC, su
                         // ogni URI: resta valido anche dopo che il picker
-                        // si chiude e per l'import asincrono di Studio.
+                        // si chiude e per l'import asincrono di Zeno REC.
                         uris.forEach {
                             app.grantUriPermission(STUDIO_PACKAGE, it,
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -148,7 +148,7 @@ object StudioShare {
                         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                             type = ShareNames.mimeFor(hasText, hasBeat)
                             // Componente esplicita: consegna diretta alla
-                            // MainActivity di Studio, senza dipendere dal
+                            // MainActivity di Zeno REC, senza dipendere dal
                             // matching dei suoi intent-filter/MIME.
                             setClassName(STUDIO_PACKAGE, "$STUDIO_PACKAGE.MainActivity")
                             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
@@ -158,7 +158,7 @@ object StudioShare {
                             val extraText = ShareNames.extraTextOrNull(text)
                             extraText?.let {
                                 putExtra(Intent.EXTRA_TEXT, it)
-                                // Canale dedicato ZENO->Studio: se un
+                                // Canale dedicato Zeno Start->Zeno REC: se un
                                 // telefono filtra EXTRA_TEXT/ClipData,
                                 // il testo arriva comunque da qui.
                                 putExtra("app.zeno.extra.TESTO", it)
@@ -167,8 +167,8 @@ object StudioShare {
                                 Intent.FLAG_ACTIVITY_NEW_TASK)
                             // Terzo canale per il testo (oltre a EXTRA_TEXT
                             // e testo.txt): anche come item testuale della
-                            // ClipData, che Studio legge come riserva.
-                            clipData = ClipData.newUri(app.contentResolver, "Progetto ZENO", uris[0])
+                            // ClipData, che Zeno REC legge come riserva.
+                            clipData = ClipData.newUri(app.contentResolver, "Progetto Zeno Start", uris[0])
                                 .apply {
                                     uris.drop(1).forEach { addItem(ClipData.Item(it)) }
                                     extraText?.let { addItem(ClipData.Item(it)) }
@@ -177,8 +177,8 @@ object StudioShare {
                         app.startActivity(intent); onSuccess()
                     }.onFailure {
                         onError(if (it is ActivityNotFoundException || it is SecurityException)
-                            "Studio non è installata o è da aggiornare."
-                        else "Non riesco ad aprire Studio. Riprova.")
+                            "Zeno REC non è installata o è da aggiornare."
+                        else "Non riesco ad aprire Zeno REC. Riprova.")
                     }
                 }.onFailure {
                     onError((it as? ShareException)?.message
@@ -199,7 +199,7 @@ object StudioShare {
                     val r = ins.read(buf); if (r < 0) break
                     total += r
                     if (total > MAX_BEAT_BYTES)
-                        throw ShareException("Beat troppo grande per Studio.")
+                        throw ShareException("Beat troppo grande per Zeno REC.")
                     out.write(buf, 0, r)
                 }
             }
