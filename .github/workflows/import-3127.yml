@@ -1,0 +1,70 @@
+name: Import Zeno Start 3.1.27
+
+"on":
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-3127.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Sostituisci repository con ZIP 3.1.27 e crea tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f zeno-notes-3.1.27-repository.zip
+          if git rev-parse -q --verify refs/tags/v3.1.27 >/dev/null; then
+            echo "Tag v3.1.27 gia esistente" >&2
+            exit 1
+          fi
+          cp .github/workflows/android.yml /tmp/android-existing.yml
+          rm -rf /tmp/zeno-src
+          mkdir -p /tmp/zeno-src
+          unzip -q zeno-notes-3.1.27-repository.zip -d /tmp/zeno-src
+          test -f /tmp/zeno-src/app/build.gradle.kts
+          grep -Eq 'versionCode[[:space:]]*=[[:space:]]*55' /tmp/zeno-src/app/build.gradle.kts
+          grep -Eq 'versionName[[:space:]]*=[[:space:]]*"3\.1\.27"' /tmp/zeno-src/app/build.gradle.kts
+          grep -Rq 'Zeno Start' /tmp/zeno-src/app/src/main
+          test -f /tmp/zeno-src/ci/debug.keystore
+          cmp ci/debug.keystore /tmp/zeno-src/ci/debug.keystore
+          rsync -a --delete --exclude='.git/' --exclude='zeno-notes-3.1.27-repository.zip' /tmp/zeno-src/ ./
+          rm -rf __MACOSX
+          find . -path ./.git -prune -o -name '.DS_Store' -type f -exec rm -f {} +
+          if [ ! -f .github/workflows/android.yml ]; then
+            mkdir -p .github/workflows
+            cp /tmp/android-existing.yml .github/workflows/android.yml
+          fi
+          sed -i \
+            -e 's/3\.1\.26/3.1.27/g' \
+            -e 's/versionCode = 54/versionCode = 55/g' \
+            -e "s/versionCode='54'/versionCode='55'/g" \
+            -e "s/application-label:'ZENO'/application-label:'Zeno Start'/g" \
+            -e 's/ZENO 3\.1\.27/Zeno Start 3.1.27/g' \
+            .github/workflows/android.yml
+          grep -Fq "tags: ['v3.1.27']" .github/workflows/android.yml
+          grep -Fq 'zeno-notes-3.1.27-repository.zip' .github/workflows/android.yml
+          grep -Fq 'versionCode = 55' .github/workflows/android.yml
+          grep -Fq "versionCode='55'" .github/workflows/android.yml
+          grep -Fq "application-label:'Zeno Start'" .github/workflows/android.yml
+          grep -Fq 'name: Zeno Start 3.1.27' .github/workflows/android.yml
+          cmp ci/debug.keystore /tmp/zeno-src/ci/debug.keystore
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then
+            echo 'Nessuna modifica da committare' >&2
+            exit 1
+          fi
+          git commit -m 'Pubblica Zeno Start 3.1.27'
+          git push origin HEAD:main
+          git tag -a v3.1.27 -m 'Zeno Start 3.1.27'
+          git push origin v3.1.27
