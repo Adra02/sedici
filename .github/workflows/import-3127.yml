@@ -19,29 +19,48 @@ jobs:
       - name: Sostituisci repository con ZIP 3.1.27 e crea tag
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           test -f zeno-notes-3.1.27-repository.zip
           if git rev-parse -q --verify refs/tags/v3.1.27 >/dev/null; then
             echo "Tag v3.1.27 gia esistente" >&2
             exit 1
           fi
           cp .github/workflows/android.yml /tmp/android-existing.yml
+          cp ci/debug.keystore /tmp/debug-existing.keystore
+          unzip -l zeno-notes-3.1.27-repository.zip | head -n 120
           rm -rf /tmp/zeno-src
           mkdir -p /tmp/zeno-src
           unzip -q zeno-notes-3.1.27-repository.zip -d /tmp/zeno-src
-          test -f /tmp/zeno-src/app/build.gradle.kts
-          grep -Eq 'versionCode[[:space:]]*=[[:space:]]*55' /tmp/zeno-src/app/build.gradle.kts
-          grep -Eq 'versionName[[:space:]]*=[[:space:]]*"3\.1\.27"' /tmp/zeno-src/app/build.gradle.kts
-          grep -Rq 'Zeno Start' /tmp/zeno-src/app/src/main
-          test -f /tmp/zeno-src/ci/debug.keystore
-          cmp ci/debug.keystore /tmp/zeno-src/ci/debug.keystore
-          rsync -a --delete --exclude='.git/' --exclude='zeno-notes-3.1.27-repository.zip' /tmp/zeno-src/ ./
+          find /tmp/zeno-src -maxdepth 3 -print | sort | head -n 200
+          SRC=/tmp/zeno-src
+          if [ ! -f "$SRC/app/build.gradle.kts" ]; then
+            CANDIDATE=$(find /tmp/zeno-src -mindepth 2 -maxdepth 2 -type d -name app | head -n 1)
+            echo "CANDIDATE=$CANDIDATE"
+            test -n "$CANDIDATE"
+            SRC=$(dirname "$CANDIDATE")
+          fi
+          echo "SRC=$SRC"
+          grep -nE 'versionCode|versionName|applicationId' "$SRC/app/build.gradle.kts" || true
+          grep -Rn 'Zeno Start' "$SRC/app/src/main" || true
+          sha256sum ci/debug.keystore "$SRC/ci/debug.keystore" || true
+          grep -Eq 'versionCode[[:space:]]*=[[:space:]]*55' "$SRC/app/build.gradle.kts"
+          grep -Eq "versionName[[:space:]]*=[[:space:]]*[\"']3\\.1\\.27[\"']" "$SRC/app/build.gradle.kts"
+          grep -Rq 'Zeno Start' "$SRC/app/src/main"
+          if [ -f "$SRC/ci/debug.keystore" ]; then
+            cmp ci/debug.keystore "$SRC/ci/debug.keystore"
+          fi
+          rsync -a --delete --exclude='.git/' --exclude='zeno-notes-3.1.27-repository.zip' "$SRC/" ./
           rm -rf __MACOSX
           find . -path ./.git -prune -o -name '.DS_Store' -type f -exec rm -f {} +
           if [ ! -f .github/workflows/android.yml ]; then
             mkdir -p .github/workflows
             cp /tmp/android-existing.yml .github/workflows/android.yml
           fi
+          if [ ! -f ci/debug.keystore ]; then
+            mkdir -p ci
+            cp /tmp/debug-existing.keystore ci/debug.keystore
+          fi
+          cmp ci/debug.keystore /tmp/debug-existing.keystore
           sed -i \
             -e 's/3\.1\.26/3.1.27/g' \
             -e 's/versionCode = 54/versionCode = 55/g' \
@@ -55,7 +74,6 @@ jobs:
           grep -Fq "versionCode='55'" .github/workflows/android.yml
           grep -Fq "application-label:'Zeno Start'" .github/workflows/android.yml
           grep -Fq 'name: Zeno Start 3.1.27' .github/workflows/android.yml
-          cmp ci/debug.keystore /tmp/zeno-src/ci/debug.keystore
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
