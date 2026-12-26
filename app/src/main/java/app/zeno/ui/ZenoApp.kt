@@ -27,6 +27,7 @@ import zeno.cloud.SupabaseAuth
 import zeno.cloud.SupabaseProjectSync
 import zeno.cloud.SyncIdentityStore
 import zeno.cloud.AccountSyncDialog
+import zeno.cloud.GoogleAccountGate
 import app.zeno.cloud.StartProjectSyncPort
 import app.zeno.data.FileProjectsRepository
 import app.zeno.data.ZenoProject
@@ -44,8 +45,25 @@ import kotlinx.coroutines.withContext
 ){
  ZenoTheme{
   val context=LocalContext.current.applicationContext
-  val scope=rememberCoroutineScope()
   val cloudSync=remember{SupabaseProjectSync(context,accountAuth,StartProjectSyncPort(context,data.projects as FileProjectsRepository),"start")}
+  GoogleAccountGate(accountAuth,cloudSync,"Zeno Start",authRevision){_,onLoggedOut,_->
+   ZenoAuthenticatedApp(beat,data,modifier,pickForStudio,onPicked,accountAuth,authRevision,cloudSync){
+    beat.pause();onLoggedOut()
+   }
+  }
+ }
+}
+
+@Composable private fun ZenoAuthenticatedApp(
+ beat:BeatPlayer,data:ZenoData,modifier:Modifier=Modifier,
+ pickForStudio:Boolean=false,onPicked:()->Unit={},
+ accountAuth:SupabaseAuth,
+ authRevision:Int=0,
+ cloudSync:SupabaseProjectSync,
+ onLoggedOut:()->Unit,
+){
+  val context=LocalContext.current.applicationContext
+  val scope=rememberCoroutineScope()
   var showAccount by remember{mutableStateOf(false)}
   var update by remember{mutableStateOf<UpdateInfo?>(null)}
   var pickMessage by remember{mutableStateOf("")}
@@ -135,7 +153,7 @@ import kotlinx.coroutines.withContext
         Text(if(accountAuth.currentSession()==null)"Account · Sync" else "Account · connesso",color=ZenoColors.TextPrimary)
        }
       }
-      if(showAccount) AccountSyncDialog(accountAuth,cloudSync,onDismiss={showAccount=false;refresh()},refreshKey=authRevision)
+      if(showAccount) AccountSyncDialog(accountAuth,cloudSync,onDismiss={showAccount=false;refresh()},refreshKey=authRevision,onLoggedOut={showAccount=false;openId=null;projects=emptyList();projectsLoaded=false;onLoggedOut()})
      }
      Box(Modifier.weight(1f)){
       ProjectsScreen(projects,update,
@@ -162,4 +180,3 @@ import kotlinx.coroutines.withContext
    }
   }
  }
-}
