@@ -89,7 +89,7 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
     override fun acknowledgeTombstone(userId: String, syncId: String) = identities.acknowledgeTombstone(userId, syncId)
 
     override fun preserveConflict(userId: String, project: SyncProject, remoteRevision: Long) {
-        val destDir = File(app.noBackupFilesDir, "zeno-sync/conflicts/$syncIdSafe(project.syncId)").apply { mkdirs() }
+        val destDir = File(app.noBackupFilesDir, "zeno-sync/conflicts/${syncIdSafe(project.syncId)}").apply { mkdirs() }
         val dest = File(destDir, "start-r$remoteRevision-${System.currentTimeMillis()}.zip")
         runCatching { project.snapshotFile.copyTo(dest, overwrite = false) }
     }
