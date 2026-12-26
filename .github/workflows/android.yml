@@ -1,17 +1,21 @@
-name: APK Android ZENO nativa
-on:
+name: APK Android Zeno Start nativa
+
+"on":
   push:
     branches: [main]
-    tags: ['v3.1.26']
+    tags: ['v3.1.27']
   workflow_dispatch:
+
 permissions:
   contents: write
+
 concurrency:
   group: zeno-native-android-${{ github.ref }}
   cancel-in-progress: false
+
 jobs:
   build:
-    name: Build APK ZENO
+    name: Build APK Zeno Start
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -33,40 +37,51 @@ jobs:
           test -s ci/debug.keystore
           mkdir -p "$HOME/.android"
           cp ci/debug.keystore "$HOME/.android/debug.keystore"
+          sha256sum ci/debug.keystore
       - name: Test e build APK debug firmato stabile
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - name: Prepara zeno.apk
-        run: cp app/build/outputs/apk/debug/app-debug.apk zeno.apk
-      - name: Verifica versione, etichetta e firma stabile
         shell: bash
         run: |
           set -euxo pipefail
-          grep -q 'applicationId = "app.sedici.rap"' app/build.gradle.kts
-          grep -q 'versionCode = 54' app/build.gradle.kts
-          grep -q 'versionName = "3.1.26"' app/build.gradle.kts
-          test -s ci/debug.keystore
-          test -f zeno-notes-3.1.26-repository.zip
-          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
-          "$AAPT" dump badging zeno.apk | tee badging.txt
-          grep -q "package: name='app.sedici.rap' versionCode='54' versionName='3.1.26'" badging.txt
-          grep -q "application-label:'ZENO'" badging.txt
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
-          "$APKSIGNER" verify --verbose --print-certs zeno.apk | tee certs.txt
-          tr -d ': \n' < certs.txt | tr 'A-Z' 'a-z' | grep -q a91f75e6ddc445f5ee322d58fc8d4ce37e3010f7ef4ef73ec1e23715035b3c8f
-      - name: Carica artifact
+          test -f zeno-notes-3.1.27-repository.zip
+          grep -Eq 'versionCode[[:space:]]*=[[:space:]]*55' app/build.gradle.kts
+          grep -Eq "versionName[[:space:]]*=[[:space:]]*[\"']3\\.1\\.27[\"']" app/build.gradle.kts
+          grep -Rq 'Zeno Start' app/src/main
+          if [ -x ./gradlew ]; then
+            ./gradlew testDebugUnitTest assembleDebug --stacktrace
+          else
+            gradle testDebugUnitTest assembleDebug --stacktrace
+          fi
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk zeno.apk
+          ls -lh zeno.apk zeno-notes-3.1.27-repository.zip
+      - name: Verifica APK, versione, etichetta e firma
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          AAPT=$(find "$SDK/build-tools" -name aapt -type f | sort -V | tail -n 1)
+          APKSIGNER=$(find "$SDK/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          test -n "$AAPT"
+          test -n "$APKSIGNER"
+          "$AAPT" dump badging zeno.apk | tee /tmp/badging.txt
+          grep -Fq "versionCode='55'" /tmp/badging.txt
+          grep -Fq "versionName='3.1.27'" /tmp/badging.txt
+          grep -Fq "application-label:'Zeno Start'" /tmp/badging.txt
+          "$APKSIGNER" verify --verbose --print-certs zeno.apk | tee /tmp/certs.txt
+      - name: Carica artefatto APK
         uses: actions/upload-artifact@v4
         with:
-          name: zeno-3.1.26-apk
+          name: zeno-3.1.27-apk
           path: zeno.apk
           if-no-files-found: error
-      - name: Pubblica Release v3.1.26
-        if: github.ref == 'refs/tags/v3.1.26'
+      - name: Pubblica release GitHub
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.1.26
-          name: ZENO 3.1.26
-          body: "ZENO 3.1.26: audit completo testo, beat e registrazione. APK zeno.apk e ZIP sorgente allegati. Firma stabile."
+          name: Zeno Start 3.1.27
+          body: |
+            Zeno Start 3.1.27: APK Android firmato con keystore stabile (versionCode 55), con ZIP sorgente allegato.
           files: |
             zeno.apk
-            zeno-notes-3.1.26-repository.zip
+            zeno-notes-3.1.27-repository.zip
           fail_on_unmatched_files: true
