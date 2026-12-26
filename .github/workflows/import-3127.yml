@@ -27,22 +27,16 @@ jobs:
           fi
           cp .github/workflows/android.yml /tmp/android-existing.yml
           cp ci/debug.keystore /tmp/debug-existing.keystore
-          unzip -l zeno-notes-3.1.27-repository.zip | head -n 120
           rm -rf /tmp/zeno-src
           mkdir -p /tmp/zeno-src
           unzip -q zeno-notes-3.1.27-repository.zip -d /tmp/zeno-src
-          find /tmp/zeno-src -maxdepth 3 -print | sort | head -n 200
           SRC=/tmp/zeno-src
           if [ ! -f "$SRC/app/build.gradle.kts" ]; then
             CANDIDATE=$(find /tmp/zeno-src -mindepth 2 -maxdepth 2 -type d -name app | head -n 1)
-            echo "CANDIDATE=$CANDIDATE"
             test -n "$CANDIDATE"
             SRC=$(dirname "$CANDIDATE")
           fi
-          echo "SRC=$SRC"
-          grep -nE 'versionCode|versionName|applicationId' "$SRC/app/build.gradle.kts" || true
-          grep -Rn 'Zeno Start' "$SRC/app/src/main" || true
-          sha256sum ci/debug.keystore "$SRC/ci/debug.keystore" || true
+          grep -nE 'versionCode|versionName' "$SRC/app/build.gradle.kts"
           grep -Eq 'versionCode[[:space:]]*=[[:space:]]*55' "$SRC/app/build.gradle.kts"
           grep -Eq "versionName[[:space:]]*=[[:space:]]*[\"']3\\.1\\.27[\"']" "$SRC/app/build.gradle.kts"
           grep -Rq 'Zeno Start' "$SRC/app/src/main"
@@ -52,14 +46,9 @@ jobs:
           rsync -a --delete --exclude='.git/' --exclude='zeno-notes-3.1.27-repository.zip' "$SRC/" ./
           rm -rf __MACOSX
           find . -path ./.git -prune -o -name '.DS_Store' -type f -exec rm -f {} +
-          if [ ! -f .github/workflows/android.yml ]; then
-            mkdir -p .github/workflows
-            cp /tmp/android-existing.yml .github/workflows/android.yml
-          fi
-          if [ ! -f ci/debug.keystore ]; then
-            mkdir -p ci
-            cp /tmp/debug-existing.keystore ci/debug.keystore
-          fi
+          mkdir -p .github/workflows ci
+          cp /tmp/android-existing.yml .github/workflows/android.yml
+          cp /tmp/debug-existing.keystore ci/debug.keystore
           cmp ci/debug.keystore /tmp/debug-existing.keystore
           sed -i \
             -e 's/3\.1\.26/3.1.27/g' \
@@ -68,6 +57,7 @@ jobs:
             -e "s/application-label:'ZENO'/application-label:'Zeno Start'/g" \
             -e 's/ZENO 3\.1\.27/Zeno Start 3.1.27/g' \
             .github/workflows/android.yml
+          cat .github/workflows/android.yml
           grep -Fq "tags: ['v3.1.27']" .github/workflows/android.yml
           grep -Fq 'zeno-notes-3.1.27-repository.zip' .github/workflows/android.yml
           grep -Fq 'versionCode = 55' .github/workflows/android.yml
