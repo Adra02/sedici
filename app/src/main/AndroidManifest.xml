@@ -39,6 +39,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Supabase OAuth PKCE return; provider tokens remain encrypted locally. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="app.sedici.rap" android:host="auth-callback" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="app.zeno.action.SCEGLI_PROGETTO_PER_STUDIO" />
                 <category android:name="android.intent.category.DEFAULT" />

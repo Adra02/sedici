@@ -235,10 +235,15 @@ class FileProjectsRepository(context: Context) : ProjectsRepository {
     }
 
     override fun listProjects(): List<ZenoProject> {
+        val userId = runCatching {
+            zeno.cloud.SupabaseAuth(appContext, "app.sedici.rap://auth-callback").currentSession()?.userId
+        }.getOrNull()
+        val identities = zeno.cloud.SyncIdentityStore(appContext)
         val ids: List<Pair<String, Long>>
         synchronized(lock) {
             writeIndexLocked()
-            ids = index.entries.map { it.key to it.value }.sortedByDescending { it.second }
+            ids = index.entries.filter { (id, _) -> identities.isVisibleTo(userId, id) }
+                .map { it.key to it.value }.sortedByDescending { it.second }
         }
         return ids.map { (id, updated) ->
             val repo = notesFor(id)
@@ -267,7 +272,24 @@ class FileProjectsRepository(context: Context) : ProjectsRepository {
         id
     }
 
+    /** Create a project folder with an externally assigned, path-safe local ID (used by cloud import). */
+    fun ensureProject(id: String) = synchronized(lock) {
+        require(id.length in 1..80 && id.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' } && id != "." && id != "..")
+        if (id !in index) {
+            File(projectsDir, id).apply { mkdirs() }
+            index[id] = System.currentTimeMillis()
+            writeIndexLocked()
+        }
+    }
+
+    /** Update the normal project index after a sync import. */
+    fun touchForSync(id: String) = touch(id)
+
     override fun deleteProject(id: String) {
+        runCatching {
+            val userId = zeno.cloud.SupabaseAuth(appContext, "app.sedici.rap://auth-callback").currentSession()?.userId
+            if (userId != null) zeno.cloud.SyncIdentityStore(appContext).markDeleted(userId, id)
+        }
         synchronized(lock) {
             repos.remove(id)?.flush()
             index.remove(id)

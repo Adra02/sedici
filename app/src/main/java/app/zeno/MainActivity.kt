@@ -10,24 +10,45 @@ import androidx.compose.runtime.setValue
 import app.zeno.data.ZenoData
 import app.zeno.data.createZenoData
 import app.zeno.ui.ZenoApp
+import zeno.cloud.SupabaseAuth
+import zeno.cloud.SyncScheduling
+import app.zeno.cloud.StartSyncWorker
 class MainActivity:ComponentActivity(){
  private lateinit var beat:BeatPlayer; private lateinit var data:ZenoData
  // Picker per Zeno REC o lista normale: puo' cambiare se l'intent arriva
  // a un'istanza gia' aperta (singleTop, onNewIntent).
  private var pickForStudio by mutableStateOf(false)
+ private lateinit var accountAuth: SupabaseAuth
+ private val authRevision = mutableStateOf(0)
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState)
   activityCount++
   beat=retainedBeat?:BeatPlayer(applicationContext).also{retainedBeat=it}
   data=retainedData?:createZenoData(applicationContext).also{retainedData=it}
+  accountAuth=SupabaseAuth(applicationContext,"app.sedici.rap://auth-callback")
+  SyncScheduling.periodic(this,StartSyncWorker::class.java,"zeno-start-sync-periodic")
+  handleOAuthCallback(intent)
   pickForStudio=intent?.action==PICK_ACTION
-  setContent{ZenoApp(beat,data,pickForStudio=pickForStudio,onPicked={
+  setContent{ZenoApp(beat,data,pickForStudio=pickForStudio,accountAuth=accountAuth,authRevision=authRevision.value,onPicked={
    // Se Zeno REC ha lanciato per risultato, dillo; poi chiudi il picker
    // e si torna a Zeno REC (il progetto viaggia con l'intent di invio).
    setResult(Activity.RESULT_OK);finish()
   })}
  }
  override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent)
+  handleOAuthCallback(intent)
   pickForStudio=intent.action==PICK_ACTION
+ }
+ private fun handleOAuthCallback(intent:Intent?){
+  val uri=intent?.data?:return
+  if(uri.scheme!="app.sedici.rap"||uri.host!="auth-callback")return
+  Thread{
+   val result=runCatching{accountAuth.finishOAuth(intent)}
+   runOnUiThread{
+    authRevision.value++
+    result.onSuccess{session->if(session!=null){SyncScheduling.now(this,StartSyncWorker::class.java,"zeno-start-sync-now");android.widget.Toast.makeText(this,"Account Zeno collegato",android.widget.Toast.LENGTH_SHORT).show()}}
+     .onFailure{error->android.widget.Toast.makeText(this,"Accesso non riuscito: ${error.message}",android.widget.Toast.LENGTH_LONG).show()}
+   }
+  }.apply{isDaemon=true;name="zeno-oauth-callback"}.start()
  }
  override fun onPause(){
   // Testo scritto nell'ultimo istante: scrivilo subito, non aspettare il debounce.

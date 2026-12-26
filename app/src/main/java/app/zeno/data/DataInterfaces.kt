@@ -5,7 +5,7 @@ package app.zeno.data
  * Vedi README-UI.md. Niente rete/disco nella UI: solo queste interfacce.
  */
 
-/** Un progetto: testo suo + beat suo (il beat lo mette Alessandro a mano). */
+/** Un progetto: testo suo + beat suo (il beat lo mette utente a mano). */
 data class ZenoProject(
     val id: String,
     val title: String,

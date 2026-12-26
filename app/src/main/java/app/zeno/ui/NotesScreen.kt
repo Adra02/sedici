@@ -123,7 +123,7 @@ fun NotesScreen(
     val appContext = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val pendingCursorEnd = remember { object { var value = false; var showKeyboard = false } }
-    // Parola al cursore: se Alessandro torna indietro a correggere una
+    // Parola al cursore: se utente torna indietro a correggere una
     // barra vecchia, le rime devono seguire quella parola, non la fine.
     val cursorWordState = remember { mutableStateOf("") }
     val hasSelectionState = remember { mutableStateOf(false) }
@@ -790,7 +790,7 @@ fun NotesScreen(
             },
             update = { editor ->
                 // Solo modifiche esterne (frase da rima): mai resettare
-                // testo/cursore mentre Alessandro scrive o scorre.
+                // testo/cursore mentre utente scrive o scorre.
                 // Niente setText di tutto il testo: si aggiunge solo la
                 // parte nuova, cosi' l'editor non rifa' il layout intero.
                 if (editorText.value != text) {

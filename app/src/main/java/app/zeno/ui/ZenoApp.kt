@@ -7,9 +7,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -19,6 +23,12 @@ import app.zeno.BeatPlayer
 import app.zeno.data.StudioShare
 import app.zeno.data.UpdateInfo
 import app.zeno.data.ZenoData
+import zeno.cloud.SupabaseAuth
+import zeno.cloud.SupabaseProjectSync
+import zeno.cloud.SyncIdentityStore
+import zeno.cloud.AccountSyncDialog
+import app.zeno.cloud.StartProjectSyncPort
+import app.zeno.data.FileProjectsRepository
 import app.zeno.data.ZenoProject
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -29,10 +39,14 @@ import kotlinx.coroutines.withContext
 @Composable fun ZenoApp(
  beat:BeatPlayer,data:ZenoData,modifier:Modifier=Modifier,
  pickForStudio:Boolean=false,onPicked:()->Unit={},
+ accountAuth:SupabaseAuth,
+ authRevision:Int=0,
 ){
  ZenoTheme{
   val context=LocalContext.current.applicationContext
   val scope=rememberCoroutineScope()
+  val cloudSync=remember{SupabaseProjectSync(context,accountAuth,StartProjectSyncPort(context,data.projects as FileProjectsRepository),"start")}
+  var showAccount by remember{mutableStateOf(false)}
   var update by remember{mutableStateOf<UpdateInfo?>(null)}
   var pickMessage by remember{mutableStateOf("")}
   var picking by remember{mutableStateOf(false)}
@@ -53,6 +67,7 @@ import kotlinx.coroutines.withContext
   var projects by remember{mutableStateOf<List<ZenoProject>>(emptyList())}
   var projectsLoaded by remember{mutableStateOf(false)}
   fun refresh(){scope.launch{val list=withContext(Dispatchers.IO){data.projects.listProjects()};projects=list;projectsLoaded=true}}
+  LaunchedEffect(authRevision){refresh()}
   LaunchedEffect(openId){if(openId==null)newGuard.value=false}
   fun closeProject(){
    val id=openId?:return
@@ -88,6 +103,17 @@ import kotlinx.coroutines.withContext
      val uri=prefs.getString("uri",null)?.let{runCatching{Uri.parse(it)}.getOrNull()}
      Triple(text,file to uri,prefs.getString("name","")?:"")
     }}.getOrElse{picking=false;pickMessage="Non riesco a leggere questo progetto. Riprova.";return@launch}
+    val currentAccount = runCatching {
+     SupabaseAuth(context,"app.sedici.rap://auth-callback").currentSession()
+    }.getOrNull()
+    val cloudSyncId = runCatching {
+     currentAccount?.let { SyncIdentityStore(context).getOrCreate(it.userId,id) }
+    }.getOrNull()
+    if(currentAccount != null && cloudSyncId == null){
+     picking=false
+     pickMessage="Questo progetto è già associato a un altro account. Accedi con l'account proprietario prima di aprirlo in REC."
+     return@launch
+    }
     pickCancel.value=StudioShare.openInStudio(context,loaded.first,loaded.second.first,loaded.second.second,loaded.third,
      onError={err->picking=false;pickMessage=err},
      onSuccess={
@@ -95,7 +121,7 @@ import kotlinx.coroutines.withContext
       // e' illeggibile, il beat di Zeno Start non si ferma per niente.
       if(beat.playing||beat.wantPlay)beat.pause()
       onPicked()
-     },requireText=true)
+     },requireText=true,syncId=cloudSyncId,syncUserId=currentAccount?.userId)
    }
   }
   BackHandler(enabled=openId!=null){closeProject()}
@@ -103,6 +129,14 @@ import kotlinx.coroutines.withContext
    val id=openId
    if(id==null){
     Column(Modifier.fillMaxSize()){
+     if(!pickForStudio){
+      Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=2.dp),horizontalArrangement=Arrangement.End){
+       TextButton(onClick={showAccount=true}){
+        Text(if(accountAuth.currentSession()==null)"Account · Sync" else "Account · connesso",color=ZenoColors.TextPrimary)
+       }
+      }
+      if(showAccount) AccountSyncDialog(accountAuth,cloudSync,onDismiss={showAccount=false;refresh()},refreshKey=authRevision)
+     }
      Box(Modifier.weight(1f)){
       ProjectsScreen(projects,update,
        onOpen={if(pickForStudio)pickProject(it)else openProject(it)},

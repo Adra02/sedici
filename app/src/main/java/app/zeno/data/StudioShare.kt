@@ -48,6 +48,8 @@ object StudioShare {
         // se il testo caricato risulta vuoto, errore chiaro e NIENTE
         // invio col solo beat (il testo sembrerebbe sparito in Studio).
         requireText: Boolean = false,
+        syncId: String? = null,
+        syncUserId: String? = null,
     ): () -> Unit {
         val app = context.applicationContext
         val cancelled = AtomicBoolean(false)
@@ -153,6 +155,10 @@ object StudioShare {
                             setClassName(STUDIO_PACKAGE, "$STUDIO_PACKAGE.MainActivity")
                             putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                             putExtra(Intent.EXTRA_SUBJECT, ShareNames.titleOf(text))
+                            if (!syncId.isNullOrBlank() && !syncUserId.isNullOrBlank()) {
+                                putExtra("app.zeno.extra.SYNC_ID", syncId)
+                                putExtra("app.zeno.extra.SYNC_USER_ID", syncUserId)
+                            }
                             // Testo enorme: niente EXTRA_TEXT (Binder), il
                             // testo completo e' gia' nel file testo.txt.
                             val extraText = ShareNames.extraTextOrNull(text)

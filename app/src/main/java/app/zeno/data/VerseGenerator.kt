@@ -3,7 +3,7 @@ package app.zeno.data
 /**
  * Generatore offline della barra successiva.
  *
- * Regole (richiesta Alessandro 2026-12-24):
+ * Regole (richiesta utente 2026-12-24):
  * - stessa lunghezza in sillabe della barra precedente;
  * - frase logica e coerente col tema del testo;
  * - chiude esattamente con la rima toccata.

@@ -1,8 +1,21 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val zenoLocal = Properties().apply {
+    val cfg = rootProject.file("local.properties")
+    if (cfg.isFile) cfg.inputStream().use { load(it) }
+}
+fun zenoCfg(name: String): String =
+    (zenoLocal.getProperty(name) ?: System.getenv(name) ?: "")
+        .replace("\\", "\\\\").replace("\"", "\\\"")
+val supabaseUrl = zenoCfg("SUPABASE_URL")
+val supabaseAnonKey = zenoCfg("SUPABASE_ANON_KEY")
+
 android {
     namespace = "app.zeno"
     compileSdk = 35
@@ -10,8 +23,10 @@ android {
         applicationId = "app.sedici.rap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 55
-        versionName = "3.1.27"
+        versionCode = 56
+        versionName = "3.1.28"
+        buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
     }
     signingConfigs {
         create("stableDebug") {
@@ -19,9 +34,6 @@ android {
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
-            enableV1Signing = true
-            enableV2Signing = true
-            enableV3Signing = true
         }
     }
     buildTypes {
@@ -30,7 +42,7 @@ android {
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     testOptions { unitTests.isReturnDefaultValues = true }
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }
@@ -42,6 +54,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
 }
