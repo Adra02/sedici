@@ -55,9 +55,11 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
                     ?.maxByOrNull { it.lastModified() }
             val snapshot = createSnapshot(id, beatFile, beatName)
             val derived = firstLine(text)
-            val titlePrefsVal = titlePrefs(id)
-            val syncedTitle = titlePrefsVal.getString("title", null)?.takeIf { it.isNotBlank() }
-            val syncedFirstLine = titlePrefsVal.getString("firstLine", null)
+            // Was a second `val prefs` in this scope: Start did not compile,
+            // so the beat held by Start could never be re-uploaded by it.
+            val titleStore = titlePrefs(id)
+            val syncedTitle = titleStore.getString("title", null)?.takeIf { it.isNotBlank() }
+            val syncedFirstLine = titleStore.getString("firstLine", null)
             val title = when {
                 syncedTitle != null && derived == syncedFirstLine -> syncedTitle
                 derived != null -> derived
@@ -99,7 +101,7 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
             prefs.edit().putString("name", remote.beatName).putString("localPath", dest.absolutePath)
                 .remove("uri").apply()
             dir.listFiles()?.filter { it.isFile && it != dest && !it.name.endsWith(".tmp") }?.forEach { it.delete() }
-        } else if (remote.beatPath == null) {
+        } else if (shouldClearLocalBeat(remote.beatPath, remote.beatName, remote.beatSha256)) {
             prefs.edit().clear().apply()
             File(app.filesDir, "beat/$localId").deleteRecursively()
         } else {
@@ -124,7 +126,14 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
     override fun preserveConflict(userId: String, project: SyncProject, remoteRevision: Long) {
         val destDir = File(app.noBackupFilesDir, "zeno-sync/conflicts/${syncIdSafe(project.syncId)}").apply { mkdirs() }
         val dest = File(destDir, "start-r$remoteRevision-${System.currentTimeMillis()}.zip")
-        runCatching { project.snapshotFile.copyTo(dest, overwrite = false) }
+        runCatching {
+            val hash = SupabaseProjectSync.sha256(project.snapshotFile)
+            val alreadyKept = destDir.listFiles()?.any {
+                it.isFile && it.length() == project.snapshotFile.length() &&
+                    SupabaseProjectSync.sha256(it) == hash
+            } == true
+            if (!alreadyKept) project.snapshotFile.copyTo(dest, overwrite = false)
+        }
     }
 
     private fun createSnapshot(id: String, beat: File?, beatName: String): File {
