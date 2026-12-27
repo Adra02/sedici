@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -118,9 +119,12 @@ fun ProjectsScreen(
                     columns = GridCells.Fixed(2),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    // Spazio in fondo solo dove c'e' il + da non coprire.
-                    modifier = Modifier.fillMaxSize()
-                        .padding(bottom = if (pickForStudio) 16.dp else 96.dp),
+                    // Exact remaining height: fillMaxSize inside Column could
+                    // push the grid viewport past the bottom of the screen.
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        bottom = if (pickForStudio) 16.dp else 96.dp,
+                    ),
                 ) {
                     items(projects, key = { it.id }) { project ->
                         Column(
