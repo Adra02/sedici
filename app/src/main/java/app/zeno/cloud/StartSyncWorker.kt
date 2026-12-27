@@ -30,10 +30,14 @@ class StartSyncWorker(context: Context, params: WorkerParameters) : Worker(conte
             val auth = SupabaseAuth(applicationContext, "app.sedici.rap://auth-callback")
             if (auth.validSession() == null) return Result.success()
             val repo = FileProjectsRepository(applicationContext)
-            SupabaseProjectSync(applicationContext, auth, StartProjectSyncPort(applicationContext, repo), "start").syncNow()
-            Result.success()
+            val result = SupabaseProjectSync(applicationContext, auth, StartProjectSyncPort(applicationContext, repo), "start").syncNow()
+            // A partial sync (some projects still waiting) is not "done":
+            // WorkManager retries with exponential backoff instead of
+            // silently consuming the request until the periodic run.
+            if (result.warnings > 0 && runAttemptCount < 5) Result.retry()
+            else Result.success()
         } catch (_: Exception) {
-            Result.retry()
+            if (runAttemptCount < 8) Result.retry() else Result.success()
         }
     }
 }

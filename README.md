@@ -1,6 +1,6 @@
 # Zeno Start Android
 
-App Android nativa Kotlin + Jetpack Compose. La base di partenza è Zeno Start 3.1.27; questo pacchetto porta il codice a **3.1.28** per aggiungere account Google condiviso e sincronizzazione progetti.
+App Android nativa Kotlin + Jetpack Compose. Versione corrente **3.1.32** (versionCode 60), con account Google condiviso e sincronizzazione progetti.
 
 Le funzioni locali esistenti di note, beat, picker, condivisione e aggiornamento app sono mantenute.
 

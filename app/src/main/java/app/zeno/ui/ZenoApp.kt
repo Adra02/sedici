@@ -28,6 +28,9 @@ import zeno.cloud.SupabaseProjectSync
 import zeno.cloud.SyncIdentityStore
 import zeno.cloud.AccountSyncDialog
 import zeno.cloud.GoogleAccountGate
+import zeno.cloud.SyncMessageLine
+import zeno.cloud.SyncMessageLines
+import zeno.cloud.syncErrorLine
 import app.zeno.cloud.StartProjectSyncPort
 import app.zeno.cloud.StartSyncWorker
 import zeno.cloud.SyncScheduling
@@ -48,8 +51,10 @@ import kotlinx.coroutines.withContext
  ZenoTheme{
   val context=LocalContext.current.applicationContext
   val cloudSync=remember{SupabaseProjectSync(context,accountAuth,StartProjectSyncPort(context,data.projects as FileProjectsRepository),"start")}
-  GoogleAccountGate(accountAuth,cloudSync,"Zeno Start",authRevision){_,onLoggedOut,_->
-   ZenoAuthenticatedApp(beat,data,modifier,pickForStudio,onPicked,accountAuth,authRevision,cloudSync){
+  GoogleAccountGate(accountAuth,cloudSync,"Zeno Start",authRevision,
+   onSyncWarnings={SyncScheduling.now(context,StartSyncWorker::class.java,"zeno-start-sync-now",120)}
+  ){_,onLoggedOut,syncLines->
+   ZenoAuthenticatedApp(beat,data,modifier,pickForStudio,onPicked,accountAuth,authRevision,cloudSync,syncLines){
     beat.pause();onLoggedOut()
    }
   }
@@ -62,6 +67,7 @@ import kotlinx.coroutines.withContext
  accountAuth:SupabaseAuth,
  authRevision:Int=0,
  cloudSync:SupabaseProjectSync,
+ initialSyncLines:List<SyncMessageLine>,
  onLoggedOut:()->Unit,
 ){
   val context=LocalContext.current.applicationContext
@@ -69,6 +75,7 @@ import kotlinx.coroutines.withContext
   var showAccount by remember{mutableStateOf(false)}
   var update by remember{mutableStateOf<UpdateInfo?>(null)}
   var pickMessage by remember{mutableStateOf("")}
+  var syncLines by remember{mutableStateOf(initialSyncLines)}
   var picking by remember{mutableStateOf(false)}
   // Invio a Zeno REC in preparazione: se si esce dal picker (indietro)
   // prima che finisca, Zeno REC non deve aprirsi da solo dopo.
@@ -101,7 +108,11 @@ import kotlinx.coroutines.withContext
    if(accountAuth.currentSession()==null)return
    syncRunning=true;lastHomeSyncAt=System.currentTimeMillis()
    scope.launch{
+    // Show the outcome (green/amber/red lines) instead of discarding it,
+    // and queue an automatic background retry on a partial sync.
     runCatching{withContext(Dispatchers.IO){cloudSync.syncNow()}}
+     .onSuccess{syncLines=it.lines;if(it.warnings>0)queueSync(120)}
+     .onFailure{syncLines=syncErrorLine(it);queueSync(120)}
     syncRunning=false;refresh()
    }
   }
@@ -162,9 +173,11 @@ import kotlinx.coroutines.withContext
     // Upload first, then share the sync id: REC must never hold a binding
     // to a cloud project that does not exist yet (deleting it in REC would
     // tombstone the Start original on its first sync).
-    val syncOk = currentAccount!=null && runCatching{
+    val pickSync = if(currentAccount!=null) runCatching{
      withContext(Dispatchers.IO){cloudSync.syncNow()}
-    }.isSuccess
+    } else null
+    if(pickSync?.getOrNull()?.warnings?.let{it>0}==true)queueSync(120)
+    val syncOk = pickSync?.isSuccess==true
     val cloudSyncId = if(syncOk) runCatching {
      currentAccount?.let { SyncIdentityStore(context).getOrCreate(it.userId,id) }
     }.getOrNull() else null
@@ -194,7 +207,8 @@ import kotlinx.coroutines.withContext
         Text(if(accountAuth.currentSession()==null)"Account · Sync" else "Account · connesso",color=ZenoColors.TextPrimary)
        }
       }
-      if(showAccount) AccountSyncDialog(accountAuth,cloudSync,onDismiss={showAccount=false;refresh()},refreshKey=authRevision,onLoggedOut={showAccount=false;openId=null;projects=emptyList();projectsLoaded=false;onLoggedOut()})
+      if(showAccount) AccountSyncDialog(accountAuth,cloudSync,onDismiss={showAccount=false;refresh()},refreshKey=authRevision,onLoggedOut={showAccount=false;openId=null;projects=emptyList();projectsLoaded=false;onLoggedOut()},onSyncWarnings={queueSync(120)})
+      SyncMessageLines(syncLines,Modifier.padding(horizontal=16.dp,vertical=4.dp))
      }
      Box(Modifier.weight(1f)){
       ProjectsScreen(projects,update,
