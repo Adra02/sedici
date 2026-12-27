@@ -31,7 +31,7 @@ jobs:
           rm -rf app/build build .gradle local.properties
           find . -path ./.git -prune -o -type f -name '*.zip' -print -exec rm -f {} +
           find . -path ./.git -prune -o -type f -name '*.apk' -print -exec rm -f {} +
-          F=$(find app/src -name 'StartProjectSyncPort.kt' | head -1); echo "FILE=$F"; test -n "$F"; nl -ba "$F" | sed -n '35,80p'; awk '/val prefs/{if(seen[$0]++) next} {print}' "$F" > /tmp/f.kt && mv /tmp/f.kt "$F"; grep -n 'val prefs' "$F"; ls -la
+          F=$(find app/src -name 'StartProjectSyncPort.kt' | head -1); echo "FILE=$F"; test -n "$F"; nl -ba "$F" | sed -n '35,80p'; sed -i '58s/val prefs/val titlePrefsVal/; 59s/prefs\.getString/titlePrefsVal.getString/; 60s/prefs\.getString/titlePrefsVal.getString/' "$F"; nl -ba "$F" | sed -n '48,62p'; grep -n 'val prefs' "$F"; ls -la
           git status --short
       - uses: actions/setup-java@v4
         with:
