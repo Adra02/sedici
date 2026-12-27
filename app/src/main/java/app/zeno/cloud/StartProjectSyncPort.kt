@@ -18,10 +18,25 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
     private val staging = File(app.cacheDir, "zeno-sync-start").apply { mkdirs() }
     private val cache = mutableMapOf<String, SyncProject>()
     private var cacheUser = ""
+    private var cacheReady = false
+
+    // The shared title is its own lane: REC can rename a project without
+    // changing the first lyric line. Start used to re-derive the title from
+    // the first line on every sync and overwrite the REC rename forever.
+    // Remember the synced title plus the first line it was synced with; only
+    // a first-line edit made in Start takes the title back.
+    private fun titlePrefs(id: String) =
+        app.getSharedPreferences("zeno-sync-title-$id", Context.MODE_PRIVATE)
+
+    private fun firstLine(text: String): String? =
+        text.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }?.take(60)
 
     override fun listForSync(userId: String): List<SyncProject> {
         repository.flush()
-        cache.clear(); cacheUser = userId
+        cache.values.forEach { runCatching { it.snapshotFile.delete() } }
+        staging.listFiles()?.filter { it.name.startsWith("snapshot-") && it.name.endsWith(".zip") }
+            ?.forEach { runCatching { it.delete() } }
+        cache.clear(); cacheUser = userId; cacheReady = true
         return repository.listProjects().mapNotNull { project ->
             val id = project.id
             if (identities.isDeleted(userId, id)) return@mapNotNull null
@@ -39,15 +54,25 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
                 ?: File(app.filesDir, "beat/$id").listFiles()?.filter { it.isFile && it.length() > 0 && !it.name.endsWith(".tmp") }
                     ?.maxByOrNull { it.lastModified() }
             val snapshot = createSnapshot(id, beatFile, beatName)
-            val title = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }?.take(60)
-                ?: project.title
+            val derived = firstLine(text)
+            val titlePrefsVal = titlePrefs(id)
+            val syncedTitle = titlePrefsVal.getString("title", null)?.takeIf { it.isNotBlank() }
+            val syncedFirstLine = titlePrefsVal.getString("firstLine", null)
+            val title = when {
+                syncedTitle != null && derived == syncedFirstLine -> syncedTitle
+                derived != null -> derived
+                syncedTitle != null -> syncedTitle
+                else -> project.title
+            }
             SyncProject(id, syncId, title, text, beatName, beatFile, snapshot, project.updatedAt)
                 .also { cache[syncId] = it }
         }
     }
 
     override fun findBySyncId(userId: String, syncId: String): SyncProject? {
-        if (cacheUser != userId || syncId !in cache) listForSync(userId)
+        // A cache miss means "not a local project" (new remote project):
+        // re-listing on every miss rebuilt every snapshot per new project.
+        if (!cacheReady || cacheUser != userId) listForSync(userId)
         return cache[syncId]
     }
 
@@ -61,6 +86,10 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
         if (appSnapshot != null && appSnapshot.isFile) restoreSnapshot(appSnapshot, localId)
         repository.notesFor(localId).saveNote(remote.sharedText)
         repository.notesFor(localId).flush()
+        titlePrefs(localId).edit()
+            .putString("title", remote.title)
+            .putString("firstLine", firstLine(remote.sharedText) ?: "")
+            .apply()
 
         val prefs = app.getSharedPreferences("zeno-beat-$localId", Context.MODE_PRIVATE)
         if (beatFile != null && beatFile.isFile && beatFile.length() > 0) {
@@ -73,6 +102,10 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
         } else if (remote.beatPath == null) {
             prefs.edit().clear().apply()
             File(app.filesDir, "beat/$localId").deleteRecursively()
+        } else {
+            // Beat bytes already on this phone (not re-downloaded) or missing
+            // in cloud: the displayed beat name must still follow the sync.
+            prefs.edit().putString("name", remote.beatName).apply()
         }
         repository.touchForSync(localId)
         cache.remove(remote.id)
@@ -98,7 +131,11 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
         val dir = File(staging, "${id}-${UUID.randomUUID()}").apply { mkdirs() }
         try {
             val projectDir = File(app.filesDir, "zeno-data/projects/$id")
-            if (projectDir.isDirectory) projectDir.copyRecursively(File(dir, "notes"), overwrite = true)
+            if (projectDir.isDirectory) {
+                val notesDest = File(dir, "notes").apply { mkdirs() }
+                projectDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }
+                    ?.forEach { it.copyTo(File(notesDest, it.name), overwrite = true) }
+            }
             if (beat != null && beat.isFile) {
                 val dest = File(dir, "beat/${beat.name}"); dest.parentFile?.mkdirs(); beat.copyTo(dest, true)
             }

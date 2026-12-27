@@ -53,6 +53,8 @@ class MainActivity:ComponentActivity(){
  override fun onPause(){
   // Testo scritto nell'ultimo istante: scrivilo subito, non aspettare il debounce.
   runCatching{data.projects.flush()}
+  // E accoda la sync: in background il worker carica testo/beat nuovi.
+  runCatching{SyncScheduling.now(this,StartSyncWorker::class.java,"zeno-start-sync-now",5)}
   super.onPause()
  }
  override fun onStop(){

@@ -29,6 +29,8 @@ import zeno.cloud.SyncIdentityStore
 import zeno.cloud.AccountSyncDialog
 import zeno.cloud.GoogleAccountGate
 import app.zeno.cloud.StartProjectSyncPort
+import app.zeno.cloud.StartSyncWorker
+import zeno.cloud.SyncScheduling
 import app.zeno.data.FileProjectsRepository
 import app.zeno.data.ZenoProject
 import java.io.File
@@ -86,12 +88,45 @@ import kotlinx.coroutines.withContext
   var projectsLoaded by remember{mutableStateOf(false)}
   fun refresh(){scope.launch{val list=withContext(Dispatchers.IO){data.projects.listProjects()};projects=list;projectsLoaded=true}}
   LaunchedEffect(authRevision){refresh()}
+  // Sync triggers: before this, edits after the login gate uploaded only
+  // via Account dialog, app restart, or a background worker that skipped
+  // itself as "success" while the app was open.
+  var syncRunning by remember{mutableStateOf(false)}
+  var lastHomeSyncAt by remember{mutableStateOf(System.currentTimeMillis())}
+  fun queueSync(delaySeconds:Long=5){
+   SyncScheduling.now(context,StartSyncWorker::class.java,"zeno-start-sync-now",delaySeconds)
+  }
+  fun syncHomeNow(){
+   if(syncRunning||openId!=null||pickForStudio)return
+   if(accountAuth.currentSession()==null)return
+   syncRunning=true;lastHomeSyncAt=System.currentTimeMillis()
+   scope.launch{
+    runCatching{withContext(Dispatchers.IO){cloudSync.syncNow()}}
+    syncRunning=false;refresh()
+   }
+  }
+  val lifecycleOwner=androidx.compose.ui.platform.LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner){
+   val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+    if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME&&
+     System.currentTimeMillis()-lastHomeSyncAt>30_000)syncHomeNow()
+   }
+   lifecycleOwner.lifecycle.addObserver(observer)
+   onDispose{lifecycleOwner.lifecycle.removeObserver(observer)}
+  }
   LaunchedEffect(openId){if(openId==null)newGuard.value=false}
   fun closeProject(){
    val id=openId?:return
    data.projects.flush();beat.closeProject()
-   if(data.projects.isEmptyProject(id))data.projects.deleteProject(id)
-   openId=null;refresh()
+   // Auto-delete only a never-synced empty note. A synced project that
+   // looks empty here (beat/text not downloaded yet) must not become a
+   // cloud tombstone deleting it everywhere.
+   val synced=runCatching{
+    val user=accountAuth.currentSession()?.userId
+    user!=null&&SyncIdentityStore(context).findSyncId(user,id)!=null
+   }.getOrDefault(false)
+   if(!synced&&data.projects.isEmptyProject(id))data.projects.deleteProject(id)
+   openId=null;refresh();syncHomeNow()
   }
   fun openProject(id:String){beat.switchProject(id);openId=id}
   // Picker lanciato da Zeno REC su Zeno Start gia' aperta (singleTop): chiudi il
@@ -124,9 +159,15 @@ import kotlinx.coroutines.withContext
     val currentAccount = runCatching {
      SupabaseAuth(context,"app.sedici.rap://auth-callback").currentSession()
     }.getOrNull()
-    val cloudSyncId = runCatching {
+    // Upload first, then share the sync id: REC must never hold a binding
+    // to a cloud project that does not exist yet (deleting it in REC would
+    // tombstone the Start original on its first sync).
+    val syncOk = currentAccount!=null && runCatching{
+     withContext(Dispatchers.IO){cloudSync.syncNow()}
+    }.isSuccess
+    val cloudSyncId = if(syncOk) runCatching {
      currentAccount?.let { SyncIdentityStore(context).getOrCreate(it.userId,id) }
-    }.getOrNull()
+    }.getOrNull() else null
     if(currentAccount != null && cloudSyncId == null){
      picking=false
      pickMessage="Questo progetto è già associato a un altro account. Accedi con l'account proprietario prima di aprirlo in REC."
@@ -158,8 +199,8 @@ import kotlinx.coroutines.withContext
      Box(Modifier.weight(1f)){
       ProjectsScreen(projects,update,
        onOpen={if(pickForStudio)pickProject(it)else openProject(it)},
-       onNew={if(!newGuard.value){newGuard.value=true;openProject(data.projects.createProject())}},
-       onDelete={data.projects.deleteProject(it);refresh()},
+       onNew={if(!newGuard.value){newGuard.value=true;openProject(data.projects.createProject());queueSync(30)}},
+       onDelete={data.projects.deleteProject(it);refresh();syncHomeNow()},
        onInstallUpdate={data.updates.downloadAndInstall(it)},
        onDismissUpdate={update?.let{data.updates.snooze(it.versionName)};update=null},
        pickForStudio=pickForStudio,loading=!projectsLoaded)
