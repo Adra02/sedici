@@ -37,9 +37,9 @@ jobs:
       - name: Prepara APK e hash
         run: |
           mkdir -p dist
-          cp zeno.apk dist/Zeno-Start-3.1.33-debug.apk
-          cd dist && sha256sum Zeno-Start-3.1.33-debug.apk > Zeno-Start-3.1.33-debug.apk.sha256
-          cat Zeno-Start-3.1.33-debug.apk.sha256
+          cp zeno.apk dist/zeno.apk
+          cd dist && sha256sum zeno.apk > zeno.apk.sha256
+          cat zeno.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: Zeno-Start-3.1.33
