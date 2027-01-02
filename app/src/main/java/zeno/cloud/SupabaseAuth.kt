@@ -20,6 +20,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+private fun JSONObject.optionalString(name: String): String? =
+    if (isNull(name)) null else optString(name).takeUnless { it.isBlank() || it == "null" }
+
 /** Supabase PKCE login. Only the public anon key is embedded; sessions are encrypted with AndroidKeyStore. */
 class SupabaseAuth(private val context: Context, private val redirectUri: String) {
     private val app = context.applicationContext
@@ -148,14 +151,14 @@ class SupabaseAuth(private val context: Context, private val redirectUri: String
 
     private fun parseSession(json: JSONObject): Session {
         val user = json.optJSONObject("user") ?: throw IllegalStateException("Supabase non ha restituito l'utente.")
-        val userId = user.optString("id").takeIf { it.isNotBlank() }
+        val userId = user.optionalString("id")
             ?: throw IllegalStateException("ID utente Supabase mancante.")
         return Session(
             accessToken = json.getString("access_token"),
             refreshToken = json.getString("refresh_token"),
             expiresAt = System.currentTimeMillis() / 1000L + json.optLong("expires_in", 3600),
             userId = userId,
-            email = user.optString("email").takeIf { it.isNotBlank() },
+            email = user.optionalString("email"),
         )
     }
 
@@ -214,7 +217,7 @@ class SupabaseAuth(private val context: Context, private val redirectUri: String
             runCatching { Session(
                 accessToken = it.getString("access"), refreshToken = it.getString("refresh"),
                 expiresAt = it.getLong("expiresAt"), userId = it.getString("userId"),
-                email = it.optString("email").takeIf { it.isNotBlank() },
+                email = it.optionalString("email"),
             ) }.getOrNull()
         }
         fun writeSession(s: Session) = synchronized(lock) {

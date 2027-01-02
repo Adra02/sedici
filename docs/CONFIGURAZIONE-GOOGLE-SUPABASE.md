@@ -9,6 +9,17 @@ Accesso nelle app: SOLO Google. Niente GitHub, niente password nelle app.
 5. Supabase Authentication > URL Configuration > Additional Redirect URLs, aggiungi esattamente:
    app.zeno.studio://auth-callback
    app.sedici.rap://auth-callback
-6. GitHub, in ENTRAMBI i repo (Adra02/sedici e Adra02/zeno-studio): Settings > Secrets and variables > Actions > Variables, crea SUPABASE_URL e SUPABASE_ANON_KEY con gli stessi valori (URL + chiave pubblica). Il workflow li passa alla build. In locale: copia local.properties.example in local.properties con gli stessi valori (mai committarlo).
+6. GitHub, in ENTRAMBI i repo (Adra02/sedici e Adra02/zeno-studio): Settings > Secrets and variables > Actions > Variables, crea SUPABASE_URL e SUPABASE_ANON_KEY con gli stessi valori (URL + chiave pubblica anon/publishable). Il workflow li passa alla build. In locale: copia local.properties.example in local.properties con gli stessi valori (mai committarlo). In alternativa la build accetta SUPABASE_PUBLISHABLE_KEY. La build fallisce intenzionalmente se manca URL o chiave pubblica: non inserire service_role o altri segreti.
 7. Limiti Free da ricordare: circa 1 GB file totali, 50 MB per singolo file (le app caricano a blocchi), pausa progetto dopo circa 7 giorni senza attivita'. Beat e voci WAV riempiono presto lo spazio.
 8. Prova: stesso account Google in entrambe le app, crea/modifica progetto in Zeno Start, sincronizza, apri Zeno REC e verifica testo+beat; poi registra in REC, sincronizza e verifica che Start non tocchi le voci. Logout pulito in entrambe.
+
+## Build, APK e chiave di firma
+
+- Ogni PR Android esegue unit test e build dell'APK `release`; il workflow PR è solo read-only. Le variabili Supabase devono essere configurate anche nel repository per permettere la build.
+- Dopo il merge, il tag `v3.1.34` produce l'APK release, lo verifica (versione, package, firma) e carica `zeno.apk` più `zeno.apk.sha256` nella GitHub Release. Il checksum è verificabile localmente con `sha256sum -c zeno.apk.sha256`.
+- La release continua a usare la chiave già configurata nel repository per consentire l'aggiornamento delle installazioni esistenti. È materiale di firma stabile: chi può accedervi può produrre aggiornamenti compatibili. Non ruotarla né sostituirla; un'eventuale migrazione in secret manager deve trasferire la stessa chiave senza inserirne copie o password in documenti, log o codice. Un aggiornamento con firma diversa viene rifiutato dall'app installata.
+- Google può richiedere verifica dello sviluppatore e verifica del brand/consenso OAuth per la distribuzione o per utenti esterni al gruppo di test. Controlla lo stato in Google Play Console / Google Auth Platform e completa la verifica con i dati legali dell'organizzazione prima della pubblicazione pubblica; la verifica non può essere completata dal codice della repo.
+
+## Limiti di spazio e recupero
+
+Le versioni cloud sono immutabili e l'API client corrente non fornisce una misura affidabile dello spazio occupato né un'operazione sicura per cancellare versioni non più referenziate. Perciò Start non mostra una quota inventata e non elimina versioni cloud automaticamente: cancellare oggetti dal client potrebbe rendere irrecuperabili conflitti o progetti. I progetti eliminati e le copie di conflitto restano nel cestino locale finché non vengono ripristinati; la pulizia cloud richiede una futura procedura server-side con retention e verifica dei riferimenti.

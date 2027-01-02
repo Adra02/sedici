@@ -72,18 +72,56 @@ class GitHubUpdateChecker(context: Context) : UpdateChecker {
         }
     }
 
+    override fun checkForUpdateManually(onResult: (UpdateInfo?, String?) -> Unit) {
+        executor.execute {
+            val result = runCatching {
+                check().also { lastRelease = it }
+                    ?.takeUnless { isSnoozed(it.version) }
+                    ?.let { UpdateInfo(it.version, it.apkUrl, it.notes) }
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                result.onSuccess { info ->
+                    onResult(info, if (info == null) "Zeno Start è già aggiornata." else null)
+                }.onFailure {
+                    onResult(null, "Non riesco a controllare gli aggiornamenti. Riprova quando c'è rete.")
+                }
+            }
+        }
+    }
+
     /** Interfaccia UI: scarica, verifica e apre l'installer (o le impostazioni permesso). */
     override fun downloadAndInstall(info: UpdateInfo) {
+        downloadAndInstall(info, {}, {})
+    }
+
+    override fun downloadAndInstall(
+        info: UpdateInfo,
+        onProgress: (Int) -> Unit,
+        onError: (String) -> Unit,
+    ) {
         // Doppio tocco su "Installa": un solo download/installer, mai due in coda.
-        if (!installInFlight.compareAndSet(false, true)) return
+        if (!installInFlight.compareAndSet(false, true)) {
+            onError("Un aggiornamento è già in corso.")
+            return
+        }
         executor.execute {
             try {
                 val release = lastRelease?.takeIf { it.version == info.versionName }
                     ?: check().also { lastRelease = it }
-                    ?: return@execute
-                install(download(release))
-            } catch (_: Exception) {
-                // Silenzio: si riprova al prossimo controllo, come update.ts.
+                    ?: throw UpdateException("not_available", "Aggiornamento non disponibile: ricontrolla più tardi.")
+                val apk = download(release) { progress ->
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { onProgress(progress) }
+                }
+                if (install(apk) == InstallResult.NEEDS_PERMISSION) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        onError("Consenti l'installazione nelle impostazioni, poi tocca di nuovo Aggiorna.")
+                    }
+                }
+            } catch (e: Exception) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    onError((e as? UpdateException)?.message
+                        ?: "Aggiornamento non riuscito. Riprova quando c'è rete.")
+                }
             } finally {
                 installInFlight.set(false)
             }

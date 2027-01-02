@@ -52,9 +52,10 @@ class Rimario private constructor(private val context: Context) {
     }
 
     fun search(query: String, limitPerfect: Int = Int.MAX_VALUE, limitImperfect: Int = 140): RhymeResult {
-        val q = lastWord(query)
+        val rawWord = lastWord(query)
+        val q = cleanWord(rawWord)
         if (q.length < 2) return RhymeResult(emptyList(), emptyList())
-        val key = rhymeKey(q)
+        val key = rhymeKey(rawWord)
         if (key.isEmpty()) return RhymeResult(emptyList(), emptyList())
         val prefix = key.take(2)
         val perfect = loadShard("p", prefix)[key].orEmpty()
@@ -82,8 +83,17 @@ class Rimario private constructor(private val context: Context) {
             return noAccents.replace(NON_WORD_CHARS, "").trim('\'')
         }
 
-        fun lastWord(line: String?): String =
-            cleanWord(line?.trim()?.split(WHITESPACE)?.lastOrNull() ?: "")
+        fun lastWord(line: String?): String {
+            val raw = line?.trim()?.split(WHITESPACE)?.lastOrNull().orEmpty()
+            val normalized = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD)
+            return buildString(normalized.length) {
+                normalized.forEach { char ->
+                    if (char in 'a'..'z' || char == '\'' || char == '-' ||
+                        Character.getType(char) == Character.NON_SPACING_MARK.toInt()
+                    ) append(char)
+                }
+            }.trim('\'')
+        }
 
         /** Chiave di rima: terminazione fonetica dalla vocale accentata. */
         fun rhymeKey(word: String): String {
@@ -92,11 +102,30 @@ class Rimario private constructor(private val context: Context) {
             if (w in EN_QUERY) return englishKey(w)
             val nuc = nuclei(w)
             if (nuc.isEmpty()) return w
+            val explicitStress = explicitStressFromEnd(word, w)
             val idx = if (nuc.size == 1) nuc[0] else {
-                val pos = (nuc.size - 1 - stressFromEnd(w)).coerceAtLeast(0)
+                val pos = (nuc.size - 1 - (explicitStress ?: stressFromEnd(w))).coerceAtLeast(0)
                 nuc[pos]
             }
             return phoneticFrom(w, idx)
+        }
+
+        private fun explicitStressFromEnd(raw: String, cleaned: String): Int? {
+            val decomposed = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD)
+            var letterIndex = -1
+            var stressedLetter = -1
+            decomposed.forEach { char ->
+                when {
+                    char in 'a'..'z' -> letterIndex++
+                    (char == '\u0300' || char == '\u0301') &&
+                        letterIndex >= 0 && cleaned.getOrNull(letterIndex)?.let { it in "aeiou" } == true ->
+                        stressedLetter = letterIndex
+                }
+            }
+            if (stressedLetter < 0) return null
+            val nuclei = nuclei(cleaned)
+            val stressedNucleus = nuclei.indexOfLast { it <= stressedLetter }
+            return (nuclei.lastIndex - stressedNucleus).takeIf { stressedNucleus >= 0 }
         }
 
         private fun englishKey(w: String): String {

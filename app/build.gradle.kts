@@ -15,6 +15,13 @@ fun zenoCfg(name: String): String =
         .replace("\\", "\\\\").replace("\"", "\\\"")
 val supabaseUrl = zenoCfg("SUPABASE_URL")
 val supabaseAnonKey = zenoCfg("SUPABASE_ANON_KEY")
+    .ifBlank { zenoCfg("SUPABASE_PUBLISHABLE_KEY") }
+require(supabaseUrl.startsWith("https://") && !supabaseUrl.contains("YOUR_PROJECT")) {
+    "SUPABASE_URL must be configured in local.properties or the environment."
+}
+require(supabaseAnonKey.isNotBlank() && !supabaseAnonKey.contains("YOUR_SUPABASE")) {
+    "Set SUPABASE_ANON_KEY (or SUPABASE_PUBLISHABLE_KEY) in local.properties or the environment."
+}
 
 android {
     namespace = "app.zeno"
@@ -23,8 +30,8 @@ android {
         applicationId = "app.sedici.rap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 61
-        versionName = "3.1.33"
+        versionCode = 62
+        versionName = "3.1.34"
         buildConfigField("String", "SUPABASE_URL", "\"$supabaseUrl\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
     }

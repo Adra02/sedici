@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as lazyListItems
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -68,8 +70,12 @@ fun ProjectsScreen(
     pickForStudio: Boolean = false,
     loading: Boolean = false,
     modifier: Modifier = Modifier,
+    updateMessage: String = "",
+    trashedProjects: List<ZenoProject> = emptyList(),
+    onRestore: (String) -> Unit = {},
 ) {
     var confirmDelete by remember { mutableStateOf<ZenoProject?>(null) }
+    var showTrash by remember { mutableStateOf(false) }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -81,11 +87,16 @@ fun ProjectsScreen(
             Spacer(Modifier.height(12.dp))
             Text("Zeno Start", color = ZenoColors.TextPrimary, fontSize = 24.sp)
             Text(
-                if (pickForStudio) "Scegli progetto per Zeno REC" else "I tuoi progetti",
+                if (pickForStudio) "Scegli progetto per Zeno REC" else if (showTrash) "Progetti eliminati" else "I tuoi progetti",
                 color = ZenoColors.TextSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
             )
+            if (!pickForStudio) {
+                TextButton(onClick = { showTrash = !showTrash }) {
+                    Text(if (showTrash) "Torna ai progetti" else "Cestino (${trashedProjects.size})")
+                }
+            }
             if (update != null && !pickForStudio) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -103,7 +114,33 @@ fun ProjectsScreen(
                     PillChip("Dopo", false, onDismissUpdate)
                 }
             }
-            if (projects.isEmpty()) {
+            if (showTrash) {
+                if (trashedProjects.isEmpty()) {
+                    Text("Il cestino è vuoto.", color = ZenoColors.TextSecondary, fontSize = 14.sp)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                    ) {
+                        lazyListItems(trashedProjects, key = { it.id }) { project ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                    .background(ZenoColors.Surface).padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(project.title, color = ZenoColors.TextPrimary, fontWeight = FontWeight.Bold)
+                                    if (project.preview.isNotBlank()) {
+                                        Text(project.preview, color = ZenoColors.TextSecondary, maxLines = 2)
+                                    }
+                                }
+                                TextButton(onClick = { onRestore(project.id) }) { Text("Ripristina copia") }
+                            }
+                        }
+                    }
+                }
+            } else if (projects.isEmpty()) {
                 Text(
                     when {
                         loading -> "Caricamento progetti…"
@@ -128,58 +165,76 @@ fun ProjectsScreen(
                 ) {
                     items(projects, key = { it.id }) { project ->
                         Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(ZenoColors.Surface)
-                                .border(1.dp, ZenoColors.Outline, RoundedCornerShape(18.dp))
-                                .combinedClickable(
-                                    role = Role.Button,
-                                    onClick = { onOpen(project.id) },
-                                    onLongClick = { if (!pickForStudio) confirmDelete = project },
-                                )
-                                .padding(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                project.title,
-                                color = ZenoColors.TextPrimary,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (project.preview.isNotBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(ZenoColors.Surface)
+                                    .border(1.dp, ZenoColors.Outline, RoundedCornerShape(18.dp))
+                                    .combinedClickable(
+                                        role = Role.Button,
+                                        onClick = { onOpen(project.id) },
+                                        onLongClick = { if (!pickForStudio) confirmDelete = project },
+                                    )
+                                    .padding(14.dp),
+                            ) {
                                 Text(
-                                    project.preview,
+                                    project.title,
+                                    color = ZenoColors.TextPrimary,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (project.preview.isNotBlank()) {
+                                    Text(
+                                        project.preview,
+                                        color = ZenoColors.TextSecondary,
+                                        fontSize = 13.sp,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                }
+                                if (updateMessage.isNotBlank() && !pickForStudio) {
+                                    Text(
+                                        updateMessage,
+                                        color = ZenoColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(bottom = 8.dp),
+                                    )
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                if (project.hasBeat) {
+                                    Text(
+                                        "♪ ${project.beatName}",
+                                        color = ZenoColors.WaveformBeat,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    formatDate(project.updatedAt),
                                     color = ZenoColors.TextSecondary,
-                                    fontSize = 13.sp,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 6.dp),
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            if (project.hasBeat) {
-                                Text(
-                                    "♪ ${project.beatName}",
-                                    color = ZenoColors.WaveformBeat,
                                     fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
                                 )
                             }
-                            Text(
-                                formatDate(project.updatedAt),
-                                color = ZenoColors.TextSecondary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
+                            if (!pickForStudio) {
+                                TextButton(
+                                    onClick = { confirmDelete = project },
+                                    modifier = Modifier.align(Alignment.End),
+                                ) { Text("Elimina") }
+                            }
                         }
                     }
                 }
             }
         }
         // + nuovo progetto, come nelle Notes (mai in scelta per Zeno REC).
-        if (!pickForStudio) Box(
+        if (!pickForStudio && !showTrash) Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)
@@ -197,7 +252,7 @@ fun ProjectsScreen(
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("Elimina progetto?") },
-            text = { Text("Elimini “${project.title}”, il suo testo e il suo beat.") },
+            text = { Text("Sposto “${project.title}”, il suo testo e il suo beat nel cestino. Potrai ripristinarne una copia.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = null
