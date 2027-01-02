@@ -23,6 +23,12 @@ class SyncMergeRulesTest {
         assertEquals(null to null, pairedStoragePointer(null, null))
     }
 
+    @Test fun valoriNullDelServerRestanoVuoti() {
+        assertEquals("", cleanServerString("null"))
+        assertEquals("Nuovo progetto", cleanServerString("null", "Nuovo progetto"))
+        assertEquals("titolo", cleanServerString("titolo", "fallback"))
+    }
+
     @Test fun cloudVuotoSenzaBaseNonEConflitto() {
         // Claude base case: blank text, no beat pointer.
         assertTrue(isEmptyRemoteWithoutBase(false, "", null, null, "local", false))

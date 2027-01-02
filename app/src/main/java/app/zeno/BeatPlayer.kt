@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.zeno.data.cleanLocalText
 import java.io.File
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -51,6 +52,27 @@ class BeatPlayer(private val context: Context) {
     private var resumeOnFocusGain = false
     private var completed = false
     private var pendingSeekMs = 0
+    private var noisyReceiverRegistered = false
+    private val noisyReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY &&
+                (playing || wantPlay)
+            ) pause()
+        }
+    }
+
+    init {
+        val filter = android.content.IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                context.registerReceiver(noisyReceiver, filter)
+            }
+            noisyReceiverRegistered = true
+        }
+    }
 
     var name: String by mutableStateOf(""); private set
     var playing by mutableStateOf(false); private set
@@ -127,10 +149,10 @@ class BeatPlayer(private val context: Context) {
         wantPlay = false; playing = false; ready = false; completed = false
         error = ""; durationMs = 0; positionMs = 0; startMs = 0; loop = false
         peaks = emptyList(); pendingSeekMs = 0; resumeOnFocusGain = false
-        name = prefs.getString("name", "") ?: ""
+        name = cleanLocalText(prefs.getString("name", ""))
         runCatching {
             val local = prefs.getString("localPath", null)?.let { File(it) }
-            val savedUri = prefs.getString("uri", null)?.let { Uri.parse(it) }
+            val savedUri = cleanLocalText(prefs.getString("uri", null)).takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
             when {
                 local != null && local.isFile && local.length() > 0 -> {
                     currentUri = savedUri
@@ -162,7 +184,8 @@ class BeatPlayer(private val context: Context) {
 
     /** Uri originale del beat, ripiego se la copia privata non è pronta. */
     fun beatUriForShare(): Uri? = currentUri
-        ?: prefs.getString("uri", null)?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        ?: cleanLocalText(prefs.getString("uri", null)).takeIf { it.isNotBlank() }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
 
     fun import(uri: Uri) {
         runCatching {
@@ -465,6 +488,10 @@ class BeatPlayer(private val context: Context) {
         releasePlayer()
         playing = false; ready = false
         runCatching { focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) } }
+        if (noisyReceiverRegistered) {
+            runCatching { context.unregisterReceiver(noisyReceiver) }
+            noisyReceiverRegistered = false
+        }
     }
 
     /** Onde vere: decodifica PCM in background, una volta sola, con cache. */

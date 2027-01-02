@@ -21,15 +21,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Test e build APK
-        run: gradle :app:testDebugUnitTest :app:assembleDebug --console=plain
+      - name: Test e build APK release
+        run: gradle :app:testDebugUnitTest :app:assembleRelease --console=plain
       - name: Verifica versione, etichetta e firma stabile
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk zeno.apk
+          cp app/build/outputs/apk/release/app-release.apk zeno.apk
           AAPT="$(ls "$ANDROID_SDK_ROOT"/build-tools/*/aapt | sort -V | tail -1)"
           "$AAPT" dump badging zeno.apk | tee /tmp/badging.txt
-          grep -q "versionCode='61'" /tmp/badging.txt
-          grep -q "versionName='3.1.33'" /tmp/badging.txt
+          grep -q "versionCode='62'" /tmp/badging.txt
+          grep -q "versionName='3.1.34'" /tmp/badging.txt
           grep -q "application-label:'Zeno Start'" /tmp/badging.txt
           APKSIGNER="$(ls "$ANDROID_SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -1)"
           "$APKSIGNER" verify --print-certs zeno.apk | tee /tmp/certs.txt
@@ -42,10 +42,10 @@ jobs:
           cat zeno.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: Zeno-Start-3.1.33
+          name: Zeno-Start-3.1.34-release
           path: dist/*
       - name: Pubblica APK nella release del tag
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

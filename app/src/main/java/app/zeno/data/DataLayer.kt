@@ -12,6 +12,40 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
+internal fun copyFileVerified(source: File, destination: File): Boolean = runCatching {
+    source.copyTo(destination, overwrite = false)
+    source.length() == destination.length() &&
+        source.inputStream().use { input -> destination.inputStream().use { output ->
+            val inputDigest = java.security.MessageDigest.getInstance("SHA-256")
+            val outputDigest = java.security.MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(32 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                inputDigest.update(buffer, 0, count)
+            }
+            while (true) {
+                val count = output.read(buffer)
+                if (count < 0) break
+                outputDigest.update(buffer, 0, count)
+            }
+            inputDigest.digest().contentEquals(outputDigest.digest())
+        } }
+}.getOrDefault(false)
+
+internal fun displayProjectTitle(
+    firstLine: String?,
+    syncedTitle: String?,
+    syncedFirstLine: String?,
+): String = when {
+    cleanLocalText(syncedTitle).isBlank() -> firstLine ?: "Nuovo progetto"
+    (firstLine ?: "") == cleanLocalText(syncedFirstLine) -> cleanLocalText(syncedTitle)
+    else -> firstLine ?: cleanLocalText(syncedTitle)
+}
+
+internal fun cleanLocalText(value: String?): String =
+    value?.takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+
 /**
  * Implementazioni delle interfacce di [DataInterfaces] + factory unica.
  * La UI dipende solo da [ZenoData].
@@ -102,6 +136,41 @@ class FileNotesRepository(context: Context, projectId: String, private val onSav
         }
     }
 
+    override fun clearWithUndo(): Boolean = synchronized(writeLock) {
+        synchronized(lock) inner@{
+            pendingWrite?.cancel(false)
+            pendingWrite = null
+            val current = pendingText ?: read(file) ?: return@inner false
+            if (pendingText != null) {
+                if (!writeAtomically(current)) return@inner false
+                pendingText = null
+            }
+            val undo = File(dir, "clear-undo-${System.currentTimeMillis()}-${System.nanoTime()}.txt")
+            if (!copyFileVerified(file, undo)) return@inner false
+            if (!writeAtomically("")) {
+                undo.delete()
+                return@inner false
+            }
+            true
+        }
+    }
+
+    override fun restoreClearedNote(): String? = synchronized(writeLock) {
+        synchronized(lock) inner@{
+            if (!pendingText.isNullOrEmpty() || !read(file).isNullOrEmpty()) return@inner null
+            val undo = dir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("clear-undo-") && it.name.endsWith(".txt") }
+                ?.maxByOrNull { it.lastModified() } ?: return@inner null
+            val text = read(undo) ?: return@inner null
+            if (!writeAtomically(text)) return@inner null
+            pendingWrite?.cancel(false)
+            pendingWrite = null
+            pendingText = null
+            undo.delete()
+            text
+        }
+    }
+
     private fun read(f: File): String? =
         if (f.isFile) runCatching { f.readText(Charsets.UTF_8) }.getOrNull() else null
 
@@ -142,6 +211,7 @@ class FileProjectsRepository(context: Context) : ProjectsRepository {
     private val appContext = context.applicationContext
     private val baseDir = File(appContext.filesDir, "zeno-data").apply { mkdirs() }
     private val projectsDir = File(baseDir, "projects").apply { mkdirs() }
+    private val trashDir = File(appContext.noBackupFilesDir, "zeno-data/trash").apply { mkdirs() }
     private val indexFile = File(baseDir, "projects.tsv")
     private val lock = Any()
     private val repos = mutableMapOf<String, FileNotesRepository>()
@@ -250,10 +320,14 @@ class FileProjectsRepository(context: Context) : ProjectsRepository {
             val text = (repo as? FileNotesRepository)?.loadHead() ?: repo.loadNote()
             val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
             val beatPrefs = appContext.getSharedPreferences("zeno-beat-$id", Context.MODE_PRIVATE)
-            val beatName = beatPrefs.getString("name", "") ?: ""
+            val beatName = cleanLocalText(beatPrefs.getString("name", ""))
+            val titlePrefs = appContext.getSharedPreferences("zeno-sync-title-$id", Context.MODE_PRIVATE)
+            val firstLine = lines.firstOrNull()?.take(60)
+            val syncedTitle = titlePrefs.getString("title", null)
+            val syncedFirstLine = titlePrefs.getString("firstLine", null)
             ZenoProject(
                 id = id,
-                title = lines.firstOrNull()?.take(60) ?: "Nuovo progetto",
+                title = displayProjectTitle(firstLine, syncedTitle, syncedFirstLine),
                 preview = lines.drop(1).take(4).joinToString("\n"),
                 updatedAt = updated,
                 hasBeat = beatName.isNotBlank(),
@@ -272,6 +346,114 @@ class FileProjectsRepository(context: Context) : ProjectsRepository {
         id
     }
 
+    override fun deletedProjects(): List<ZenoProject> = trashDir.listFiles()
+        ?.filter { it.isDirectory && File(it, "project.json").isFile }
+        ?.mapNotNull { folder ->
+            runCatching {
+                val metadata = org.json.JSONObject(File(folder, "project.json").readText(Charsets.UTF_8))
+                ZenoProject(
+                    id = folder.name,
+                    title = cleanLocalText(metadata.optString("title")).ifBlank { "Progetto eliminato" },
+                    preview = cleanLocalText(metadata.optString("preview")),
+                    updatedAt = folder.lastModified(),
+                    hasBeat = cleanLocalText(metadata.optString("beatName")).isNotBlank() ||
+                        File(folder, "beat").listFiles()?.any { it.isFile } == true,
+                    beatName = cleanLocalText(metadata.optString("beatName")),
+                )
+            }.getOrNull()
+        }?.sortedByDescending { it.updatedAt }.orEmpty()
+
+    fun preserveConflictCopy(
+        title: String,
+        text: String,
+        beatName: String,
+        beatFile: File?,
+        syncId: String,
+        remoteRevision: Long,
+    ): Boolean {
+        val beatHash = beatFile?.takeIf { it.isFile && it.length() > 0 }?.let(::fileSha256).orEmpty()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        listOf(title, text, beatName, beatHash).forEachIndexed { index, value ->
+            if (index > 0) digest.update(0x1f.toByte())
+            digest.update(value.toByteArray(Charsets.UTF_8))
+        }
+        val contentHash = digest.digest().joinToString("") { "%02x".format(it) }
+        val safeSyncId = syncId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val folder = File(trashDir, "conflict-$safeSyncId-r$remoteRevision-${contentHash.take(12)}")
+        if (File(folder, "project.json").isFile) return true
+        return runCatching {
+            val notes = File(folder, "notes").apply { mkdirs() }
+            File(notes, "blocco-note.txt").writeText(text, Charsets.UTF_8)
+            check(File(notes, "blocco-note.txt").readText(Charsets.UTF_8) == text)
+            if (beatHash.isNotBlank()) {
+                val beats = File(folder, "beat").apply { mkdirs() }
+                check(copyFileVerified(beatFile!!, File(beats, beatFile.name)))
+            }
+            File(folder, "project.json").writeText(
+                org.json.JSONObject()
+                    .put("title", title.ifBlank { "Copia di conflitto" })
+                    .put("preview", text.lineSequence().drop(1).take(4).joinToString("\n"))
+                    .put("beatName", beatName.takeIf { beatHash.isNotBlank() }.orEmpty())
+                    .put("conflict", true)
+                    .toString(),
+                Charsets.UTF_8,
+            )
+            true
+        }.getOrElse {
+            folder.deleteRecursively()
+            false
+        }
+    }
+
+    override fun restoreDeletedProject(id: String): String? {
+        val source = File(trashDir, id)
+        if (!source.isDirectory || source.canonicalFile.parentFile != trashDir.canonicalFile) return null
+        val metadata = runCatching {
+            org.json.JSONObject(File(source, "project.json").readText(Charsets.UTF_8))
+        }.getOrNull() ?: return null
+        val restoredId = synchronized(lock) {
+            var candidate = newId()
+            while (candidate in index || File(projectsDir, candidate).exists()) candidate = newId()
+            candidate
+        }
+        val projectDir = File(projectsDir, restoredId)
+        val beatDir = File(appContext.filesDir, "beat/$restoredId")
+        if (!copyDirectoryVerified(File(source, "notes"), projectDir) ||
+            !copyDirectoryVerified(File(source, "beat"), beatDir)
+        ) {
+            projectDir.deleteRecursively()
+            beatDir.deleteRecursively()
+            return null
+        }
+        val prefsJson = metadata.optJSONObject("beatPrefs") ?: org.json.JSONObject()
+        val editor = appContext.getSharedPreferences("zeno-beat-$restoredId", Context.MODE_PRIVATE).edit()
+        val keys = prefsJson.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            when (val value = prefsJson.opt(key)) {
+                is String -> editor.putString(key, value)
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is Float -> editor.putFloat(key, value)
+            }
+        }
+        val restoredBeat = beatDir.listFiles()?.firstOrNull { it.isFile && it.length() > 0 }
+        if (restoredBeat != null) {
+            editor.putString("name", cleanLocalText(metadata.optString("beatName")))
+                .putString("localPath", restoredBeat.absolutePath).remove("uri")
+        } else if (!prefsJson.has("uri")) {
+            editor.putString("name", "").remove("localPath").remove("uri")
+        }
+        editor.apply()
+        synchronized(lock) {
+            index[restoredId] = System.currentTimeMillis()
+            writeIndexLocked()
+        }
+        source.deleteRecursively()
+        return restoredId
+    }
+
     /** Create a project folder with an externally assigned, path-safe local ID (used by cloud import). */
     fun ensureProject(id: String) = synchronized(lock) {
         require(id.length in 1..80 && id.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' } && id != "." && id != "..")
@@ -285,19 +467,94 @@ class FileProjectsRepository(context: Context) : ProjectsRepository {
     /** Update the normal project index after a sync import. */
     fun touchForSync(id: String) = touch(id)
 
-    override fun deleteProject(id: String) {
+    override fun deleteProject(id: String): Boolean {
+        val projectDir = File(projectsDir, id)
+        if (!projectDir.isDirectory) return false
+        repos[id]?.flush()
+        val notes = notesFor(id).loadNote()
+        val prefs = appContext.getSharedPreferences("zeno-beat-$id", Context.MODE_PRIVATE)
+        val trash = File(trashDir, "$id-${System.currentTimeMillis()}-${System.nanoTime()}")
+        val saved = runCatching {
+            val archivedNotes = File(trash, "notes")
+            check(copyDirectoryVerified(projectDir, archivedNotes))
+            // flush() can fail while the newest text is still safely held in
+            // the repository; archive that exact snapshot, not a stale disk copy.
+            val archivedNote = File(archivedNotes, "blocco-note.txt")
+            archivedNote.writeText(notes, Charsets.UTF_8)
+            check(archivedNote.readText(Charsets.UTF_8) == notes)
+            val archivedBackup = File(archivedNotes, "blocco-note.txt.bak")
+            archivedBackup.writeText(notes, Charsets.UTF_8)
+            check(archivedBackup.readText(Charsets.UTF_8) == notes)
+            check(copyDirectoryVerified(File(appContext.filesDir, "beat/$id"), File(trash, "beat")))
+            val beatPrefs = org.json.JSONObject()
+            prefs.all.forEach { (key, value) ->
+                when (value) {
+                    is String -> beatPrefs.put(key, value)
+                    is Boolean, is Int, is Long, is Float -> beatPrefs.put(key, value)
+                }
+            }
+            val lines = notes.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(5).toList()
+            File(trash, "project.json").writeText(
+                org.json.JSONObject()
+                    .put("title", lines.firstOrNull()?.take(60) ?: "Nuovo progetto")
+                    .put("preview", lines.drop(1).take(4).joinToString("\n"))
+                    .put("beatName", cleanLocalText(prefs.getString("name", "")))
+                    .put("beatPrefs", beatPrefs)
+                    .toString(),
+                Charsets.UTF_8,
+            )
+            check(File(trash, "project.json").isFile)
+            true
+        }.getOrDefault(false)
+        if (!saved) {
+            trash.deleteRecursively()
+            return false
+        }
+        val beatDir = File(appContext.filesDir, "beat/$id")
+        if (!projectDir.deleteRecursively() || (beatDir.exists() && !beatDir.deleteRecursively())) {
+            return false
+        }
         runCatching {
             val userId = zeno.cloud.SupabaseAuth(appContext, "app.sedici.rap://auth-callback").currentSession()?.userId
             if (userId != null) zeno.cloud.SyncIdentityStore(appContext).markDeleted(userId, id)
-        }
+        }.onFailure { return false }
         synchronized(lock) {
-            repos.remove(id)?.flush()
+            repos.remove(id)
             index.remove(id)
             writeIndexLocked()
         }
-        runCatching { File(projectsDir, id).deleteRecursively() }
-        runCatching { File(appContext.filesDir, "beat/$id").deleteRecursively() }
         runCatching { appContext.deleteSharedPreferences("zeno-beat-$id") }
+        return true
+    }
+
+    private fun copyDirectoryVerified(source: File, destination: File): Boolean = runCatching {
+        if (!source.exists()) {
+            return@runCatching destination.mkdirs() || destination.isDirectory
+        }
+        source.copyRecursively(destination, overwrite = false)
+        val sourceFiles = source.walkTopDown().filter { it.isFile }.associateBy { it.relativeTo(source).path }
+        val destinationFiles = destination.walkTopDown().filter { it.isFile }.associateBy { it.relativeTo(destination).path }
+        sourceFiles.keys == destinationFiles.keys && sourceFiles.all { (relative, file) ->
+            copyFilesMatch(file, destinationFiles.getValue(relative))
+        }
+    }.getOrDefault(false)
+
+    private fun copyFilesMatch(left: File, right: File): Boolean {
+        if (left.length() != right.length()) return false
+        return fileSha256(left) == fileSha256(right)
+    }
+
+    private fun fileSha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(32 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     override fun notesFor(id: String): NotesRepository = synchronized(lock) {
@@ -306,8 +563,9 @@ class FileProjectsRepository(context: Context) : ProjectsRepository {
 
     override fun isEmptyProject(id: String): Boolean {
         val textBlank = notesFor(id).loadNote().isBlank()
-        val beatName = appContext.getSharedPreferences("zeno-beat-$id", Context.MODE_PRIVATE)
-            .getString("name", "") ?: ""
+        val beatName = cleanLocalText(
+            appContext.getSharedPreferences("zeno-beat-$id", Context.MODE_PRIVATE).getString("name", ""),
+        )
         return textBlank && beatName.isBlank()
     }
 

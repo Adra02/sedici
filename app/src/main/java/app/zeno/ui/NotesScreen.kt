@@ -58,23 +58,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.view.ActionMode
-import android.view.HapticFeedbackConstants
-import android.view.Menu
-import android.view.MenuItem
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.VelocityTracker
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
-import android.widget.OverScroller
 import android.widget.EditText
 import app.zeno.data.NotesRepository
 import app.zeno.data.RhymeSections
@@ -88,6 +78,31 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal data class EditorTextStats(val lastWord: String, val usedEndings: Set<String>, val lineCount: Int)
+
+internal fun analyzeEditorText(text: String): EditorTextStats {
+    val endings = mutableSetOf<String>()
+    var lines = 0
+    text.lineSequence().forEach { line ->
+        val trimmed = line.trim()
+        if (trimmed.isNotEmpty()) {
+            lines++
+            val ending = trimmed.substring(trimmed.indexOfLast { it.isWhitespace() } + 1)
+                .trim { !it.isLetterOrDigit() && it != '\'' }.lowercase()
+            if (ending.isNotBlank()) endings += ending
+        }
+    }
+    var end = text.length
+    while (end > 0 && text[end - 1].isWhitespace()) end--
+    var start = end
+    while (start > 0 && !text[start - 1].isWhitespace()) start--
+    val last = text.substring(start, end).trim { !it.isLetterOrDigit() && it != '\'' }
+    return EditorTextStats(last, endings, lines)
+}
+
+internal fun undoRhymedText(currentText: String, previousText: String, generatedText: String): String? =
+    previousText.takeIf { currentText == generatedText }
 
 /**
  * Blocco note libero (testo esatto, niente raggruppamenti) + rimario.
@@ -106,6 +121,7 @@ fun NotesScreen(
     onDismissUpdate: () -> Unit,
     onBack: () -> Unit = {},
     modifier: Modifier = Modifier,
+    updateMessage: String = "",
 ) {
     var text by remember { mutableStateOf(notes.loadNote()) }
     var searchWord by remember { mutableStateOf("") }
@@ -113,7 +129,10 @@ fun NotesScreen(
     var rhymeWord by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var generating by remember { mutableStateOf(false) }
+    var rhymeUndo by remember { mutableStateOf<Pair<String, String>?>(null) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
+    var undoClearAvailable by remember { mutableStateOf(false) }
+    var clearMessage by remember { mutableStateOf("") }
     var studioMessage by remember { mutableStateOf("") }
     var openingStudio by remember { mutableStateOf(false) }
     // Invio a Zeno REC in preparazione: uscendo dal progetto si annulla,
@@ -138,13 +157,13 @@ fun NotesScreen(
     val editorText = remember { object { var value: String? = null } }
     val editorRef = remember { object { var value: EditText? = null } }
 
-    val lastWord = remember(text) {
-        text.trimEnd()
-            .split(Regex("[\\s\\n]+"))
-            .lastOrNull()
-            ?.trim { !it.isLetterOrDigit() && it != '\'' }
-            .orEmpty()
+    var textStats by remember { mutableStateOf(EditorTextStats("", emptySet(), 0)) }
+    LaunchedEffect(text) {
+        val snapshot = text
+        val stats = withContext(Dispatchers.Default) { analyzeEditorText(snapshot) }
+        if (text == snapshot) textStats = stats
     }
+    val lastWord = textStats.lastWord
     val effectiveWord = when {
         searchWord.isNotBlank() -> searchWord.trim()
         cursorWordState.value.isNotBlank() -> cursorWordState.value
@@ -172,13 +191,8 @@ fun NotesScreen(
 
     // Finali gia' usati: calcolati solo quando il testo cambia, non a
     // ogni ricomposizione (con testo lungo bloccava la schermata).
-    val usedEndings = remember(text) {
-        text.lines().map { line ->
-            line.trim().split(Regex("\\s+")).lastOrNull()
-                ?.trim { !it.isLetterOrDigit() && it != '\'' }?.lowercase().orEmpty()
-        }.filter { it.isNotBlank() }.toSet()
-    }
-    val lineCount = remember(text) { text.lines().count { it.isNotBlank() } }
+    val usedEndings = textStats.usedEndings
+    val lineCount = textStats.lineCount
 
     // Tastiera aperta/chiusa: l'editor cambia altezza. Senza questo il
     // cursore puo' finire nascosto sotto la tastiera o restare spazio
@@ -223,6 +237,7 @@ fun NotesScreen(
                 }
             }
             if(update!=null){Spacer(Modifier.height(8.dp));Row(verticalAlignment=Alignment.CenterVertically){Text("Aggiornamento ${update.versionName}",color=ZenoColors.TextPrimary,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f));PillChip("Aggiorna",true,{onInstallUpdate(update)});Spacer(Modifier.width(8.dp));PillChip("Dopo",false,onDismissUpdate)}}
+            if(updateMessage.isNotBlank()) Text(updateMessage,color=ZenoColors.TextSecondary,fontSize=12.sp,modifier=Modifier.padding(top=4.dp))
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment=Alignment.CenterVertically){
                 PillChip(if(openingStudio)"Apro Zeno REC…" else "Apri in Zeno REC",true,{
@@ -264,16 +279,56 @@ fun NotesScreen(
             }
         }
 
+        if (undoClearAvailable || clearMessage.isNotBlank()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (clearMessage.isNotBlank()) {
+                    Text(clearMessage, color = Color(0xFFFF6B6B), modifier = Modifier.weight(1f))
+                } else {
+                    Text("Testo cancellato.", color = ZenoColors.TextSecondary, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        scope.launch {
+                            val restored = withContext(Dispatchers.IO) { notes.restoreClearedNote() }
+                            if (restored != null) {
+                                text = restored
+                                editorRef.value?.let { editor ->
+                                    editor.setText(restored)
+                                    editor.setSelection(restored.length)
+                                }
+                                undoClearAvailable = false
+                                clearMessage = ""
+                            } else {
+                                clearMessage = "Non riesco a ripristinare la copia."
+                            }
+                        }
+                    }) { Text("Annulla") }
+                }
+            }
+        }
 
         if(confirmDeleteAll){
             AlertDialog(
                 onDismissRequest={confirmDeleteAll=false},
                 title={Text("Cancella tutto?")},
-                text={Text("Cancelli tutto il testo scritto.")},
+                text={Text("Cancelli tutto il testo scritto. Prima ne salvo una copia ripristinabile.")},
                 confirmButton={TextButton(onClick={
                     confirmDeleteAll=false
-                    editorRef.value?.let{editor->runCatching{editor.text.clear();editor.setSelection(0)}}
-                    text="";runCatching{notes.saveNote("")};searchWord=""
+                    clearMessage = ""
+                    scope.launch {
+                        val cleared = withContext(Dispatchers.IO) { notes.clearWithUndo() }
+                        if (cleared) {
+                            editorRef.value?.let { editor ->
+                                runCatching { editor.text.clear(); editor.setSelection(0) }
+                            }
+                            text = ""
+                            searchWord = ""
+                            undoClearAvailable = true
+                        } else {
+                            clearMessage = "Non posso cancellare il testo senza aver verificato la copia."
+                        }
+                    }
                 }){Text("Cancella tutto")}},
                 dismissButton={TextButton(onClick={confirmDeleteAll=false}){Text("Annulla")}},
             )
@@ -318,7 +373,7 @@ fun NotesScreen(
                     val progress=if(beat.durationMs>0)shownMs.toFloat()/beat.durationMs else 0f
                     bars.forEachIndexed{i,peak->
                         val x=step*i+step/2; val half=peak.coerceIn(0.06f,1f)*(size.height/2-2f)
-                        drawLine(if(i.toFloat()/bars.size<=progress)ZenoColors.Accent else ZenoColors.Outline,
+                        drawLine(if(i.toFloat()/bars.size<=progress)ZenoColors.WaveformBeat else ZenoColors.Waveform,
                             Offset(x,size.height/2-half),Offset(x,size.height/2+half),strokeWidth=2.5f,cap=StrokeCap.Round)
                     }
                 }
@@ -363,6 +418,23 @@ fun NotesScreen(
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
+            rhymeUndo?.let { (previousText, generatedText) ->
+                if (generatedText == text) {
+                    TextButton(
+                        modifier = Modifier.align(Alignment.End),
+                        onClick = {
+                            val restored = undoRhymedText(text, previousText, generatedText)
+                            if (restored != null) {
+                                pendingCursorEnd.value = true
+                                pendingCursorEnd.showKeyboard = imeVisible
+                                text = restored
+                                runCatching { notes.saveNote(restored) }
+                            }
+                            rhymeUndo = null
+                        },
+                    ) { Text("Annulla rima") }
+                }
+            }
             if (rhymeResults.perfect.isEmpty() && rhymeResults.imperfect.isEmpty()) {
                 Text(
                     text = if (effectiveWord.length < 2) {
@@ -396,11 +468,13 @@ fun NotesScreen(
                                     text.isEmpty() || text.endsWith("\n") -> ""
                                     else -> "\n"
                                 }
+                                val updatedText = text + separator + generated
+                                rhymeUndo = text to updatedText
                                 pendingCursorEnd.value = true
                                 // Tastiera com'era: aperta resta aperta, chiusa resta chiusa.
                                 pendingCursorEnd.showKeyboard = imeVisible
-                                text = text + separator + generated
-                                runCatching { notes.saveNote(text) }
+                                text = updatedText
+                                runCatching { notes.saveNote(updatedText) }
                                 searchWord = ""
                             }
                         }
@@ -485,301 +559,15 @@ fun NotesScreen(
                     }
                 }.apply {
                     editorRef.value = this
-                    setTextIsSelectable(true)
-                    // Nel menu selezione nativo aggiungi Cancella tutto.
-                    customSelectionActionModeCallback = object : ActionMode.Callback {
-                        override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
-                            menu?.add(Menu.NONE, 9001, Menu.NONE, "Cancella tutto")
-                            return true
-                        }
-                        override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?) = false
-                        override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
-                            if (item?.itemId == 9001) {
-                                setText(""); setSelection(0); mode?.finish(); return true
-                            }
-                            return false
-                        }
-                        override fun onDestroyActionMode(mode: ActionMode?) {}
-                    }
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    setText(text)
-                    editorText.value = text
-                    setSelection(text.length)
-                    hint = "Scrivi qui il tuo testo…"
-                    setHintTextColor(0xFF9A9A9A.toInt())
-                    setTextColor(0xFFFFFFFF.toInt())
-                    textSize = 17f
-                    setLineSpacing(0f, 1.35f)
-                    gravity = Gravity.TOP or Gravity.START
-                    background = null
-                    inputType = InputType.TYPE_CLASS_TEXT or
-                        InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                        InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-                    isSingleLine = false
-                    maxLines = Int.MAX_VALUE
-                    isVerticalScrollBarEnabled = true
-                    scrollBarStyle = android.view.View.SCROLLBARS_INSIDE_OVERLAY
-                    overScrollMode = android.view.View.OVER_SCROLL_ALWAYS
-                    isNestedScrollingEnabled = true
-                    // Padding in dp veri, non pixel: uguale su ogni telefono.
-                    val pad = context.resources.displayMetrics.density
-                    setPadding((16 * pad).toInt(), (12 * pad).toInt(), (16 * pad).toInt(), (36 * pad).toInt())
-                    // Scorrimento fluido: trascinare scorre soltanto e non
-                    // apre la tastiera; solo un tocco breve mette il cursore
-                    // e apre la tastiera.
-                    // Focalizzabile per accessibilita'/tastiera fisica, ma il
-                    // tocco lo gestiamo noi: niente tastiera da trascinamento.
                     isFocusable = true
-                    isFocusableInTouchMode = false
-                    val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-                    val scroller = OverScroller(context).apply { setFriction(0.008f) }
-                    var downY = 0f
-                    var lastY = 0f
-                    var dragging = false
-                    var tracker: VelocityTracker? = null
-                    var longPressFired = false
-                    var downX = 0f
-                    var lastTapTime = 0L
-                    var lastTapX = 0f
-                    var lastTapY = 0f
-                    var pendingLongPress: Runnable? = null
-                    var selectionAnchorStart = 0
-                    var selectionAnchorEnd = 0
-                    fun startFallbackSelectionMenu(editor: EditText) {
-                        // Se il menu nativo non parte (anche a tastiera aperta),
-                        // menu equivalente: selezione parziale resta evidenziata,
-                        // Seleziona tutto e Cancella tutto sempre disponibili.
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        editor.startActionMode(object : ActionMode.Callback {
-                            override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
-                                // Anche su spazio vuoto/testo vuoto: Incolla deve esserci.
-                                if (editor.hasSelection()) {
-                                    menu?.add(Menu.NONE, 1, 0, "Copia")
-                                    menu?.add(Menu.NONE, 2, 1, "Taglia")
-                                }
-                                val hasClip = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
-                                    ?.getItemAt(0)?.coerceToText(context)?.isNotEmpty() == true
-                                if (hasClip) menu?.add(Menu.NONE, 3, 2, "Incolla")
-                                if (editor.text.isNotEmpty()) {
-                                    menu?.add(Menu.NONE, 4, 3, "Seleziona tutto")
-                                    menu?.add(Menu.NONE, 5, 4, "Cancella tutto")
-                                }
-                                return (menu?.size() ?: 0) > 0
-                            }
-                            override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?) = false
-                            override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
-                                val start = minOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(0)
-                                val end = maxOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(start)
-                                when (item?.itemId) {
-                                    1 -> if (end > start) clipboard.setPrimaryClip(
-                                        ClipData.newPlainText("Zeno Start", editor.text.subSequence(start, end)))
-                                    2 -> if (end > start) {
-                                        clipboard.setPrimaryClip(
-                                            ClipData.newPlainText("Zeno Start", editor.text.subSequence(start, end)))
-                                        editor.text.delete(start, end)
-                                    }
-                                    3 -> clipboard.primaryClip?.takeIf { it.itemCount > 0 }
-                                        ?.getItemAt(0)?.coerceToText(context)?.let { pasted ->
-                                            editor.text.replace(start, end, pasted)
-                                        }
-                                    4 -> {
-                                        editor.setSelection(0, editor.text.length)
-                                        mode?.finish()
-                                        // Menu nuovo con Copia/Taglia ora che c'e' selezione.
-                                        editor.post { runCatching { startFallbackSelectionMenu(editor) } }
-                                        return true
-                                    }
-                                    5 -> { editor.text.clear(); editor.setSelection(0) }
-                                    else -> return false
-                                }
-                                mode?.finish(); return true
-                            }
-                            override fun onDestroyActionMode(mode: ActionMode?) {}
-                        }, ActionMode.TYPE_FLOATING)
-                    }
-                    fun selectWordAt(editor: EditText, x: Float, y: Float) {
-                        editor.isFocusable = true
-                        editor.isFocusableInTouchMode = true
-                        editor.requestFocus()
-                        val offset = runCatching { editor.getOffsetForPosition(x, y) }
-                            .getOrDefault(editor.text.length)
-                            .coerceIn(0, editor.text.length)
-                        val content = editor.text.toString()
-                        var start = offset
-                        var end = offset
-                        while (start > 0 && !content[start - 1].isWhitespace()) start--
-                        while (end < content.length && !content[end].isWhitespace()) end++
-                        selectionAnchorStart = start
-                        selectionAnchorEnd = end
-                        if (end > start) editor.setSelection(start, end)
-                        else editor.setSelection(offset)
-                        // Menu nativo Android: Copia / Taglia / Incolla /
-                        // Seleziona tutto / Cancella tutto. La tastiera resta
-                        // aperta: non nasconderla e non togliere il focus.
-                        val nativeStarted = runCatching { editor.performLongClick() }
-                            .getOrDefault(false)
-                        if (!editor.hasSelection() && end > start) editor.setSelection(start, end)
-                        // Niente menu nativo (spazio vuoto, testo vuoto, OEM):
-                        // menu nostro sempre, cosi' Incolla/Seleziona tutto ci sono.
-                        if (!nativeStarted) {
-                            runCatching { startFallbackSelectionMenu(editor) }
-                        }
-                        editor.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    }
-                    fun maxScrollY(): Int {
-                        val content = layout?.height ?: 0
-                        return maxOf(0, content + paddingTop + paddingBottom - height)
-                    }
-                    fun flingStep() {
-                        if (scroller.computeScrollOffset()) {
-                            scrollY = scroller.currY.coerceIn(0, maxScrollY())
-                            postOnAnimation { flingStep() }
-                        }
-                    }
-                    setOnTouchListener { view, event ->
-                        val editor = view as EditText
-                        // Con una selezione attiva comanda Android: maniglie,
-                        // menu Copia/Taglia/Incolla/Seleziona tutto.
-                        if (editor.hasSelection() &&
-                            event.actionMasked != MotionEvent.ACTION_DOWN) {
-                            return@setOnTouchListener false
-                        }
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> {
-                                if (editor.hasSelection()) {
-                                    // Tocco sulle maniglie/selezione: nativo.
-                                    return@setOnTouchListener false
-                                }
-                                scroller.forceFinished(true)
-                                downX = event.x
-                                downY = event.y; lastY = event.y; dragging = false
-                                longPressFired = false
-                                tracker?.recycle(); tracker = VelocityTracker.obtain()
-                                tracker?.addMovement(event)
-                                pendingLongPress?.let { editor.removeCallbacks(it) }
-                                val pressX = event.x; val pressY = event.y
-                                val runnable = Runnable {
-                                    if (!dragging) {
-                                        longPressFired = true
-                                        selectWordAt(editor, pressX, pressY)
-                                    }
-                                }
-                                pendingLongPress = runnable
-                                editor.postDelayed(runnable, 380)
-                                true
-                            }
-                            MotionEvent.ACTION_MOVE -> {
-                                tracker?.addMovement(event)
-                                if (longPressFired) {
-                                    // Pressione lunga + trascina: allarga la selezione.
-                                    val offset = runCatching {
-                                        editor.getOffsetForPosition(event.x, event.y)
-                                    }.getOrDefault(selectionAnchorEnd)
-                                        .coerceIn(0, editor.text.length)
-                                    when {
-                                        offset < selectionAnchorStart ->
-                                            editor.setSelection(offset, selectionAnchorEnd)
-                                        offset > selectionAnchorEnd ->
-                                            editor.setSelection(selectionAnchorStart, offset)
-                                        selectionAnchorEnd > selectionAnchorStart ->
-                                            editor.setSelection(selectionAnchorStart, selectionAnchorEnd)
-                                    }
-                                    // Vicino ai bordi: scorri per selezionare oltre.
-                                    val edge = 48 * context.resources.displayMetrics.density
-                                    if (event.y < edge) {
-                                        editor.scrollY = (editor.scrollY - 24).coerceAtLeast(0)
-                                    } else if (event.y > editor.height - edge) {
-                                        editor.scrollY = (editor.scrollY + 24).coerceAtMost(maxScrollY())
-                                    }
-                                    return@setOnTouchListener true
-                                }
-                                // Solo trascinamento verticale = scorrimento. Orizzontale
-                                // non deve chiudere tastiera ne' far saltare il testo.
-                                if (!dragging && kotlin.math.abs(event.y - downY) > touchSlop &&
-                                    kotlin.math.abs(event.y - downY) > kotlin.math.abs(event.x - downX)) {
-                                    pendingLongPress?.let { editor.removeCallbacks(it) }
-                                    dragging = true
-                                    // Tastiera aperta (editor o ricerca rime): chiudila,
-                                    // sta scorrendo. Prima con la ricerca aperta restava.
-                                    val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                                    imm.hideSoftInputFromWindow(editor.windowToken, 0)
-                                    focusManager.clearFocus(force = true)
-                                    editor.clearFocus()
-                                    editor.isFocusableInTouchMode = false
-                                } else if (!dragging && kotlin.math.abs(event.x - downX) > touchSlop) {
-                                    pendingLongPress?.let { editor.removeCallbacks(it) }
-                                }
-                                if (dragging) {
-                                    val dy = (lastY - event.y) * 1.18f
-                                    editor.scrollY = (editor.scrollY + dy.roundToInt()).coerceIn(0, maxScrollY())
-                                }
-                                lastY = event.y
-                                true
-                            }
-                            MotionEvent.ACTION_UP -> {
-                                pendingLongPress?.let { editor.removeCallbacks(it) }
-                                if (longPressFired) {
-                                    tracker?.recycle(); tracker = null
-                                    return@setOnTouchListener true
-                                }
-                                tracker?.addMovement(event)
-                                if (dragging) {
-                                    tracker?.computeCurrentVelocity(1000)
-                                    val velocity = (-(tracker?.yVelocity ?: 0f) * 1.18f).roundToInt()
-                                    if (kotlin.math.abs(velocity) > ViewConfiguration.get(context).scaledMinimumFlingVelocity) {
-                                        scroller.fling(0, editor.scrollY, 0, velocity, 0, 0, 0, maxScrollY())
-                                        editor.postOnAnimation { flingStep() }
-                                    }
-                                } else if (System.currentTimeMillis() - lastTapTime < 320 &&
-                                    kotlin.math.abs(event.x - lastTapX) < touchSlop * 3 &&
-                                    kotlin.math.abs(event.y - lastTapY) < touchSlop * 3) {
-                                    // Doppio tocco: seleziona la parola.
-                                    lastTapTime = 0L
-                                    selectWordAt(editor, event.x, event.y)
-                                } else {
-                                    lastTapTime = System.currentTimeMillis()
-                                    lastTapX = event.x; lastTapY = event.y
-                                    // Tocco breve: cursore lì e tastiera aperta.
-                                    editor.isFocusable = true
-                                    editor.isFocusableInTouchMode = true
-                                    editor.requestFocus()
-                                    val offset = runCatching {
-                                        editor.getOffsetForPosition(event.x, event.y)
-                                    }.getOrDefault(editor.text.length)
-                                    editor.setSelection(offset.coerceIn(0, editor.text.length))
-                                    val imm = context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                                    // Tocco esplicito: riapri anche se l'aveva chiusa col tasto indietro.
-                                    imm.showSoftInput(editor, 0)
-                                    val tappedOffset = editor.selectionEnd
-                                    editor.postDelayed({
-                                        runCatching {
-                                            if (editor.isFocused && !editor.hasSelection() &&
-                                                editor.selectionEnd == tappedOffset) {
-                                                editor.bringPointIntoView(tappedOffset)
-                                            }
-                                        }
-                                    }, 350)
-                                }
-                                tracker?.recycle(); tracker = null
-                                true
-                            }
-                            MotionEvent.ACTION_CANCEL -> {
-                                pendingLongPress?.let { editor.removeCallbacks(it) }
-                                tracker?.recycle(); tracker = null
-                                true
-                            }
-                            else -> true
-                        }
-                    }
+                    isFocusableInTouchMode = true
                     addTextChangedListener(object : TextWatcher {
                         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                         override fun afterTextChanged(editable: Editable?) {
                             val newText = editable?.toString().orEmpty()
                             editorText.value = newText
+                            if (rhymeUndo?.second != newText) rhymeUndo = null
                             if (newText != text) {
                                 text = newText
                                 notes.saveNote(newText)

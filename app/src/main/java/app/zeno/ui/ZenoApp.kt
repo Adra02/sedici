@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -36,6 +39,7 @@ import app.zeno.cloud.StartSyncWorker
 import zeno.cloud.SyncScheduling
 import app.zeno.data.FileProjectsRepository
 import app.zeno.data.ZenoProject
+import app.zeno.data.cleanLocalText
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -74,9 +78,13 @@ import kotlinx.coroutines.withContext
   val scope=rememberCoroutineScope()
   var showAccount by remember{mutableStateOf(false)}
   var update by remember{mutableStateOf<UpdateInfo?>(null)}
+  var updateMessage by remember{mutableStateOf("")}
+  var updateChecking by remember{mutableStateOf(false)}
   var pickMessage by remember{mutableStateOf("")}
   var syncLines by remember{mutableStateOf(initialSyncLines)}
+  var syncExpanded by remember{mutableStateOf(false)}
   var picking by remember{mutableStateOf(false)}
+  LaunchedEffect(initialSyncLines){syncLines=initialSyncLines}
   // Invio a Zeno REC in preparazione: se si esce dal picker (indietro)
   // prima che finisca, Zeno REC non deve aprirsi da solo dopo.
   val pickCancel=remember{object{var value:(() -> Unit)?=null}}
@@ -86,14 +94,28 @@ import kotlinx.coroutines.withContext
    if(pickForStudio)return@LaunchedEffect
    while(true){data.updates.checkForUpdate{if(it!=null)update=it};delay(11*60*1000L)}
   }
+  fun checkUpdatesManually(){
+   if(updateChecking)return
+   updateChecking=true;updateMessage="Controllo gli aggiornamenti…"
+   data.updates.checkForUpdateManually{found,message->
+    update=found;updateMessage=message.orEmpty();updateChecking=false
+   }
+  }
+  fun installUpdate(info:UpdateInfo){
+   updateMessage="Scarico aggiornamento… 0%"
+   data.updates.downloadAndInstall(info,{percent->updateMessage="Scarico aggiornamento… $percent%"},{error->updateMessage=error})
+  }
   // Doppio tocco: un solo nuovo progetto / un solo selettore beat.
   val newGuard=remember{object{var value=false}}
   val importGuard=remember{object{var value=false}}
   val launcher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->importGuard.value=false;if(uri!=null)beat.import(uri)}
   var openId by remember{mutableStateOf<String?>(null)}
+  var closingProject by remember{mutableStateOf(false)}
   var projects by remember{mutableStateOf<List<ZenoProject>>(emptyList())}
+  var deletedProjects by remember{mutableStateOf<List<ZenoProject>>(emptyList())}
   var projectsLoaded by remember{mutableStateOf(false)}
-  fun refresh(){scope.launch{val list=withContext(Dispatchers.IO){data.projects.listProjects()};projects=list;projectsLoaded=true}}
+  var deleteMessage by remember{mutableStateOf("")}
+  fun refresh(){scope.launch{val lists=withContext(Dispatchers.IO){data.projects.listProjects() to data.projects.deletedProjects()};projects=lists.first;deletedProjects=lists.second;projectsLoaded=true}}
   LaunchedEffect(authRevision){refresh()}
   // Sync triggers: before this, edits after the login gate uploaded only
   // via Account dialog, app restart, or a background worker that skipped
@@ -128,16 +150,22 @@ import kotlinx.coroutines.withContext
   LaunchedEffect(openId){if(openId==null)newGuard.value=false}
   fun closeProject(){
    val id=openId?:return
-   data.projects.flush();beat.closeProject()
-   // Auto-delete only a never-synced empty note. A synced project that
-   // looks empty here (beat/text not downloaded yet) must not become a
-   // cloud tombstone deleting it everywhere.
-   val synced=runCatching{
-    val user=accountAuth.currentSession()?.userId
-    user!=null&&SyncIdentityStore(context).findSyncId(user,id)!=null
-   }.getOrDefault(false)
-   if(!synced&&data.projects.isEmptyProject(id))data.projects.deleteProject(id)
-   openId=null;refresh();syncHomeNow()
+   beat.closeProject()
+   closingProject=true
+   openId=null
+   scope.launch{
+    withContext(Dispatchers.IO){
+     data.projects.flush()
+     // Only delete a never-synced empty note. A synced project that looks
+     // empty here must not become a cloud tombstone.
+     val synced=runCatching{
+      val user=accountAuth.currentSession()?.userId
+      user!=null&&SyncIdentityStore(context).findSyncId(user,id)!=null
+     }.getOrDefault(false)
+     if(!synced&&data.projects.isEmptyProject(id))data.projects.deleteProject(id)
+    }
+    closingProject=false;refresh();syncHomeNow()
+   }
   }
   fun openProject(id:String){beat.switchProject(id);openId=id}
   // Picker lanciato da Zeno REC su Zeno Start gia' aperta (singleTop): chiudi il
@@ -163,9 +191,9 @@ import kotlinx.coroutines.withContext
      val text=data.projects.notesFor(id).loadNote()
      data.projects.flush()
      val prefs=context.getSharedPreferences("zeno-beat-$id",Context.MODE_PRIVATE)
-     val file=prefs.getString("localPath",null)?.let{File(it)}?.takeIf{it.isFile&&it.length()>0}
-     val uri=prefs.getString("uri",null)?.let{runCatching{Uri.parse(it)}.getOrNull()}
-     Triple(text,file to uri,prefs.getString("name","")?:"")
+     val file=cleanLocalText(prefs.getString("localPath",null)).takeIf{it.isNotBlank()}?.let{File(it)}?.takeIf{it.isFile&&it.length()>0}
+     val uri=cleanLocalText(prefs.getString("uri",null)).takeIf{it.isNotBlank()}?.let{runCatching{Uri.parse(it)}.getOrNull()}
+     Triple(text,file to uri,cleanLocalText(prefs.getString("name","")))
     }}.getOrElse{picking=false;pickMessage="Non riesco a leggere questo progetto. Riprova.";return@launch}
     val currentAccount = runCatching {
      SupabaseAuth(context,"app.sedici.rap://auth-callback").currentSession()
@@ -177,14 +205,16 @@ import kotlinx.coroutines.withContext
      withContext(Dispatchers.IO){cloudSync.syncNow()}
     } else null
     if(pickSync?.getOrNull()?.warnings?.let{it>0}==true)queueSync(120)
-    val syncOk = pickSync?.isSuccess==true
-    val cloudSyncId = if(syncOk) runCatching {
-     currentAccount?.let { SyncIdentityStore(context).getOrCreate(it.userId,id) }
-    }.getOrNull() else null
-    if(currentAccount != null && cloudSyncId == null){
+    val cloudSyncId = if(currentAccount != null) runCatching {
+     SyncIdentityStore(context).getOrCreate(currentAccount.userId,id)
+    }.getOrElse {
      picking=false
-     pickMessage="Questo progetto è già associato a un altro account. Accedi con l'account proprietario prima di aprirlo in REC."
+     pickMessage=it.message ?: "Questo progetto non può essere collegato all'account corrente."
      return@launch
+    } else null
+    if (pickSync?.isFailure == true) {
+     queueSync(120)
+     pickMessage="Cloud non raggiungibile: apro la copia locale e riproverò la sincronizzazione."
     }
     pickCancel.value=StudioShare.openInStudio(context,loaded.first,loaded.second.first,loaded.second.second,loaded.third,
      onError={err->picking=false;pickMessage=err},
@@ -202,22 +232,58 @@ import kotlinx.coroutines.withContext
    if(id==null){
     Column(Modifier.fillMaxSize()){
      if(!pickForStudio){
-      Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=2.dp),horizontalArrangement=Arrangement.End){
+      Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal=12.dp,vertical=2.dp),horizontalArrangement=Arrangement.End){
+       TextButton(enabled=!updateChecking,onClick={checkUpdatesManually()}){
+        Text(if(updateChecking)"Controllo…" else "Controlla aggiornamenti",color=ZenoColors.TextSecondary)
+       }
        TextButton(onClick={showAccount=true}){
         Text(if(accountAuth.currentSession()==null)"Account · Sync" else "Account · connesso",color=ZenoColors.TextPrimary)
        }
       }
       if(showAccount) AccountSyncDialog(accountAuth,cloudSync,onDismiss={showAccount=false;refresh()},refreshKey=authRevision,onLoggedOut={showAccount=false;openId=null;projects=emptyList();projectsLoaded=false;onLoggedOut()},onSyncWarnings={queueSync(120)})
-      SyncMessageLines(syncLines,Modifier.padding(horizontal=16.dp,vertical=4.dp))
+      if(syncLines.isNotEmpty()){
+       Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+        Text(syncLines.first().text,color=when(syncLines.first().severity){
+         zeno.cloud.SyncSeverity.SUCCESS->ZenoColors.Success
+         zeno.cloud.SyncSeverity.WARNING->androidx.compose.ui.graphics.Color(0xFFFBBF24)
+         zeno.cloud.SyncSeverity.ERROR->androidx.compose.ui.graphics.Color(0xFFFF6B6B)
+         zeno.cloud.SyncSeverity.INFO->ZenoColors.TextSecondary
+        },maxLines=2,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,modifier=Modifier.weight(1f),fontSize=12.sp)
+        if(syncLines.size>1) TextButton(onClick={syncExpanded=!syncExpanded}){
+         Text(if(syncExpanded)"Nascondi" else "Dettagli",fontSize=12.sp)
+        }
+       }
+       if(syncExpanded&&syncLines.size>1){
+        Column(Modifier.fillMaxWidth().heightIn(max=128.dp).verticalScroll(rememberScrollState()).padding(horizontal=16.dp)){
+         SyncMessageLines(syncLines.drop(1))
+        }
+       }
+      }
+      if(deleteMessage.isNotBlank()) Text(deleteMessage,color=androidx.compose.ui.graphics.Color(0xFFFF6B6B),fontSize=12.sp,modifier=Modifier.padding(horizontal=16.dp,vertical=2.dp))
      }
      Box(Modifier.weight(1f)){
       ProjectsScreen(projects,update,
-       onOpen={if(pickForStudio)pickProject(it)else openProject(it)},
+       onOpen={if(!closingProject){if(pickForStudio)pickProject(it)else openProject(it)}},
        onNew={if(!newGuard.value){newGuard.value=true;openProject(data.projects.createProject());queueSync(30)}},
-       onDelete={data.projects.deleteProject(it);refresh();syncHomeNow()},
-       onInstallUpdate={data.updates.downloadAndInstall(it)},
+       onDelete={
+        val projectId=it
+        scope.launch{
+         val deleted=withContext(Dispatchers.IO){data.projects.deleteProject(projectId)}
+         if(deleted){deleteMessage="";refresh();syncHomeNow()}
+         else deleteMessage="Non ho eliminato il progetto: la copia di sicurezza non è verificata."
+        }
+       },
+       trashedProjects=deletedProjects,
+       onRestore={trashId->
+        scope.launch{
+         val restored=withContext(Dispatchers.IO){data.projects.restoreDeletedProject(trashId)}
+         if(restored!=null){deleteMessage="Copia ripristinata come nuovo progetto.";refresh();queueSync(5)}
+         else deleteMessage="Non riesco a ripristinare la copia."
+        }
+       },
+       onInstallUpdate={installUpdate(it)},
        onDismissUpdate={update?.let{data.updates.snooze(it.versionName)};update=null},
-       pickForStudio=pickForStudio,loading=!projectsLoaded)
+       pickForStudio=pickForStudio,loading=!projectsLoaded,updateMessage=updateMessage)
      }
      if(pickForStudio&&pickMessage.isNotBlank()){
       Text(pickMessage,color=if(pickMessage.startsWith("Preparo"))ZenoColors.TextSecondary else androidx.compose.ui.graphics.Color(0xFFFF6B6B),fontSize=14.sp,
@@ -228,9 +294,9 @@ import kotlinx.coroutines.withContext
     key(id){
      NotesScreen(data.projects.notesFor(id),data.rhymes,beat,update,
       {if(!importGuard.value){importGuard.value=true;runCatching{launcher.launch(arrayOf("audio/*"))}.onFailure{importGuard.value=false}}},
-      {data.updates.downloadAndInstall(it)},
+      {installUpdate(it)},
       {update?.let{data.updates.snooze(it.versionName)};update=null},
-      onBack={closeProject()})
+      onBack={closeProject()},updateMessage=updateMessage)
     }
    }
   }

@@ -4,14 +4,20 @@ import android.app.Activity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -250,52 +256,38 @@ fun GoogleAccountGate(
         return
     }
 
-    if (busy || (syncedUserId != current.userId && !continueAfterFailure)) {
-        Column(
-            Modifier.fillMaxSize().padding(28.dp),
-            verticalArrangement = Arrangement.Center,
-        ) {
-            if (busy || !syncFailed) {
-                Row { CircularProgressIndicator(); Text("  Sincronizzo i tuoi progetti…") }
-            } else if (syncFailed) {
-                Text(
-                    "Sincronizzazione non riuscita",
-                    color = Color(0xFFFF6B6B),
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                SyncMessageLines(lines, Modifier.padding(top = 12.dp, bottom = 20.dp))
-                androidx.compose.material3.Button(
-                    onClick = { scope.launch { runFirstSync(current) } },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Riprova") }
-                TextButton(
-                    onClick = { continueAfterFailure = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Apri i progetti dell'account") }
-                // Wrong account in this app is a real cause of "projects do
-                // not sync": never trap the user here without a way out.
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            runCatching { withContext(Dispatchers.IO) { auth.logout() } }
-                            session = null
-                            syncedUserId = null
-                            syncFailed = false
-                            lines = emptyList()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Esci e usa un altro account Google") }
+    Box(Modifier.fillMaxSize()) {
+        content(current, {
+            session = null
+            syncedUserId = null
+            syncFailed = false
+            continueAfterFailure = false
+            lines = emptyList()
+        }, lines)
+        if (syncedUserId != current.userId && !continueAfterFailure) {
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (busy) CircularProgressIndicator()
+                    Text(
+                        if (busy) "  Sincronizzo i progetti in background"
+                        else "  Sincronizzazione non riuscita",
+                        modifier = Modifier.weight(1f),
+                        color = if (syncFailed) Color(0xFFFF6B6B) else MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (syncFailed) {
+                        TextButton(onClick = { scope.launch { runFirstSync(current) } }) { Text("Riprova") }
+                    }
+                    TextButton(onClick = { continueAfterFailure = true }) { Text("Salta") }
+                }
             }
         }
-        return
     }
-
-    content(current, {
-        session = null
-        syncedUserId = null
-        syncFailed = false
-        continueAfterFailure = false
-        lines = emptyList()
-    }, lines)
 }

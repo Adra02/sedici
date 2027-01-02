@@ -2,13 +2,10 @@ package app.zeno.cloud
 
 import android.content.Context
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.util.UUID
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import zeno.cloud.*
 import app.zeno.data.FileProjectsRepository
+import app.zeno.data.cleanLocalText
 
 /** Bridges the existing Start file-note + per-project beat store to the common Zeno project record. */
 class StartProjectSyncPort(context: Context, private val repository: FileProjectsRepository) : ProjectSyncPort {
@@ -48,25 +45,26 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
             textRepo.flush()
             val text = textRepo.loadNote()
             val prefs = app.getSharedPreferences("zeno-beat-$id", Context.MODE_PRIVATE)
-            val beatName = prefs.getString("name", "") ?: ""
+            val beatName = cleanLocalText(prefs.getString("name", ""))
             val beatFile = prefs.getString("localPath", null)?.let(::File)
                 ?.takeIf { it.isFile && it.length() > 0 }
                 ?: File(app.filesDir, "beat/$id").listFiles()?.filter { it.isFile && it.length() > 0 && !it.name.endsWith(".tmp") }
                     ?.maxByOrNull { it.lastModified() }
-            val snapshot = createSnapshot(id, beatFile, beatName)
             val derived = firstLine(text)
             // Was a second `val prefs` in this scope: Start did not compile,
             // so the beat held by Start could never be re-uploaded by it.
             val titleStore = titlePrefs(id)
-            val syncedTitle = titleStore.getString("title", null)?.takeIf { it.isNotBlank() }
-            val syncedFirstLine = titleStore.getString("firstLine", null)
+            val syncedTitle = cleanLocalText(titleStore.getString("title", null)).takeIf { it.isNotBlank() }
+            val syncedFirstLine = cleanLocalText(titleStore.getString("firstLine", null))
             val title = when {
                 syncedTitle != null && derived == syncedFirstLine -> syncedTitle
                 derived != null -> derived
                 syncedTitle != null -> syncedTitle
                 else -> project.title
             }
-            SyncProject(id, syncId, title, text, beatName, beatFile, snapshot, project.updatedAt)
+            // Start syncs only the shared text/beat lanes. It must never
+            // manufacture or restore an app snapshot that could replace REC data.
+            SyncProject(id, syncId, title, text, beatName, beatFile, File(staging, "no-start-snapshot"), project.updatedAt)
                 .also { cache[syncId] = it }
         }
     }
@@ -84,8 +82,8 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
         repository.ensureProject(localId)
         identities.bind(userId, localId, remote.id)
 
-        // The app snapshot is an archive of this app's own note/beat payload. Extract only its fixed paths.
-        if (appSnapshot != null && appSnapshot.isFile) restoreSnapshot(appSnapshot, localId)
+        // Start has no independent snapshot lane; only merge the shared note
+        // and beat so REC's recordings can never be overwritten here.
         repository.notesFor(localId).saveNote(remote.sharedText)
         repository.notesFor(localId).flush()
         titlePrefs(localId).edit()
@@ -115,7 +113,9 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
 
     override fun deleteRemote(userId: String, syncId: String) {
         val localId = identities.localIdFor(userId, syncId) ?: return
-        repository.deleteProject(localId)
+        check(repository.deleteProject(localId)) {
+            "Non riesco a conservare una copia locale prima di eliminare il progetto."
+        }
         identities.markRemoteDeleted(userId, syncId)
         cache.remove(syncId)
     }
@@ -124,65 +124,10 @@ class StartProjectSyncPort(context: Context, private val repository: FileProject
     override fun acknowledgeTombstone(userId: String, syncId: String) = identities.acknowledgeTombstone(userId, syncId)
 
     override fun preserveConflict(userId: String, project: SyncProject, remoteRevision: Long) {
-        val destDir = File(app.noBackupFilesDir, "zeno-sync/conflicts/${syncIdSafe(project.syncId)}").apply { mkdirs() }
-        val dest = File(destDir, "start-r$remoteRevision-${System.currentTimeMillis()}.zip")
-        runCatching {
-            val hash = SupabaseProjectSync.sha256(project.snapshotFile)
-            val alreadyKept = destDir.listFiles()?.any {
-                it.isFile && it.length() == project.snapshotFile.length() &&
-                    SupabaseProjectSync.sha256(it) == hash
-            } == true
-            if (!alreadyKept) project.snapshotFile.copyTo(dest, overwrite = false)
-        }
-    }
-
-    private fun createSnapshot(id: String, beat: File?, beatName: String): File {
-        val dir = File(staging, "${id}-${UUID.randomUUID()}").apply { mkdirs() }
-        try {
-            val projectDir = File(app.filesDir, "zeno-data/projects/$id")
-            if (projectDir.isDirectory) {
-                val notesDest = File(dir, "notes").apply { mkdirs() }
-                projectDir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }
-                    ?.forEach { it.copyTo(File(notesDest, it.name), overwrite = true) }
-            }
-            if (beat != null && beat.isFile) {
-                val dest = File(dir, "beat/${beat.name}"); dest.parentFile?.mkdirs(); beat.copyTo(dest, true)
-            }
-            File(dir, "beat-name.txt").writeText(beatName, Charsets.UTF_8)
-            val zip = File(staging, "snapshot-${UUID.randomUUID()}.zip")
-            StableSnapshot.zip(dir, zip)
-            return zip
-        } finally { dir.deleteRecursively() }
-    }
-
-    private fun restoreSnapshot(zip: File, localId: String) {
-        val root = File(staging, "restore-${UUID.randomUUID()}").apply { mkdirs() }
-        try {
-            ZipInputStream(FileInputStream(zip)).use { zin ->
-                while (true) {
-                    val entry = zin.nextEntry ?: break
-                    val path = entry.name.replace('\\', '/')
-                    if (path.startsWith('/') || path.split('/').any { it == ".." }) { zin.closeEntry(); continue }
-                    if (!path.startsWith("notes/") && !path.startsWith("beat/") && path != "beat-name.txt") { zin.closeEntry(); continue }
-                    val out = File(root, path).canonicalFile
-                    if (!out.path.startsWith(root.canonicalPath + File.separator)) { zin.closeEntry(); continue }
-                    if (entry.isDirectory) out.mkdirs() else {
-                        out.parentFile?.mkdirs(); FileOutputStream(out).use { zin.copyTo(it) }
-                    }
-                    zin.closeEntry()
-                }
-            }
-            val notes = File(root, "notes")
-            if (notes.isDirectory) {
-                val dst = File(app.filesDir, "zeno-data/projects/$localId")
-                dst.deleteRecursively(); notes.copyRecursively(dst, overwrite = true)
-            }
-            val beat = File(root, "beat")
-            if (beat.isDirectory) {
-                val dst = File(app.filesDir, "beat/$localId")
-                dst.deleteRecursively(); beat.copyRecursively(dst, overwrite = true)
-            }
-        } finally { root.deleteRecursively() }
+        check(repository.preserveConflictCopy(
+            project.title, project.sharedText, project.beatName, project.beatFile,
+            project.syncId, remoteRevision,
+        )) { "Non riesco a conservare la copia di conflitto sul telefono." }
     }
 
     private fun syncIdSafe(value: String) = value.replace(Regex("[^A-Za-z0-9_-]"), "_")

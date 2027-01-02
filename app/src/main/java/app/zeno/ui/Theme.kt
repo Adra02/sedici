@@ -19,7 +19,7 @@ object ZenoColors {
     val Outline = Color(0xFF2A2A2A)
     val TextPrimary = Color(0xFFFFFFFF)
     val TextSecondary = Color(0xFF9A9A9A)
-    val Waveform = Color(0xFF3B82F6)
+    val Waveform = Color(0xFF707070)
     val WaveformBeat = Color(0xFF60A5FA)
     val Accent = Color(0xFF2E7CF6)
     val Record = Color(0xFFFF2D2D)

@@ -176,6 +176,9 @@ fun syncLinesSeverity(lines: List<SyncMessageLine>): SyncSeverity = when {
 /** Must match the server hash input: trimmed title, blank becomes the server default. */
 internal fun normalizedSyncTitle(title: String): String = title.trim().ifBlank { "Nuovo progetto" }
 
+internal fun cleanServerString(value: String?, fallback: String = ""): String =
+    value?.takeUnless { it.equals("null", ignoreCase = true) } ?: fallback
+
 /**
  * The commit RPC rejects a storage path without its SHA-256 (and vice versa).
  * A head row can already hold such an unpaired pointer (older client, partial
@@ -359,7 +362,7 @@ class SyncIdentityStore(context: Context) {
     fun findSyncId(userId: String, localId: String): String? {
         val item = root().optJSONObject(userId)?.optJSONObject(localId) ?: return null
         if (item.optBoolean("deleted")) return null
-        return item.optString("syncId").takeIf { it.isNotBlank() }
+        return cleanServerString(item.optString("syncId")).takeIf { it.isNotBlank() }
     }
 
     /** Projects linked to another profile stay on disk but are excluded from the current profile's list. */
@@ -370,7 +373,7 @@ class SyncIdentityStore(context: Context) {
         while (keys.hasNext()) {
             val accountId = keys.next()
             val item = r.optJSONObject(accountId)?.optJSONObject(localId) ?: continue
-            if (item.optString("syncId").isNotBlank()) owners += accountId to item.optBoolean("deleted", false)
+            if (cleanServerString(item.optString("syncId")).isNotBlank()) owners += accountId to item.optBoolean("deleted", false)
         }
         if (owners.isEmpty()) return true // legacy/local-only project not claimed by any account
         return userId != null && owners.size == 1 && owners[0].first == userId && !owners[0].second
@@ -383,7 +386,7 @@ class SyncIdentityStore(context: Context) {
             val accountId = keys.next()
             if (accountId == userId) continue
             val item = r.optJSONObject(accountId)?.optJSONObject(localId) ?: continue
-            if (!item.optBoolean("deleted") && item.optString("syncId").isNotBlank()) return true
+            if (!item.optBoolean("deleted") && cleanServerString(item.optString("syncId")).isNotBlank()) return true
         }
         return false
     }
@@ -394,7 +397,8 @@ class SyncIdentityStore(context: Context) {
             "Questo progetto locale è associato a un altro account Zeno. Accedi con quell'account per sincronizzarlo."
         }
         val r = root(); val a = account(r, userId); val item = a.optJSONObject(localId)
-        val id = item?.optString("syncId")?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val id = item?.let { cleanServerString(it.optString("syncId")) }?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString()
         val entry = item ?: JSONObject()
         entry.put("syncId", id).put("deleted", false).put("tombstonePending", false); a.put(localId, entry); write(r)
         id
@@ -407,7 +411,7 @@ class SyncIdentityStore(context: Context) {
         }
         val r = root(); val a = account(r, userId)
         val existing = a.optJSONObject(localId)
-        existing?.optString("syncId")?.takeIf { it.isNotBlank() && it != syncId }?.let {
+        existing?.let { cleanServerString(it.optString("syncId")) }?.takeIf { it.isNotBlank() && it != syncId }?.let {
             throw IllegalStateException("Il progetto è già collegato a un altro ID cloud; collegamento annullato per evitare fusioni.")
         }
         val keys = a.keys()
@@ -415,7 +419,7 @@ class SyncIdentityStore(context: Context) {
             val key = keys.next()
             if (key == localId) continue
             val other = a.optJSONObject(key) ?: continue
-            if (!other.optBoolean("deleted") && other.optString("syncId") == syncId) {
+            if (!other.optBoolean("deleted") && cleanServerString(other.optString("syncId")) == syncId) {
                 throw IllegalStateException("Questo progetto cloud è già presente sul dispositivo: non creo un duplicato.")
             }
         }
@@ -428,7 +432,7 @@ class SyncIdentityStore(context: Context) {
         val keys = a.keys()
         while (keys.hasNext()) {
             val key = keys.next(); val item = a.optJSONObject(key) ?: continue
-            if (item.optString("syncId") == syncId && !item.optBoolean("deleted")) return key
+            if (cleanServerString(item.optString("syncId")) == syncId && !item.optBoolean("deleted")) return key
         }
         return null
     }
@@ -437,7 +441,7 @@ class SyncIdentityStore(context: Context) {
         val a = root().optJSONObject(userId) ?: return emptyMap()
         val result = linkedMapOf<String, String>(); val keys = a.keys()
         while (keys.hasNext()) { val key = keys.next(); val item = a.optJSONObject(key) ?: continue
-            if (item.optString("syncId").isNotBlank()) result[key] = item.optString("syncId") }
+            cleanServerString(item.optString("syncId")).takeIf { it.isNotBlank() }?.let { result[key] = it } }
         return result
     }
 
@@ -448,20 +452,20 @@ class SyncIdentityStore(context: Context) {
     fun markRemoteDeleted(userId: String, syncId: String) = synchronized(lock) {
         val r = root(); val a = r.optJSONObject(userId) ?: return@synchronized; val keys = a.keys()
         while (keys.hasNext()) { val key = keys.next(); val item = a.optJSONObject(key) ?: continue
-            if (item.optString("syncId") == syncId) item.put("deleted", true).put("tombstonePending", false) }
+            if (cleanServerString(item.optString("syncId")) == syncId) item.put("deleted", true).put("tombstonePending", false) }
         write(r)
     }
     fun tombstones(userId: String): List<SyncTombstone> {
         val a = root().optJSONObject(userId) ?: return emptyList()
         val out = mutableListOf<SyncTombstone>(); val keys = a.keys()
         while (keys.hasNext()) { val key = keys.next(); val item = a.optJSONObject(key) ?: continue
-            if (item.optBoolean("tombstonePending")) out += SyncTombstone(key, item.optString("syncId")) }
+            if (item.optBoolean("tombstonePending")) out += SyncTombstone(key, cleanServerString(item.optString("syncId"))) }
         return out.filter { it.syncId.isNotBlank() }
     }
     fun acknowledgeTombstone(userId: String, syncId: String) = synchronized(lock) {
         val r = root(); val a = r.optJSONObject(userId) ?: return@synchronized; val keys = a.keys()
         while (keys.hasNext()) { val key = keys.next(); val item = a.optJSONObject(key) ?: continue
-            if (item.optString("syncId") == syncId) item.put("deleted", true).put("tombstonePending", false) }
+            if (cleanServerString(item.optString("syncId")) == syncId) item.put("deleted", true).put("tombstonePending", false) }
         write(r)
     }
 
@@ -493,10 +497,10 @@ private class SyncState(context: Context) {
             ?: return@synchronized Entry(0, null, null, null, null)
         Entry(
             p.optLong("revision", 0),
-            p.optString("sharedHash").takeIf { it.isNotBlank() },
-            p.optString("snapshotHash").takeIf { it.isNotBlank() },
-            p.optString("heldSharedHash").takeIf { it.isNotBlank() },
-            p.optString("heldSnapshotHash").takeIf { it.isNotBlank() },
+            cleanServerString(p.optString("sharedHash")).takeIf { it.isNotBlank() },
+            cleanServerString(p.optString("snapshotHash")).takeIf { it.isNotBlank() },
+            cleanServerString(p.optString("heldSharedHash")).takeIf { it.isNotBlank() },
+            cleanServerString(p.optString("heldSnapshotHash")).takeIf { it.isNotBlank() },
         )
     }
     fun set(
@@ -606,8 +610,10 @@ class SupabaseProjectSync(
                 listOf(normalizedTitle(item.title), item.sharedText, item.beatName, effectiveBeatHash.orEmpty())
                     .joinToString("\u001F")
             )
-            val localSnapshotHash = sha256(item.snapshotFile)
-            val remoteSnapshotHash = if (appType == APP_REC) remote?.recSnapshotSha256 else remote?.startSnapshotSha256
+            val localSnapshotHash = if (port.hasIndependentSnapshot) sha256(item.snapshotFile) else null
+            val remoteSnapshotHash = if (port.hasIndependentSnapshot) {
+                if (appType == APP_REC) remote?.recSnapshotSha256 else remote?.startSnapshotSha256
+            } else null
             val hasBase = last.revision > 0 && last.sharedHash != null
 
             // A remote tombstone wins. Save the complete local project to a conflict archive before deleting its local copy.
@@ -625,7 +631,9 @@ class SupabaseProjectSync(
             // phone holds the exact same bytes, put the object back now,
             // before the already-in-sync shortcut below.
             var headRevision = remote?.revision ?: last.revision
-            val remoteSnapshotPath = if (appType == APP_REC) remote?.recSnapshotPath else remote?.startSnapshotPath
+            val remoteSnapshotPath = if (port.hasIndependentSnapshot) {
+                if (appType == APP_REC) remote?.recSnapshotPath else remote?.startSnapshotPath
+            } else null
             if (remote != null && beatHash != null &&
                 beatHash == remote.beatSha256 && item.beatFile != null &&
                 storagePointerNeedsRepair(
@@ -656,7 +664,8 @@ class SupabaseProjectSync(
                     warningMessages += "Beat di \u201C${item.title}\u201D è sul telefono, ma non è ancora tornato nel cloud. ${friendlySyncError(e)}"
                 }
             }
-            if (remote != null && remoteSnapshotHash != null &&
+            if (port.hasIndependentSnapshot && remote != null && remoteSnapshotHash != null &&
+                localSnapshotHash != null &&
                 localSnapshotHash == remoteSnapshotHash &&
                 storagePointerNeedsRepair(
                     remoteSnapshotPath, remoteSnapshotHash,
@@ -706,7 +715,7 @@ class SupabaseProjectSync(
             val heldSnapshot = last.heldSnapshotHash?.takeIf { it == localSnapshotHash }
             val localCommonChanged = if (hasBase) heldShared == null && localSharedHash != last.sharedHash else remote == null
             val remoteCommonChanged = hasBase && remote != null && remote.sharedHash != last.sharedHash
-            val localAppSnapshotChanged = if (last.snapshotHash != null) {
+            val localAppSnapshotChanged = port.hasIndependentSnapshot && if (last.snapshotHash != null) {
                 heldSnapshot == null && localSnapshotHash != last.snapshotHash
             } else remoteSnapshotHash == null
             val remoteAppSnapshotChanged = hasBase && remoteSnapshotHash != null &&
@@ -758,13 +767,13 @@ class SupabaseProjectSync(
                     listOf(normalizedTitle(conflictTitle), conflictText, conflictBeatName, conflictBeatSha.orEmpty())
                         .joinToString("\u001F")
                 )
-                val conflictSnapshotPath = "${session.userId}/${item.syncId}/$appType/snapshot-$localSnapshotHash.zip"
-                val storedConflictSnapshot = uploadStorage(
-                    token, "zeno-private", conflictSnapshotPath, item.snapshotFile, "application/zip",
-                )
+                val storedConflictSnapshot = if (port.hasIndependentSnapshot) {
+                    val conflictSnapshotPath = "${session.userId}/${item.syncId}/$appType/snapshot-$localSnapshotHash.zip"
+                    uploadStorage(token, "zeno-private", conflictSnapshotPath, item.snapshotFile, "application/zip")
+                } else null
                 val conflictOperationId = stableOperationId(
                     session.userId, item.syncId, last.revision, appType,
-                    "conflict:$conflictSharedHash", localSnapshotHash, false,
+                    "conflict:$conflictSharedHash", localSnapshotHash.orEmpty(), false,
                 )
                 val conflictResult = commit(
                     token, session.userId, item.syncId, headRevision,
@@ -794,7 +803,7 @@ class SupabaseProjectSync(
                         remoteSnapshotHash != localSnapshotHash)
             } else {
                 // Start's package is a portable representation of shared text/beat, not a second conflict lane.
-                remote == null || remoteSnapshotHash == null || (updateShared && remoteSnapshotHash != localSnapshotHash)
+                false
             }
 
             if (!updateShared && !uploadSnapshot) {
@@ -854,7 +863,7 @@ class SupabaseProjectSync(
 
             // Use the acknowledged base, not a freshly fetched revision, for a stable retry key after a lost response.
             val operationBase = last.revision.takeIf { it > 0 } ?: (remote?.revision ?: 0L)
-            val operationSnapshotHash = if (uploadSnapshot) localSnapshotHash else remoteSnapshotHash.orEmpty()
+            val operationSnapshotHash = if (uploadSnapshot) localSnapshotHash.orEmpty() else remoteSnapshotHash.orEmpty()
             val operationId = stableOperationId(
                 session.userId, item.syncId, operationBase, appType, selectedSharedHash,
                 operationSnapshotHash, false,
@@ -913,7 +922,9 @@ class SupabaseProjectSync(
                     downloaded++
                 }
                 state.set(session.userId, remote.id, remote.revision, remote.sharedHash,
-                    if (appType == APP_REC) remote.recSnapshotSha256 else remote.startSnapshotSha256)
+                    if (port.hasIndependentSnapshot) {
+                        if (appType == APP_REC) remote.recSnapshotSha256 else remote.startSnapshotSha256
+                    } else null)
                 break@downloadLoop
             }
 
@@ -923,8 +934,12 @@ class SupabaseProjectSync(
                 val effectiveBeat = localBeatHash ?: remote.beatSha256
                 sha256(listOf(normalizedTitle(it.title), it.sharedText, it.beatName, effectiveBeat.orEmpty()).joinToString("\u001F"))
             }
-            val localSnapshotHash = existing?.snapshotFile?.takeIf { it.isFile }?.let(::sha256)
-            val remoteAppSnapshotHash = if (appType == APP_REC) remote.recSnapshotSha256 else remote.startSnapshotSha256
+            val localSnapshotHash = if (port.hasIndependentSnapshot) {
+                existing?.snapshotFile?.takeIf { it.isFile }?.let(::sha256)
+            } else null
+            val remoteAppSnapshotHash = if (port.hasIndependentSnapshot) {
+                if (appType == APP_REC) remote.recSnapshotSha256 else remote.startSnapshotSha256
+            } else null
             val localCommonEdited = prior.sharedHash != null && localSharedHash != null &&
                 localSharedHash != prior.sharedHash && localSharedHash != prior.heldSharedHash
             val remoteCommonEdited = prior.sharedHash != null && remote.sharedHash != prior.sharedHash
@@ -948,7 +963,9 @@ class SupabaseProjectSync(
             val localBeatFile = existing?.beatFile?.takeIf { it.isFile && it.length() > 0 }
             val existingBeatHash = localBeatFile?.let(::sha256)
             val localBeatMatches = existingBeatHash?.let { it == remote.beatSha256 } ?: (remote.beatPath == null)
-            val remoteSnapshotPath = if (appType == APP_REC) remote.recSnapshotPath else remote.startSnapshotPath
+            val remoteSnapshotPath = if (port.hasIndependentSnapshot) {
+                if (appType == APP_REC) remote.recSnapshotPath else remote.startSnapshotPath
+            } else null
             val expectedSnapshotHash = remoteAppSnapshotHash
             val localSnapshotFile = existing?.snapshotFile?.takeIf { it.isFile && it.length() > 0 }
             // A pointer whose object disappeared must not block text or other projects.
@@ -957,12 +974,12 @@ class SupabaseProjectSync(
                 remote.beatPath, remote.beatSha256,
                 remote.beatPath?.let { storageObjectExists(token, "zeno-private", it) } ?: false,
             )
-            val snapshotObjectMissing = storagePointerNeedsRepair(
+            val snapshotObjectMissing = port.hasIndependentSnapshot && storagePointerNeedsRepair(
                 remoteSnapshotPath, expectedSnapshotHash,
                 remoteSnapshotPath?.let { storageObjectExists(token, "zeno-private", it) } ?: false,
             )
             val shouldApplyCommon = existing == null || localSharedHash != remote.sharedHash || !localBeatMatches
-            val shouldApplyAppSnapshot = remoteAppSnapshotHash != null &&
+            val shouldApplyAppSnapshot = port.hasIndependentSnapshot && remoteAppSnapshotHash != null &&
                 (existing == null || localSnapshotHash != remoteAppSnapshotHash)
             var beat: File? = null
             var snapshot: File? = null
@@ -1116,7 +1133,7 @@ class SupabaseProjectSync(
 
         // Snapshot ZIPs are per-sync staging copies of the voice lanes: never
         // leave one behind per project per sync in the cache directory.
-        local.forEach { runCatching { it.snapshotFile.delete() } }
+        if (port.hasIndependentSnapshot) local.forEach { runCatching { it.snapshotFile.delete() } }
         val lines = syncResultLines(
             uploaded, downloaded, conflicts, tombstonesSent, infoMessages, warningMessages,
         )
@@ -1170,17 +1187,20 @@ class SupabaseProjectSync(
     }
 
     private fun JSONObject.toRemote() = RemoteProject(
-        id = getString("id"), title = optString("title", "Nuovo progetto"),
-        sharedText = optString("shared_text", ""), beatName = optString("beat_name", ""),
-        beatPath = optString("beat_path").takeIf { it.isNotBlank() },
-        beatSha256 = optString("beat_sha256").takeIf { it.isNotBlank() },
-        recSnapshotPath = optString("rec_snapshot_path").takeIf { it.isNotBlank() },
-        recSnapshotSha256 = optString("rec_snapshot_sha256").takeIf { it.isNotBlank() },
-        startSnapshotPath = optString("start_snapshot_path").takeIf { it.isNotBlank() },
-        startSnapshotSha256 = optString("start_snapshot_sha256").takeIf { it.isNotBlank() },
-        sharedHash = optString("shared_hash", ""), revision = optLong("revision", 0),
-        deleted = optBoolean("is_deleted", false), updatedAt = optString("updated_at", ""),
+        id = serverString("id"), title = serverString("title", "Nuovo progetto"),
+        sharedText = serverString("shared_text"), beatName = serverString("beat_name"),
+        beatPath = serverString("beat_path").takeIf { it.isNotBlank() },
+        beatSha256 = serverString("beat_sha256").takeIf { it.isNotBlank() },
+        recSnapshotPath = serverString("rec_snapshot_path").takeIf { it.isNotBlank() },
+        recSnapshotSha256 = serverString("rec_snapshot_sha256").takeIf { it.isNotBlank() },
+        startSnapshotPath = serverString("start_snapshot_path").takeIf { it.isNotBlank() },
+        startSnapshotSha256 = serverString("start_snapshot_sha256").takeIf { it.isNotBlank() },
+        sharedHash = serverString("shared_hash"), revision = optLong("revision", 0),
+        deleted = optBoolean("is_deleted", false), updatedAt = serverString("updated_at"),
     )
+
+    private fun JSONObject.serverString(name: String, fallback: String = ""): String =
+        if (isNull(name)) fallback else cleanServerString(optString(name), fallback)
 
     /**
      * Commit with automatic retry. Transient/duplicate-key failures are
@@ -1238,7 +1258,7 @@ class SupabaseProjectSync(
         return Triple(
             result.optLong("revision", baseRevision + 1),
             result.optBoolean("conflict", false),
-            result.optString("shared_hash").takeIf { it.isNotBlank() },
+            cleanServerString(result.optString("shared_hash")).takeIf { it.isNotBlank() },
         )
     }
 

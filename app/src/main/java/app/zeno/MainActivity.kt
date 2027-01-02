@@ -27,7 +27,10 @@ class MainActivity:ComponentActivity(){
   accountAuth=SupabaseAuth(applicationContext,"app.sedici.rap://auth-callback")
   SyncScheduling.periodic(this,StartSyncWorker::class.java,"zeno-start-sync-periodic")
   handleOAuthCallback(intent)
-  pickForStudio=intent?.action==PICK_ACTION
+  val pickerPrefs=getSharedPreferences(PICK_PREFS,MODE_PRIVATE)
+  pickForStudio=intent?.action==PICK_ACTION ||
+   (intent?.data?.host=="auth-callback"&&pickerPrefs.getBoolean(PICK_KEY,false))
+  if(pickForStudio)pickerPrefs.edit().putBoolean(PICK_KEY,true).apply()
   setContent{ZenoApp(beat,data,pickForStudio=pickForStudio,accountAuth=accountAuth,authRevision=authRevision.value,onPicked={
    // Se Zeno REC ha lanciato per risultato, dillo; poi chiudi il picker
    // e si torna a Zeno REC (il progetto viaggia con l'intent di invio).
@@ -36,7 +39,20 @@ class MainActivity:ComponentActivity(){
  }
  override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent)
   handleOAuthCallback(intent)
-  pickForStudio=intent.action==PICK_ACTION
+  when {
+   intent.action==PICK_ACTION->{pickForStudio=true;getSharedPreferences(PICK_PREFS,MODE_PRIVATE).edit().putBoolean(PICK_KEY,true).apply()}
+   intent.data?.host=="auth-callback"->{pickForStudio=getSharedPreferences(PICK_PREFS,MODE_PRIVATE).getBoolean(PICK_KEY,pickForStudio)}
+   else->{pickForStudio=false;getSharedPreferences(PICK_PREFS,MODE_PRIVATE).edit().remove(PICK_KEY).apply()}
+  }
+ }
+ @Deprecated("Use the system back dispatcher")
+ override fun onBackPressed(){
+  if(pickForStudio){
+   getSharedPreferences(PICK_PREFS,MODE_PRIVATE).edit().remove(PICK_KEY).apply()
+   pickForStudio=false
+   setResult(Activity.RESULT_CANCELED)
+   finish()
+  }else super.onBackPressed()
  }
  private fun handleOAuthCallback(intent:Intent?){
   val uri=intent?.data?:return
@@ -68,11 +84,16 @@ class MainActivity:ComponentActivity(){
   // Beat e dati sono condivisi tra istanze (es. Zeno Start gia' aperta sotto
   // il picker lanciato da Zeno REC): liberali solo quando chiude l'ultima,
   // altrimenti il picker che finisce ucciderebbe il beat dell'altra.
-  if(isFinishing&&activityCount<=0){retainedBeat?.release();retainedBeat=null;retainedData=null}
+  if(isFinishing){
+   getSharedPreferences(PICK_PREFS,MODE_PRIVATE).edit().remove(PICK_KEY).apply()
+   if(activityCount<=0){retainedBeat?.release();retainedBeat=null;retainedData=null}
+  }
   super.onDestroy()
  }
  private companion object{
   const val PICK_ACTION="app.zeno.action.SCEGLI_PROGETTO_PER_STUDIO"
+  const val PICK_PREFS="zeno-start-picker"
+  const val PICK_KEY="for-studio"
   var retainedBeat:BeatPlayer?=null;var retainedData:ZenoData?=null
   var activityCount=0
  }
