@@ -118,7 +118,7 @@ class Rimario private constructor(private val context: Context) {
                 when {
                     char in 'a'..'z' -> letterIndex++
                     (char == '\u0300' || char == '\u0301') &&
-                        letterIndex >= 0 && cleaned.getOrNull(letterIndex) in "aeiou" ->
+                        letterIndex >= 0 && cleaned.getOrNull(letterIndex)?.let { it in "aeiou" } == true ->
                         stressedLetter = letterIndex
                 }
             }
